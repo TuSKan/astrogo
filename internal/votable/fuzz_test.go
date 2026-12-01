@@ -76,6 +76,23 @@ func FuzzRead(f *testing.F) {
 
 	f.Add("")
 
+	// BINARY2, the serialization Gaia's DataLink products use: rows of binary
+	// values sized by each FIELD's datatype and arraysize, a variable-length
+	// array's count read from the data. A scalar int and short, a variable
+	// int array of two, and a fixed char[4]; the same with a count claiming
+	// far more than follows; and a bit array beside a null.
+	binary2 := func(fields, stream string) string {
+		return `<VOTABLE><RESOURCE type="results"><TABLE>` + fields +
+			`<DATA><BINARY2><STREAM encoding="base64">` + stream + `</STREAM></BINARY2></DATA></TABLE></RESOURCE></VOTABLE>`
+	}
+	mixed := `<FIELD name="i" datatype="int"/><FIELD name="s" datatype="short"/>` +
+		`<FIELD name="v" datatype="int" arraysize="*"/><FIELD name="c" datatype="char" arraysize="4"/>`
+
+	f.Add(binary2(mixed, "AAAAAAcAAgAAAAIAAAABAAAAAkdhaWE="))
+	f.Add(binary2(mixed, "AAAAAAcAAn////8AAAABAAAAAkdhaWE="))
+	f.Add(binary2(`<FIELD name="f" datatype="bit" arraysize="10"/><FIELD name="n" datatype="int"/>`, "QKDAAAAABw=="))
+	f.Add(binary2(`<FIELD name="d" datatype="double" arraysize="3x*"/>`, "AAAAAAE/8AAAAAAAAEAAAAAAAAAAQAgAAAAAAAA="))
+
 	f.Fuzz(func(t *testing.T, doc string) {
 		table, err := votable.Read(strings.NewReader(doc))
 		if err != nil {

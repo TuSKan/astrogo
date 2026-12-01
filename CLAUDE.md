@@ -52,7 +52,7 @@ These packages carry targets, and `TestEveryFuzzTargetIsDocumented` holds this t
 | `catalog/sbdb` | `FuzzSearchBright` | JPL SBDB's column-oriented bulk query answers, served through `httptest` (#1058) |
 | `catalog/fink` | `FuzzResolve` | FINK's single-object JSON and its SSOFT Parquet table, through `internal/parquetcol`, served through `httptest` |
 | `internal/parquetcol` | `FuzzReadAll` | Parquet files: FINK's SSOFT table and Gaia@AIP's aggregation answers, opened and every column decoded |
-| `internal/votable` | `FuzzRead` | SIMBAD / VizieR / Gaia / MAST TAP responses |
+| `internal/votable` | `FuzzRead` | SIMBAD / VizieR / Gaia / MAST TAP responses, and Gaia's BINARY2 DataLink products |
 | `catalog/mast` | `FuzzResolveObject` | MAST's name-resolution answers, JSON or XML, served through `httptest` |
 | `epoch/internal/iers` | `FuzzParseFinals2000A` | the IERS bulletin |
 | `catalog/mpcorb` | `FuzzRead` | the Minor Planet Center's orbit files, MPCORB and CometEls |

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Produced with astropy.io.votable version 8.0.1
+     http://www.astropy.org/ -->
+<VOTABLE version="1.4" xmlns="http://www.ivoa.net/xml/VOTable/v1.3" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.ivoa.net/xml/VOTable/v1.3 http://www.ivoa.net/xml/VOTable/VOTable-1.4.xsd">
+ <RESOURCE type="results">
+  <TABLE>
+   <FIELD ID="b" datatype="boolean" name="b"/>
+   <FIELD ID="ub" datatype="unsignedByte" name="ub"/>
+   <FIELD ID="s" datatype="short" name="s"/>
+   <FIELD ID="i" datatype="int" name="i"/>
+   <FIELD ID="l" datatype="long" name="l"/>
+   <FIELD ID="f" datatype="float" name="f"/>
+   <FIELD ID="d" datatype="double" name="d"/>
+   <FIELD ID="c" arraysize="1" datatype="char" name="c"/>
+   <FIELD ID="str8" arraysize="8" datatype="char" name="str8"/>
+   <FIELD ID="vstr" arraysize="*" datatype="char" name="vstr"/>
+   <FIELD ID="ustr" arraysize="*" datatype="unicodeChar" name="ustr"/>
+   <FIELD ID="fc" datatype="floatComplex" name="fc"/>
+   <FIELD ID="dc" datatype="doubleComplex" name="dc"/>
+   <FIELD ID="d3" arraysize="3" datatype="double" name="d3"/>
+   <FIELD ID="s2x3" arraysize="2x3" datatype="short" name="s2x3"/>
+   <FIELD ID="vd" arraysize="*" datatype="double" name="vd"/>
+   <FIELD ID="vi" arraysize="*" datatype="int" name="vi"/>
+   <FIELD ID="v3d" arraysize="3x*" datatype="double" name="v3d"/>
+   <FIELD ID="vb" arraysize="*" datatype="boolean" name="vb"/>
+   <DATA>
+    <BINARY2>
+     <STREAM encoding="base64">
+AOAAVPqDAIjKbAB85mxQ4oP//zQhD7A+ll6fgPKSEWFHYWlhAAAAAAAAAAAAAAAAPwAAAAAAAAB+N+Q8iAB1nAGlbh/C+PNZAAAAAAAAAAA/0AAAAAAAAL/gAAAAAAAAAAAAAAAB//8AAv/+AAAAAAAAAAEAAAAAAAAAAAAAAAFGAAAARvuG6IjKbAc+czYocUH//zShD7A/oREREREREWJEUjQgbgAAAAAAAAF4AAAAAQDpP8AAAL+AAAB+J+Q8iAB1nAG1bh/C+PNZP/AAAAAAAAA/9AAAAAAAAL/4AAAAAAAAAAH//wAC//4AA//9AAAAAgAAAAAAAAAAP7mZmZmZmZoAAAAC/////wAAAAAAAAABAAAAAAAAAAA/4AAAAAAAAD/oAAAAAAAAAAAAAkZUQBgAVPyK0IjKbA4poiQa9iv//zTxl4dAqgqqqqqqqmMAAAAAAAAAAAAAAAh2YXJpYWJsZQAAAAIDsQOyf8AAAAAAAAB/+AAAAAAAAAAAAAAAAAAAQAAAAAAAAABAAgAAAAAAAMAEAAAAAAAAAAL//gAD//0ABP/8AAAABAAAAAAAAAAAP7mZmZmZmZo/yZmZmZmZmj/TMzMzMzM0AAAAA/////7/////AAAAAAAAAAIAAAAAAAAAAD/gAAAAAAAAP+gAAAAAAAA/8AAAAAAAAD/4AAAAAAAAP/wAAAAAAAAAAAADRlRGvwAARv2OuIjKbBUfOZsUOKD//zUhD7BBs95DVVVVVWRlaWdodCBjaAAAAA1sZW5ndGggc3RyaW5nAAAABQBwAGwAYQBpAG5AYAAAwEAAAH4X5DyIAHWcAcVuH8L481lACAAAAAAAAEAKAAAAAAAAwAwAAAAAAAAAA//9AAT//AAF//sAAAAGAAAAAAAAAAA/uZmZmZmZmj/JmZmZmZmaP9MzMzMzMzQ/2ZmZmZmZmj/gAAAAAAAAAAAABP////3////+/////wAAAAAAAAADAAAAAAAAAAA/4AAAAAAAAD/oAAAAAAAAP/AAAAAAAAA/+AAAAAAAAD/8AAAAAAAAQAAAAAAAAABABAAAAAAAAEAGAAAAAAAAAAAABEZURlQ=     </STREAM>
+    </BINARY2>
+   </DATA>
+  </TABLE>
+ </RESOURCE>
+</VOTABLE>

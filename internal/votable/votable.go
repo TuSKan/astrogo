@@ -12,13 +12,15 @@
 //
 // # What it deliberately does not do
 //
-// This reads TABLEDATA — values as text, in document order — and nothing else.
-// VOTable also permits BINARY, BINARY2 and FITS serializations, arrays, and
-// null-value conventions per field; none of that is handled, and a payload
-// carrying it produces a table with no rows rather than a wrong one. TAP
-// services return TABLEDATA for synchronous queries, and a format that needs
-// more belongs in a reader written against a real example of it rather than
-// against a guess.
+// This reads TABLEDATA, values as text in document order, and BINARY2, the
+// binary serialization Gaia's DataLink epoch products use, decoded into the
+// same text: a number in the shortest form that reads back to it exactly, an
+// array's elements separated by spaces in the stream's order, and a null as an
+// empty value. BINARY2 was written against Astropy's own BINARY2 tables, every
+// datatype and array shape, and is checked against Astropy's reading of them.
+// BINARY and FITS serializations, and a stream fetched by href or gzipped, are
+// not read: BINARY and FITS produce a table with no rows, and such a stream an
+// error, rather than a wrong table.
 //
 // Values are returned as strings for the same reason: the caller knows which
 // column is a magnitude and which is an identifier, and a reader that guessed
@@ -155,6 +157,9 @@ func Read(r io.Reader) (*Table, error) {
 		// before it (#773).
 		depth      int
 		tableDepth = -1
+
+		// bin follows the fields and a BINARY2 stream, when the table has one.
+		bin binary2Reader
 	)
 
 	for {
@@ -207,6 +212,12 @@ func Read(r io.Reader) (*Table, error) {
 					}
 
 					table.Fields = append(table.Fields, name)
+					bin.field(t, name)
+				}
+
+			case "binary2", "stream":
+				if err := bin.start(t, name, tableDepth < 0); err != nil {
+					return nil, err
 				}
 
 			case "tabledata":
@@ -233,6 +244,8 @@ func Read(r io.Reader) (*Table, error) {
 			switch {
 			case inTD:
 				cell.Write(t)
+			case bin.inStream:
+				bin.stream.Write(t)
 			case status != "" && status != "OK":
 				statusMu.Write(t)
 			}
@@ -259,6 +272,20 @@ func Read(r io.Reader) (*Table, error) {
 					// The rest of its own RESOURCE is still read, for the
 					// QUERY_STATUS that follows the table.
 					inData = false
+					tableDepth = depth
+				}
+
+			case "stream", "binary2":
+				rows, ended, err := bin.end(local(t.Name.Local))
+				if err != nil {
+					return nil, err
+				}
+
+				table.Rows = append(table.Rows, rows...)
+				gotRows = gotRows || len(rows) > 0
+
+				// The first table's data ended, as tabledata's end marks it.
+				if ended {
 					tableDepth = depth
 				}
 
