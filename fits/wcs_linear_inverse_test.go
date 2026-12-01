@@ -48,6 +48,21 @@ PC1_2   =                 -0.5
 PC2_1   =                  0.5
 PC2_2   =   0.8660254037844387
 `, [][]float64{{1, 1}, {100, 250}, {-30, 4000}}},
+		// PC's diagonal is zero, so the solve has to take its pivot from
+		// the second row.
+		{"two linear axes exchanged by PC", `
+NAXIS   =                    2
+CRPIX1  =                 50.0
+CRPIX2  =                 70.0
+CRVAL1  =                 10.0
+CRVAL2  =                -20.0
+CDELT1  =                 -0.2
+CDELT2  =                  0.3
+PC1_1   =                    0
+PC1_2   =                    1
+PC2_1   =                    1
+PC2_2   =                    0
+`, [][]float64{{1, 1}, {100, 250}, {-30, 4000}}},
 		{"a TAN cube with a frequency axis", `
 NAXIS   =                    3
 CTYPE1  = 'RA---TAN'

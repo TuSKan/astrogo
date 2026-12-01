@@ -170,3 +170,38 @@ func angularSeparation(ra1, dec1, ra2, dec2 float64) float64 {
 
 	return 2 * math.Asin(math.Sqrt(math.Min(1, h)))
 }
+
+// TestWorldToPixelRefusesWhatTANCannotShow asks a TAN frame for points on the
+// far side of its tangent plane. No pixel shows them, so the answer has to be
+// an error, not a pixel and not a NaN. The analytic first guess fails there,
+// and WorldToPixel falls back to a linear one for the Newton step to start
+// from, which can only fail to converge.
+func TestWorldToPixelRefusesWhatTANCannotShow(t *testing.T) {
+	t.Parallel()
+
+	w := NewWCS(2)
+	for _, err := range []error{
+		w.SetCTYPE([]string{"RA---TAN", "DEC--TAN"}),
+		w.SetCRVAL([]float64{100, 20}),
+		w.SetCRPIX([]float64{512, 512}),
+		w.SetCDELT([]float64{-0.01, 0.01}),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The antipode, and points 100° and 150° from the reference.
+	for _, world := range [][]float64{{280, -20}, {200, 20}, {280, 10}} {
+		pix, err := w.WorldToPixel(world)
+		if err == nil {
+			t.Errorf("WorldToPixel(%v) = %v with no error; TAN cannot show the point", world, pix)
+
+			continue
+		}
+
+		if !errors.Is(err, ErrWCSNotConverged) && !errors.Is(err, ErrWCSSingular) {
+			t.Errorf("WorldToPixel(%v): %v, want ErrWCSNotConverged or ErrWCSSingular", world, err)
+		}
+	}
+}
