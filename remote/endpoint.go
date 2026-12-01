@@ -583,7 +583,7 @@ func defaultEndpoints() map[EndpointID]Endpoint {
 		GaiaTAP: {
 			ID:  GaiaTAP,
 			URL: "https://gea.esac.esa.int/tap-server/tap/sync",
-			// Gaia@AIP and ARI Heidelberg, two of ESA's partner data centres,
+			// Gaia@AIP and ARI Heidelberg, two of ESA's partner data centers,
 			// serve the same gaiadr3 tables under the same names, and on
 			// 2026-12-01 both answered catalog/gaia's own queries while ESA's
 			// archive was down for DR4. catalog/gaia asks every one of them
