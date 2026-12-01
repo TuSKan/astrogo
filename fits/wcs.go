@@ -183,9 +183,15 @@ func (w *WCS) SetSIPInverse(ap, bp map[[2]int]float64) {
 }
 
 // SetTPV sets the TPV distortion polynomial coefficients.
-// pv1 and pv2 map term index (0–39) to coefficient value.
-// pv1 corrects the longitude intermediate coordinate;
-// pv2 corrects the latitude intermediate coordinate.
+// pv1 and pv2 map term index (0–39) to coefficient value, as PV1_n and PV2_n.
+// pv1 gives the longitude intermediate coordinate as a polynomial in (x, y),
+// where pv1[1] multiplies x and pv1[2] multiplies y. pv2 gives the latitude
+// one with the same term layout and x and y exchanged, as the TPV convention
+// defines it: pv2[1] multiplies y and pv2[2] multiplies x.
+//
+// An index left out is 0, including index 1. [ExtractWCS] fills in the
+// convention's default of 1 for PV1_1 and PV2_1 when a header omits them;
+// a caller building the maps itself sets them.
 func (w *WCS) SetTPV(pv1, pv2 map[int]float64) {
 	w.tpv1 = cloneTPV(pv1)
 	w.tpv2 = cloneTPV(pv2)
@@ -427,12 +433,14 @@ func (w *WCS) PixelToWorld(pixels []float64) ([]float64, error) {
 	}
 
 	// Step 2b: Apply TPV distortion in intermediate coordinate space.
-	// TPV replaces (x, y) with polynomial functions of (x, y).
+	// TPV replaces (x, y) with polynomial functions of (x, y). The second
+	// polynomial lays its terms out as the first does with x and y exchanged,
+	// so PV2_1 multiplies y and PV2_2 x: it is evaluated at (y, x).
 	if w.nAxis >= 2 && len(w.tpv1) > 0 && w.lonAxis >= 0 {
 		x := inter[w.lonAxis]
 		y := inter[w.latAxis]
 		inter[w.lonAxis] = tpvEval(w.tpv1, x, y)
-		inter[w.latAxis] = tpvEval(w.tpv2, x, y)
+		inter[w.latAxis] = tpvEval(w.tpv2, y, x)
 	}
 
 	// Step 3: Spherical de-projection if celestial axes are present.
@@ -489,6 +497,9 @@ func (w *WCS) PixelToWorld(pixels []float64) ([]float64, error) {
 // For recognized spherical projections (TAN, SIN, ARC, STG, AIT), the initial
 // guess is computed analytically via the forward projection, then refined with
 // Newton-Raphson iteration. This ensures convergence even at large field offsets.
+// Every other axis inverts the linear part exactly, PC included. A block of PC
+// with no inverse, as an axis with a row of zeros gives, is read axis by axis
+// by CDELT.
 //
 // Returns an error if the solver does not converge within 20 iterations
 // or if the Jacobian becomes singular.
@@ -499,6 +510,9 @@ func (w *WCS) WorldToPixel(world []float64) ([]float64, error) {
 
 	pix := make([]float64, w.nAxis)
 	proj := w.proj
+
+	// Every axis outside the celestial pair is linear, and inverts exactly.
+	w.linearInverse(world, pix)
 
 	if w.nAxis >= 2 && proj != "" {
 		// Analytical initial guess via forward spherical projection.
@@ -517,10 +531,9 @@ func (w *WCS) WorldToPixel(world []float64) ([]float64, error) {
 
 		xRad, yRad, err := project(proj, raRad, decRad, alpha0, delta0)
 		if err != nil {
-			// Fall back to linear guess if projection fails.
-			for i := range w.nAxis {
-				pix[i] = w.crpix[i] + (world[i]-w.crval[i])/w.cdelt[i]
-			}
+			// Fall back to a linear guess if the projection fails.
+			pix[lo] = w.crpix[lo] + (world[lo]-w.crval[lo])/w.cdelt[lo]
+			pix[la] = w.crpix[la] + (world[la]-w.crval[la])/w.cdelt[la]
 		} else {
 			// Convert intermediate coords (radians) to degrees.
 			xDeg := xRad * rad2deg
@@ -549,21 +562,14 @@ func (w *WCS) WorldToPixel(world []float64) ([]float64, error) {
 
 			pix[lo] = w.crpix[lo] + dp[0]
 			pix[la] = w.crpix[la] + dp[1]
+		}
+	}
 
-			// Higher axes: linear inverse. Ranged over world, which the
-			// length check above makes w.nAxis long, so the index is visibly
-			// in bounds for it.
-			for i := range world {
-				if i != lo && i != la {
-					pix[i] = w.crpix[i] + (world[i]-w.crval[i])/w.cdelt[i]
-				}
-			}
-		}
-	} else {
-		// No projection: linear inverse.
-		for i := range w.nAxis {
-			pix[i] = w.crpix[i] + (world[i]-w.crval[i])/w.cdelt[i]
-		}
+	// Without a celestial pair the linear inverse above is the whole answer.
+	// The refinement below is for the projections and their distortions, and
+	// indexes the celestial axes, which used to panic for a WCS with none.
+	if proj == "" {
+		return pix, nil
 	}
 
 	const maxIter = 20
@@ -681,6 +687,13 @@ func celestialAxes(ctype []string) (proj string, lon, lat int, err error) {
 		// Strip the "-SIP" distortion suffix if present.
 		ct = strings.TrimSuffix(ct, "-SIP")
 
+		// TPV is TAN with a distortion polynomial. The convention registers
+		// it as the projection code, 'RA---TPV', which is what SCAMP writes;
+		// the form appended to TAN, 'RA---TAN-TPV', is read the same way.
+		if len(ct) >= 8 && ct[5:8] == "TPV" {
+			ct = ct[:5] + "TAN" + ct[8:]
+		}
+
 		ct = strings.TrimSuffix(ct, "-TPV")
 		if len(ct) < 8 {
 			continue
@@ -745,6 +758,92 @@ func (w *WCS) sipInverse(dp [2]float64) [2]float64 {
 		dp[0] + w.sipAP.eval(dp[0], dp[1]),
 		dp[1] + w.sipBP.eval(dp[0], dp[1]),
 	}
+}
+
+// linearInverse sets pix on every axis outside the celestial pair, inverting
+// what PixelToWorld applies there: world_i = CRVAL_i + CDELT_i·Σ_j PC_ij·(p_j −
+// CRPIX_j), the sum over those same axes.
+//
+// The block is inverted whole, so a PC matrix that rotates or skews two linear
+// axes reads back. Each axis used to be divided by its own CDELT alone, which
+// ignores PC: Calabretta & Greisen's example 2 came back 7.4 pixels out.
+//
+// A singular block, as a degenerate axis gives with a row of zeros in PC, has
+// no inverse, and is read axis by axis by CDELT as before. PC coupling the
+// celestial pair to another axis is not undone; PixelToWorld applies it, and
+// no header in practice carries it.
+func (w *WCS) linearInverse(world, pix []float64) {
+	axes := make([]int, 0, w.nAxis)
+
+	for i := range w.nAxis {
+		if i != w.lonAxis && i != w.latAxis {
+			axes = append(axes, i)
+		}
+	}
+
+	rows := make([][]float64, len(axes))
+
+	for r, i := range axes {
+		rows[r] = make([]float64, len(axes)+1)
+		for c, j := range axes {
+			rows[r][c] = w.pc[i][j]
+		}
+
+		rows[r][len(axes)] = (world[i] - w.crval[i]) / w.cdelt[i]
+	}
+
+	dp, ok := solveAugmented(rows)
+
+	for r, i := range axes {
+		if ok {
+			pix[i] = w.crpix[i] + dp[r]
+		} else {
+			pix[i] = w.crpix[i] + (world[i]-w.crval[i])/w.cdelt[i]
+		}
+	}
+}
+
+// solveAugmented solves the square system whose augmented rows are m, each
+// its coefficients followed by its right-hand side, by Gaussian elimination
+// with partial pivoting. It reports false for a singular system, and
+// overwrites m.
+func solveAugmented(m [][]float64) ([]float64, bool) {
+	n := len(m)
+
+	for col := range n {
+		pivot := col
+		for r := col + 1; r < n; r++ {
+			if math.Abs(m[r][col]) > math.Abs(m[pivot][col]) {
+				pivot = r
+			}
+		}
+
+		if math.Abs(m[pivot][col]) < 1e-30 {
+			return nil, false
+		}
+
+		m[col], m[pivot] = m[pivot], m[col]
+
+		for r := col + 1; r < n; r++ {
+			f := m[r][col] / m[col][col]
+			for c := col; c <= n; c++ {
+				m[r][c] -= f * m[col][c]
+			}
+		}
+	}
+
+	x := make([]float64, n)
+
+	for r := n - 1; r >= 0; r-- {
+		sum := m[r][n]
+		for c := r + 1; c < n; c++ {
+			sum -= m[r][c] * x[c]
+		}
+
+		x[r] = sum / m[r][r]
+	}
+
+	return x, true
 }
 
 // project applies the forward spherical projection to compute intermediate
@@ -1286,7 +1385,9 @@ func optionalFloat(h *Header, key string, def float64) (float64, bool, error) {
 	return v, true, nil
 }
 
-// tpvEval evaluates a TPV distortion polynomial at intermediate coordinates (x, y).
+// tpvEval evaluates a TPV distortion polynomial at (x, y): PV1's at the
+// intermediate coordinates (x, y), and PV2's at (y, x), since the convention
+// lays PV2's terms out with the two exchanged.
 // The TPV convention defines up to 40 terms (indices 0–39) using the standard
 // SCAMP/SExtractor polynomial ordering. Term index maps to:
 //
@@ -1355,10 +1456,13 @@ func tpvEval(coeffs map[int]float64, x, y float64) float64 {
 		39: r2 * r2 * r2 * r,
 	}
 
+	// Summed in index order. Ranging over the map summed in Go's randomized
+	// iteration order, so one pixel could come back a unit in the last place
+	// different from one call to the next.
 	var sum float64
 
-	for idx, c := range coeffs {
-		if idx >= 0 && idx < 40 {
+	for idx := range terms {
+		if c, ok := coeffs[idx]; ok {
 			sum += c * terms[idx]
 		}
 	}
@@ -1368,17 +1472,26 @@ func tpvEval(coeffs map[int]float64, x, y float64) float64 {
 
 // parseTPVCoeffs reads TPV polynomial coefficients from a FITS header.
 // axis is 1 or 2 (for PV1_j or PV2_j keywords).
-// Returns an empty map if no PV keywords are found.
+//
+// A missing coefficient is 0, except PVi_1, the linear term of each axis's own
+// coordinate, which the TPV convention defaults to 1: a header that gives only
+// its distortion terms keeps the identity beneath them, and one that gives none
+// is plain TAN. Index 1 is therefore always in the map.
 func parseTPVCoeffs(h *Header, axis int) (map[int]float64, error) {
 	coeffs := make(map[int]float64)
 
 	for j := range 40 {
-		v, present, err := optionalFloat(h, fmt.Sprintf("PV%d_%d", axis, j), 0)
+		def := 0.0
+		if j == 1 {
+			def = 1
+		}
+
+		v, present, err := optionalFloat(h, fmt.Sprintf("PV%d_%d", axis, j), def)
 		if err != nil {
 			return nil, err
 		}
 
-		if present {
+		if present || j == 1 {
 			coeffs[j] = v
 		}
 	}
