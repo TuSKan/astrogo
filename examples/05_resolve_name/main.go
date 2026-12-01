@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -57,9 +58,12 @@ func main() {
 	}
 
 	// 4. The merged, ranked targets: one row each, however many catalogs
-	// contributed to it.
-	tab := show.NewTable(show.Right("#"), show.Left("Name"), show.Left("Kind"), show.Left("Catalog"),
+	// contributed to it, every one of them named, since a catalog whose match
+	// was merged into another's row would otherwise not show at all.
+	tab := show.NewTable(show.Right("#"), show.Left("Name"), show.Left("Kind"), show.Left("Catalogs"),
 		show.Right("RA"), show.Right("Dec"))
+
+	matched := map[string]bool{}
 
 	for i, t := range results {
 		ra, dec := "", ""
@@ -67,11 +71,37 @@ func main() {
 			ra, dec = t.Coord.RA().HMSString(1), t.Coord.Dec().DMSString(0)
 		}
 
-		tab.Row(strconv.Itoa(i+1), t.Name, string(t.Kind), t.Catalog, ra, dec)
+		var from []string
+
+		for _, s := range t.Sources {
+			if !slices.Contains(from, s.Provider) {
+				from = append(from, s.Provider)
+			}
+
+			matched[s.Provider] = true
+		}
+
+		tab.Row(strconv.Itoa(i+1), t.Name, string(t.Kind), strings.Join(from, ", "), ra, dec)
 	}
 
 	fmt.Println()
 	tab.Print()
+
+	// A catalog that answered with no match is an answer too, and says so;
+	// one that could not answer is in the note above instead.
+	if !incomplete {
+		var none []string
+
+		for _, name := range []string{"openngc", "simbad", "mast"} {
+			if !matched[name] {
+				none = append(none, name)
+			}
+		}
+
+		if len(none) > 0 {
+			show.Note("", fmt.Sprintf("Asked and matched nothing: %s.", strings.Join(none, ", ")))
+		}
+	}
 
 	// Up to three aliases each, which is why a row matched.
 	show.Section("Why they matched")
