@@ -14,8 +14,8 @@ same versions. The document also records the `astropy`, WCSLIB, `numpy` and
 
 ## Why Python is here
 
-The repository's bar for a Python generator, set by `coord/testdata/rvfixture`,
-is that there is **no route to the reference from Go**. WCSLIB is Mark
+The repository's bar for a Python generator, set by the radial-velocity fixture
+that `coord` has since moved to JPL Horizons (#1293), is that there is **no route to the reference from Go**. WCSLIB is Mark
 Calabretta's C implementation of the FITS WCS papers, which he co-authored. No
 Go binding to it exists, and Astropy's `astropy.wcs` is how it is usually
 reached.

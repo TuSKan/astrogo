@@ -46,57 +46,9 @@ type lttReference struct {
 
 // lttReferenceSite is one site's vectors, one per epoch.
 type lttReferenceSite struct {
-	Name    string       `json:"name"`
-	Lon     float64      `json:"lon_deg"`
-	Lat     float64      `json:"lat_deg"`
-	HeightM float64      `json:"height_m"`
-	SSB     [][3]float64 `json:"ssb_from_site_km"`
-}
+	referenceSite
 
-// lttSites, lttEpochs and lttTargets are the cases, 5 × 5 × 7, the ones the
-// radial-velocity fixture chose for what they exercise: two observatories and
-// Greenwich, the equator and 78° north; perihelion, aphelion, both equinoxes
-// and an ordinary date; the ecliptic both ways, the RA wrap, both poles and two
-// stars.
-var lttSites = []lttReferenceSite{
-	{Name: "Greenwich", Lon: 0.0, Lat: 51.4772, HeightM: 45.0},
-	{Name: "Paranal", Lon: -70.40417, Lat: -24.62722, HeightM: 2635.0},
-	{Name: "Mauna Kea", Lon: -155.47441, Lat: 19.8263, HeightM: 4145.0},
-	{Name: "Equator (synthetic, 0N 0E)", Lon: 0.0, Lat: 0.0, HeightM: 0.0},
-	{Name: "Polar (synthetic, 78N)", Lon: 0.0, Lat: 78.0, HeightM: 0.0},
-}
-
-var lttEpochs = []struct{ UTC, Note string }{
-	{"2026-01-04T00:00:00", "near perihelion, Earth fastest"},
-	{"2026-03-20T12:00:00", "March equinox"},
-	{"2026-07-06T00:00:00", "near aphelion, Earth slowest"},
-	{"2026-09-22T18:00:00", "September equinox"},
-	{"2026-11-15T06:00:00", "an ordinary date, no special geometry"},
-}
-
-var lttTargets = []struct {
-	Name    string
-	RA, Dec float64
-}{
-	{"ecliptic plane, RA 0", 0.0, 0.0},
-	{"ecliptic plane, RA 180", 180.0, 0.0},
-	{"just below the RA wrap", 359.99, 0.0},
-	{"north ecliptic pole", 270.0, 66.5607},
-	{"north celestial pole", 0.0, 89.9},
-	{"Sirius", 101.287155, -16.716116},
-	{"Vega", 279.234735, 38.783689},
-}
-
-// lttUTC parses one of lttEpochs' instants.
-func lttUTC(t *testing.T, iso string) time.Time {
-	t.Helper()
-
-	parsed, err := time.Parse(time.RFC3339, iso+"Z")
-	if err != nil {
-		t.Fatalf("parsing %q: %v", iso, err)
-	}
-
-	return parsed
+	SSB [][3]float64 `json:"ssb_from_site_km"`
 }
 
 func loadLTTReference(t *testing.T) lttReference {
@@ -104,7 +56,7 @@ func loadLTTReference(t *testing.T) lttReference {
 
 	data, err := os.ReadFile(filepath.Clean(lttReferencePath))
 	if err != nil {
-		t.Fatalf("reading %s: %v\n  regenerate with: go test -tags network -run TestGenerateLTTReference -update-ltt ./coord/",
+		t.Fatalf("reading %s: %v\n  regenerate with: go test -tags network -run TestGenerateLTTReference ./coord/ -update-ltt",
 			lttReferencePath, err)
 	}
 
@@ -118,24 +70,15 @@ func loadLTTReference(t *testing.T) lttReference {
 			lttReferencePath, ref.SchemaVersion, lttReferenceSchemaVersion)
 	}
 
-	// The document must hold this test's cases, in its order: a vector read
-	// for the wrong epoch or site would still be a plausible vector.
-	if len(ref.EpochsUTC) != len(lttEpochs) || len(ref.Geocenter) != len(lttEpochs) || len(ref.Sites) != len(lttSites) {
-		t.Fatalf("%s holds %d epochs, %d geocenter vectors and %d sites; this test names %d epochs and %d sites",
-			lttReferencePath, len(ref.EpochsUTC), len(ref.Geocenter), len(ref.Sites), len(lttEpochs), len(lttSites))
+	sites := make([]referenceSite, len(ref.Sites))
+	for i, s := range ref.Sites {
+		sites[i] = s.referenceSite
 	}
 
-	for i, e := range lttEpochs {
-		if ref.EpochsUTC[i] != e.UTC {
-			t.Fatalf("%s: epoch %d is %s, this test's is %s", lttReferencePath, i, ref.EpochsUTC[i], e.UTC)
-		}
-	}
+	checkReferenceCases(t, lttReferencePath, ref.EpochsUTC, sites, func(i int) int { return len(ref.Sites[i].SSB) })
 
-	for i, s := range lttSites {
-		got := ref.Sites[i]
-		if got.Name != s.Name || got.Lon != s.Lon || got.Lat != s.Lat || got.HeightM != s.HeightM || len(got.SSB) != len(lttEpochs) {
-			t.Fatalf("%s: site %d is %+v, this test's is %+v", lttReferencePath, i, got, s)
-		}
+	if len(ref.Geocenter) != len(referenceEpochs) {
+		t.Fatalf("%s holds %d geocenter vectors for %d epochs", lttReferencePath, len(ref.Geocenter), len(referenceEpochs))
 	}
 
 	return ref
@@ -188,14 +131,14 @@ func TestBarycentricDelayAgainstHorizons(t *testing.T) {
 	// Refraction has no bearing on a light-travel time.
 	atm := atmosphere.Refraction{Pressure: 0}
 
-	for si, s := range lttSites {
+	for si, s := range referenceSites {
 		geodetic, err := coord.NewGeodetic(angle.LatDeg(s.Lat), angle.LonDeg(s.Lon), unit.Meters(s.HeightM))
 		if err != nil {
 			t.Fatalf("%s: %v", s.Name, err)
 		}
 
-		for ei, e := range lttEpochs {
-			utc := lttUTC(t, e.UTC)
+		for ei, e := range referenceEpochs {
+			utc := referenceUTC(t, e.UTC)
 			observed := epoch.FromGo(utc)
 			tdb1, tdb2 := sofaTDB(t, utc)
 
@@ -210,7 +153,7 @@ func TestBarycentricDelayAgainstHorizons(t *testing.T) {
 			observer := observerKm(ref.Sites[si].SSB[ei])
 			geocenter := observerKm(ref.Geocenter[ei])
 
-			for _, tg := range lttTargets {
+			for _, tg := range referenceTargets {
 				label := tg.Name + " @ " + s.Name + ", " + e.UTC[:10]
 				context := e.UTC + " (" + e.Note + ")"
 

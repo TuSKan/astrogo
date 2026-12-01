@@ -68,10 +68,11 @@ var lightSpeedKmPerSec = constants.SI2019.SpeedOfLight.Value / 1000.0
 //
 // It sat unnoticed here. [Context.BarycentricRVCorrection]'s own doc
 // comment gave the additive form as the way to use it, and the 175-case
-// Astropy fixture that validates this file could not see the error,
-// because every target in it has no radial velocity at all — the term
-// vanishes identically when rvObserved is zero. Astropy documents the
-// same three-term formula for the same reason.
+// fixture that validated this file then could not see the error, because
+// every target in it had no radial velocity at all — the term vanishes
+// identically when rvObserved is zero. The check against JPL Horizons now
+// composes the shifts at ±300 km/s as well. Astropy documents the same
+// three-term formula for the same reason.
 //
 // The correction itself is unchanged and still classical: this fixes how
 // it composes, not what it contains. See [Context.BarycentricRVCorrection]
@@ -232,8 +233,9 @@ func (ctx *Context) TopocentricRadialVelocity(posAU, velAUPerDay vector.Vec3) un
 //
 // Together about 4.65 m/s — which this package measured as its disagreement
 // with Astropy's relativistic branch long before implementing them, and
-// documented as the price of staying classical. See
-// coord/radialvelocity_fixture_test.go.
+// documented as the price of staying classical. They are checked against the
+// same three terms evaluated from JPL Horizons' speed, solar distance and
+// geocentric radius in coord/radialvelocity_fixture_test.go.
 //
 // # Why it matters less than its size suggests
 //
