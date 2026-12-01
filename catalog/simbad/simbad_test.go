@@ -648,6 +648,26 @@ func TestBuildSearchQueryIsAnchoredAndOrdered(t *testing.T) {
 	}
 }
 
+// TestBuildSearchQueryMatchesCommonNames: SIMBAD stores a common name behind
+// a "NAME " prefix, so a plain-English search asks for that too, anchored the
+// same way. Without it Search("Andromeda") found nothing in SIMBAD.
+func TestBuildSearchQueryMatchesCommonNames(t *testing.T) {
+	t.Parallel()
+
+	q := BuildSearchQuery(resolve.ObjectRequest{Query: "Andromeda", Limit: 10})
+
+	for _, want := range []string{"LIKE 'Andromeda%'", "LIKE 'NAME Andromeda%'"} {
+		if !strings.Contains(q, want) {
+			t.Errorf("search does not ask for %s:\n%s", want, q)
+		}
+	}
+
+	// A quote in the query stays escaped in both.
+	if q := BuildSearchQuery(resolve.ObjectRequest{Query: "Barnard's", Limit: 10}); strings.Count(q, "Barnard''s%") != 2 {
+		t.Errorf("a quote is not escaped in both patterns:\n%s", q)
+	}
+}
+
 // TestNoQueryOrdersByAQualifiedColumn holds every query this package sends to
 // SIMBAD's rule that ORDER BY takes no table.column: its parser answers
 // "Incorrect ADQL query: Encountered '.'" and an HTTP 400. BuildBrightQuery

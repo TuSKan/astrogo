@@ -4,6 +4,7 @@ package simbad
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -120,6 +121,36 @@ func TestSimbadNetworkSearch(t *testing.T) {
 	}
 
 	t.Errorf("Search(%q) returned %d targets, none HD 189733, which SIMBAD lists for that prefix", "HD 18973", len(targets))
+}
+
+// TestSimbadNetworkSearchFindsACommonName runs Search for a plain-English
+// name, which SIMBAD stores behind a "NAME " prefix: "Andromeda" must find M31,
+// filed as "NAME Andromeda Galaxy". Search matched only identifiers starting
+// with the query, so every common name came back empty, and an empty answer is
+// a valid one: example 05 printed nothing from SIMBAD every night and passed.
+// The offline tests could not see it, since their servers answer whatever the
+// query asks; only the live service shows what a query matches.
+func TestSimbadNetworkSearchFindsACommonName(t *testing.T) {
+	requireSimbad(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	targets, err := New().Search(ctx, "Andromeda")
+	testutil.SkipOnDegradedService(t, err, simbadControl(t))
+
+	if err != nil {
+		t.Fatalf("live Search failed: %v", err)
+	}
+
+	for _, tgt := range targets {
+		if tgt.ID == "M  31" || slices.Contains(tgt.Aliases, "M  31") {
+			return
+		}
+	}
+
+	t.Errorf("Search(%q) returned %d targets, none M 31, which SIMBAD files as NAME Andromeda Galaxy",
+		"Andromeda", len(targets))
 }
 
 // TestSimbadNetworkSearchBright is a live end-to-end check of
