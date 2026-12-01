@@ -449,7 +449,7 @@ func (w *WCS) PixelToWorld(pixels []float64) ([]float64, error) {
 		xRad := inter[w.lonAxis] * deg2rad
 		yRad := inter[w.latAxis] * deg2rad
 
-		alpha0 := w.crval[w.lonAxis] * deg2rad
+		alpha0 := referenceLongitude(proj, w.crval[w.lonAxis], w.crval[w.latAxis])
 		delta0 := w.crval[w.latAxis] * deg2rad
 
 		ra, dec, err := deproject(proj, xRad, yRad, alpha0, delta0)
@@ -526,7 +526,7 @@ func (w *WCS) WorldToPixel(world []float64) ([]float64, error) {
 		lo, la := w.lonAxis, w.latAxis
 		raRad := world[lo] * deg2rad
 		decRad := world[la] * deg2rad
-		alpha0 := w.crval[lo] * deg2rad
+		alpha0 := referenceLongitude(proj, w.crval[lo], w.crval[la])
 		delta0 := w.crval[la] * deg2rad
 
 		xRad, yRad, err := project(proj, raRad, decRad, alpha0, delta0)
@@ -801,6 +801,26 @@ func (w *WCS) linearInverse(world, pix []float64) {
 			pix[i] = w.crpix[i] + (world[i]-w.crval[i])/w.cdelt[i]
 		}
 	}
+}
+
+// referenceLongitude is the reference longitude, in radians, that project and
+// deproject take for a reference point at (alpha0, delta0) degrees.
+//
+// Their zenithal formulas build in the celestial pole at native longitude
+// 180°, the default LONPOLE whenever the reference lies south of the native
+// pole. Calabretta & Greisen (2002) Sect. 2.2 default LONPOLE to 0 when δ₀ ≥
+// θ₀ instead, which for a zenithal projection (θ₀ = 90°) is a reference at the
+// north celestial pole itself. There the meridian of CRVAL1 runs up from the
+// reference pixel, not down, and with the pole as the reference that is the
+// same rotation with α₀ turned half a circle. AIT's formulas follow the default
+// on both sides of its equator as they stand.
+func referenceLongitude(proj string, alpha0, delta0 float64) float64 {
+	a := alpha0 * deg2rad
+	if proj != "AIT" && delta0 >= 90 {
+		a += math.Pi
+	}
+
+	return a
 }
 
 // solveAugmented solves the square system whose augmented rows are m, each

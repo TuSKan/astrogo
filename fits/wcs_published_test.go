@@ -537,6 +537,11 @@ CDELT2  = %20.17g
 //     meridian. AIT's default LONPOLE is 0 north of the equator and 180 south
 //     of it, so a reference on the wrong side of that rule turns the pole to
 //     the other side. One ARC pair uses galactic axes.
+//   - **A zenithal reference at the north pole itself.** The default LONPOLE
+//     is 180° for a zenithal projection "unless δ0 = 90°" (Calabretta &
+//     Greisen Sect. 2.2), where it is 0, so the meridian of CRVAL1 runs up
+//     from the reference pixel. The point 10° up the column is on it, and the
+//     point 10° down is on the meridian opposite.
 //   - **A pole inside the image.** A TAN reference half a degree from the
 //     north pole and a SIN reference one degree from the south pole, with a
 //     point beyond the pole on the reference column: its longitude is the
@@ -627,6 +632,33 @@ func TestWCSGeometry(t *testing.T) {
 					}},
 					cdelt*3600, false)
 			}
+		}
+	}
+
+	// A zenithal reference at the north pole, 10° up and down its column.
+	{
+		const (
+			crpix = 500.0
+			cdelt = 0.5
+			dist  = 10 / rad
+		)
+
+		for _, proj := range []struct {
+			name   string
+			radius float64
+		}{
+			{"TAN", math.Tan(dist)},
+			{"SIN", math.Sin(dist)},
+			{"ARC", dist},
+			{"STG", 2 * math.Tan(dist/2)},
+		} {
+			w := geometryHeader(t, "RA---"+proj.name, "DEC--"+proj.name, 100, 90, crpix, cdelt)
+			offset := proj.radius * rad / cdelt
+
+			measurePoints(t, suite, proj.name+" from the north pole", w, []publishedPoint{
+				{pixel: []float64{crpix, crpix + offset}, world: []float64{100, 80}},
+				{pixel: []float64{crpix, crpix - offset}, world: []float64{280, 80}},
+			}, cdelt*3600, false)
 		}
 	}
 
