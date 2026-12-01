@@ -7,6 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.0] — 2026-12-01
+
+### Added
+- **Gaia rows carry their Hipparcos-2 and Tycho-2 identifiers from Gaia's own cross-match**, `HIP n` and `TYC r-n-c`, wherever the match is unambiguous, so they join SIMBAD's stars by identifier. `gaia.Provider.ResolveIdentifiers` resolves those identifiers too: a star that lists its HIP number but no Gaia designation still brings in its Gaia row through `catalog.Resolver`. (#1256)
+- **`jpl.WithKernel`** loads a further planetary kernel after the primary one, as `ephemeris.WithKernel` does; each is listed under its key in `jpl.Provider.LoadedKernels`, and a kernel that fails to load closes those opened before it. (#1276)
+- **`remote.WithoutCacheFallback`** has `remote.GetFile` return a Mutable endpoint's cached copy only when its source confirms it, failing offline, under a refusing policy or with the source not answering, for a caller that reads the cache itself. (#1281)
+- **`fits.ReadAt` and `fits.ImageHDU.Section` read an image larger than memory a box at a time.** `ReadAt` reads a file over any `io.ReaderAt`, leaving each image's pixels in it, and `Section` reads only the bytes a box covers into a tensor of the box's size: a 100 × 100 box of a 320 GB image allocates 26 kB. (#1283)
+- **`coord.Context.BarycentricDelay` and `coord.Context.ArrivalAtObserver` convert between the observer's clock and BJD_TDB**, through the light-travel delay toward a target, within 0.11 µs of the same projection from Astropy's pieces over 175 sites, dates and directions. (#1284)
+- **`plan.TransitEphemeris` and `plan.ObserveTransits` predict exoplanet and eclipsing-binary transits and what a site can observe of each.** From a BJD_TDB ephemeris with its uncertainty and epoch–period correlation they give the cycles whose windows reach into a range, each moved to the site's clock, and which of its window, baselines and a k·σ margin included, the constraints leave observable, with the reason each lost stretch is lost. (#1284)
+
+### Changed — BREAKING
+- **`plan` takes its arguments in one order: subjects, the site, the time or window, providers, then the rest**, and a `plan.Window` wherever it took a start and an end: `IsObservable(obj, site, t)`, `VisibilityEvents(target, site, w)`, `SunEvents(site, w, prov)`, `Constraint.Check(obj, site, t)`. `plan.Interval` was removed: `VisibleIntervals` and `Find` return `[]Window`, and `Find` takes its constraints last. `TimeWindow` is a `Window`, with `Start` and `End` for `From` and `To`. (#1260)
+- **`plan`'s durations are `unit.Duration`**, as `Time.Add` and `Time.Sub` already were: windows, blocks, cadences, setup and slew times, strategy steps and satellite passes. A NaN or infinite one is the new `plan.ErrNonFiniteDuration`, where a NaN step used to make `EventSolver.Find` panic, and a slow slew is a long time rather than `ErrSlewTime`. (#1260)
+- **`plan.SatellitePasses(sat, site, w, opts...)`** takes the `*Satellite` that `NewSatellite` builds, a `*Site`, a `Window`, and `plan.WithMinElevation`, 0° by default, in place of seven positional arguments and a `*coord.Geodetic`. A nil site is `ErrNilSite`. (#1260)
+- **astrogo's `time` package is now `epoch`** (`github.com/TuSKan/astrogo/epoch`), beside the standard library's `time` with no alias: `epoch.Time` is an astronomical instant, `epoch.UTC` a scale, and `time.UTC` Go's location. `NowUTC` is `epoch.Now`, and the package's error messages begin `epoch:`. (#1262)
+- **Struct fields have been reordered to reduce alignment padding.** Use keyed
+literals for `remote.Endpoint` and `skybrightness.Contribution`. Code that
+depends on declaration order should account for the new layout. (#1265)
+- **Downloads are allowed by default, of any size, and every one is logged at `Warn`**, naming the endpoint, the cache key and the size; a cache hit logs nothing. `remote.SetPolicy` is the one control, and a test or program that must stay offline calls `remote.SetOffline(true)`. Kernels `spk.CacheAPI` has Horizons generate are logged the same way. (#1267)
+- **`epoch` loads Earth orientation itself**: the first `Time.EOP`, `Time.UTC` or `Time.UT1` that needs the IERS bulletin reads a pre-seeded copy or downloads it through `remote`, as offline mode and the download policy allow, with no import to add. Every program using `epoch` now links `remote`: a binary computing a Julian date is 6.1 MB, from 3.0 MB. (#1273)
+- **`fits.OpenMmap` leaves each image's pixels in the mapping**, as `fits.ReadAt` does: an image's `Tensor` is nil, and `fits.ImageHDU.Section` reads a box of it until `fits.MMapFile.Close`. It used to copy every image into memory. (#1283)
+
+### Changed
+- **`xmatch.Match` compares only the rows that lie near each other**, found through a declination index, with the same result: two all-sky catalogs of 2,000 rows each match in 8 ms rather than 1.72 s, and of 100,000 rows each in 0.6 s. (#1254)
+- The `examples` module requires v0.26.0, so it resolves against the current release for anyone who fetches it directly. (#1255)
+- The README names the `epoch` package where it still read as the `time` package it replaced: the architecture graph's primitive, the Feature Highlights row and the full feature list's time-system entry. (#1263)
+- Comments in `remote`, `remote/file`, `ephemeris/core` and `atmosphere/dataset/cams` describe the storage layer as it is, not by the gocloud.dev implementation it replaced. A docsguard check over gocloud's bucket API, which no code could reach any more, was removed. (#1266)
+- **`remote.SetOffline` refuses only endpoints that reach the network.** An endpoint pointed with `remote.SetURL` at a `file://` path, a `mem://` filesystem or a server on the loopback interface stays reachable offline, so a test can serve its fixtures with offline mode on. An unknown or disabled endpoint is refused for that reason, not as `remote.ErrOffline`. (#1271)
+- **The untagged test suite runs offline, against an empty cache**, in every package whose tests link `remote`, so a test that needs the network or a cached file fails on every machine and not only on a CI runner. `ephemeris/jpl` and the kernel suites under it, which read NAIF's published kernels by design, are the listed exceptions. (#1272)
+- **The README's "Data downloads & offline usage" is cut to what a user needs**: what can be downloaded and how big, one download policy, where the cache lives, and pre-seeding an air-gapped machine. The accuracy of the kernel-free ephemeris moved to `docs/ephemeris.md`, and mirrors, URL wrappers and scoped snapshots to the `remote` package documentation. (#1277)
+
+### Removed
+- Every re-export of the standard library was removed from the package, and `MustLocation` with them: `GoTime`, `GoDate`, `LocationUTC`, the `Duration`, `Location` and `Month` aliases, the duration, month and layout constants, `LoadLocation`, `Parse`, `ParseInLocation`, `Since`, `Until`, `FixedZone`, `Unix`, `Now`, `Sleep`, `After`, `NewTimer` and `NewTicker`. Use the standard library's `time` for each. `Time.GoTime`, a second name for `Time.ToGo`, was removed, and so was the `Weekday` type with its seven days: `Time.Weekday` returns `time.Weekday`. (#1262)
+- The download-consent API was removed: `remote.EnableDownloads`, `remote.DisableDownloads` and `remote.DownloadsEnabled`, their `remote.Client.EnableDownloads`, `remote.Client.DisableDownloads` and `remote.Client.DownloadsEnabled` methods, and the `remote.Endpoint.DownloadsOK` and `remote.Endpoint.MaxDownloadSize` fields. A policy passed to `remote.SetPolicy` expresses never, a size cap and only these endpoints. (#1267)
+- The `remote/eop` package was removed, and its blank import is no longer needed. The loader API it used was removed with it: `epoch.RegisterEOPLoader`, `epoch.EOPLoader`, `epoch.FSEOPLoader`, `epoch.EOPData`, `epoch.ErrNoEOPLoader` and `epoch.ErrNoEOPData`. A bulletin from elsewhere is `remote.SetURL` for `remote.IERSFinals2000A`, or `epoch.ParseFinals2000A` with `epoch.RegisterModel`. (#1273)
+- The blank import of `ephemeris/jpl` is no longer needed, since `ephemeris.NewProvider` reaches the kernel provider directly, and the registration behind it was removed: `core.KernelBackend`, `core.KernelRequest`, `core.RegisterKernelBackend`, `core.KernelProvider`, `core.HasKernelBackend` and `core.ErrNoKernelBackend` no longer exist. (#1276)
+- **The `Load` method of `fits.HDU` was removed**, with the `DataOffset` and `PayloadSize` fields nothing set: `Load` did nothing on any HDU, and `fits.ImageHDU.Section` reads an image's pixels. `fits.ErrInvalidWhence` was removed too, with `fits.ErrNegativeOffset`, which only the memory-mapped reader's seeker returned. (#1283)
+
+### Fixed
+- **CI:** the nightly network examples create their download cache when the workflow's cache comes back empty. Without it every example that downloads failed, and the nightly run with them. (#1251)
+- **Tests:** the Gaia network and validation tests skip when an archive is down, whether it refuses every request or serves its own web page, and still fail on a fault of astrogo's. Each checks the archive it asks: starlight's checked that ESA was reachable while asking Gaia@AIP. (#1257)
+- **`catalog/simbad` reports a star whose position SIMBAD took from Gaia at Gaia's epoch**, where Gaia measured it. SIMBAD moves such a position to J2000.0 without the radial velocity and keeps Gaia's proper motion as it is. Read as a star at J2000.0, Barnard's star landed 164 mas from its Gaia DR3 row; it now lands within Gaia's stated error. (#1259)
+- **Importing `plan` panicked on a host without a time-zone database** (Windows without Go installed, a minimal container): its known-site table loaded ten zones while the package initialized. `plan.NewKnownSite` now loads a site's zone on first use and returns the error; a program that must run there imports `time/tzdata`. (#1262)
+- **`TestVisibleTonight_PlanetaryMoons` failed on every satellite kernel its own download policy refused.** A policy's refusal wraps both `remote.ErrDownloadDenied` and the policy's reason, and the test accepted only the first. (#1268)
+- **A kernel `ephemeris.NewProvider` could not load said "ephemeris: ephemeris: new provider".** The kernel backend's errors now begin with `jpl:`. (#1269)
+- **`TestResolverMergesGaiaForMovingStarsLive` failed when Gaia stopped answering between two stars**, since the Resolver reports nothing of a Gaia failure once SIMBAD has answered. It now asks Gaia's control before failing. (#1270)
+- **`epoch.LoadEOP` offline recorded a cached bulletin as fetched from the network**, so `epoch.EOPSource` said "network" for a program that never went online; its network step now asks offline mode first. A cached bulletin that cannot be read is now reported as that, not as no bulletin cached. (#1273)
+- **A failed Earth-orientation fetch no longer reads "iers: fetch EOP data: iers: fetch EOP data"**: the loader's errors name their own step once. (#1280)
+- **With no network and offline mode off, a cached catalog or bulletin is served instead of refused**, after asking the source once under its download timeout. A cached OpenNGC catalog failed to resolve a name, and a stale IERS bulletin cost the first lookup 1 min 24 s behind a firewall dropping packets, where it now costs one 21 s timeout; a host that gave no answer is not asked again for another file inside the client's cooldown. (#1281)
+- **The nightly run of the README's network examples no longer fails on an outage of CelesTrak, MAST, JPL SBDB or Horizons.** It reports an example as not verified when a service it uses also fails a control request that cannot be wrong, and only SIMBAD had one; every API service an example reaches now has one, through the new `internal/testutil.HTTPControl`, and an untagged test keeps it that way. (#1282)
+- **`fits.Write` refuses an image whose axes declare pixels it holds no tensor for**, with `fits.ErrNotWritable`, where it wrote a header describing data the file did not carry. (#1283)
+
 ## [0.26.0] — 2026-11-24
 
 ### Added
@@ -3578,7 +3630,8 @@ First observatory-grade release. Validated against USNO, JPL Horizons, and NASA 
 - `VisibleIntervals` creates independent Contexts per grid step (correct; each step is a different epoch)
 - IERS EOP data fetched via `go:generate`, not at runtime
 
-[Unreleased]: https://github.com/TuSKan/astrogo/compare/v0.26.0...HEAD
+[Unreleased]: https://github.com/TuSKan/astrogo/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/TuSKan/astrogo/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/TuSKan/astrogo/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/TuSKan/astrogo/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/TuSKan/astrogo/compare/v0.23.0...v0.24.0
