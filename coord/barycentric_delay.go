@@ -27,6 +27,12 @@ import (
 // hold between evaluations. That state serves directions, and as a position
 // it is off by the Earth's motion since it was evaluated: read for the delay,
 // it was 58 ms out ten minutes after an evaluation and 4 ms between two.
+//
+// That series is fitted to JPL's DE405, whose barycenter lies about 120 km
+// from that of DE440 and DE441, the ephemerides a current BJD_TDB is computed
+// with. So the delay differs from one computed with them by up to about
+// 0.4 ms; the site's own part agrees with JPL Horizons to a fraction of a
+// microsecond.
 func (ctx *Context) BarycentricDelay(target ICRS) unit.Duration {
 	tdb1, tdb2 := ctx.t.TDB().JDParts()
 
