@@ -555,7 +555,8 @@ func TestTPVDistortion(t *testing.T) {
 	_ = w.SetCDELT([]float64{-scale, scale})
 
 	// TPV distortion coefficients (representative of SCAMP astrometric solution).
-	// PV1 affects the longitude axis, PV2 affects the latitude axis.
+	// PV1 affects the longitude axis, PV2 affects the latitude axis. PV2's
+	// terms are PV1's with x and y exchanged, so its index 1 is y.
 	pv1 := map[int]float64{
 		1:  1.0,   // linear term (identity)
 		4:  0.02,  // x² radial
@@ -565,11 +566,11 @@ func TestTPVDistortion(t *testing.T) {
 		11: -0.1,  // r³
 	}
 	pv2 := map[int]float64{
-		2:  1.0,   // linear term (identity)
-		4:  0.01,  // x²
-		6:  0.025, // y²
-		8:  0.4,   // x²y
-		10: 0.6,   // y³
+		1:  1.0,   // linear term (identity)
+		6:  0.01,  // x²
+		4:  0.025, // y²
+		9:  0.4,   // x²y
+		7:  0.6,   // y³
 		11: -0.1,  // r³
 	}
 	w.SetTPV(pv1, pv2)
