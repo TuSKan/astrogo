@@ -1,0 +1,381 @@
+<?xml version="1.0" encoding="utf-8"?>
+<VOTABLE version="1.4" xmlns="http://www.ivoa.net/xml/VOTable/v1.3" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.ivoa.net/xml/VOTable/v1.3 http://www.ivoa.net/xml/VOTable/votable-1.4.xsd">
+<RESOURCE type="results">
+<INFO name="QUERY_STATUS" value="OK"/>
+<INFO name="PROVIDER" value="ARI (Astronomisches Rechen Institut - Heidelberg, Germany)">ARI's TAP access to the Gaia Archive.</INFO>
+<INFO name="QUERY" value="SELECT TOP 12 g.source_id AS source_id, g.ra AS ra, g.dec AS dec, g.pmra AS pmra, g.pmdec AS pmdec, g.parallax AS parallax, g.ra_error AS ra_error, g.dec_error AS dec_error, g.pmra_error AS pmra_error, g.pmdec_error AS pmdec_error, g.ra_dec_corr AS ra_dec_corr, g.ra_pmra_corr AS ra_pmra_corr, g.ra_pmdec_corr AS ra_pmdec_corr, g.dec_pmra_corr AS dec_pmra_corr, g.dec_pmdec_corr AS dec_pmdec_corr, g.pmra_pmdec_corr AS pmra_pmdec_corr, g.phot_g_mean_mag AS phot_g_mean_mag, g.bp_rp AS bp_rp, hip.original_ext_source_id AS hip_id, hip.xm_flag AS hip_xm_flag, tyc.original_ext_source_id AS tyc_id, tyc.xm_flag AS tyc_xm_flag, DISTANCE(POINT('ICRS', g.ra, g.dec), POINT('ICRS', 269.44850252543, 4.73942005111)) AS dist FROM gaiadr3.gaia_source AS g LEFT OUTER JOIN gaiadr3.hipparcos2_best_neighbour AS hip ON hip.source_id = g.source_id LEFT OUTER JOIN gaiadr3.tycho2tdsc_merge_best_neighbour AS tyc ON tyc.source_id = g.source_id WHERE 1=CONTAINS(POINT('ICRS', g.ra, g.dec), CIRCLE('ICRS', 269.44850252543, 4.73942005111, 0.01)) ORDER BY dist ASC
+"/>
+<TABLE name="result_S1796122867166">
+<FIELD ID="source_id" datatype="long" name="source_id" ucd="meta.id;meta.main">
+<DESCRIPTION>Unique source identifier (unique within a particular Data Release)</DESCRIPTION>
+</FIELD>
+<FIELD ID="ra" datatype="double" name="ra" ucd="pos.eq.ra;meta.main" unit="deg">
+<DESCRIPTION>Right ascension</DESCRIPTION>
+</FIELD>
+<FIELD ID="dec" datatype="double" name="dec" ucd="pos.eq.dec;meta.main" unit="deg">
+<DESCRIPTION>Declination</DESCRIPTION>
+</FIELD>
+<FIELD ID="pmra" datatype="double" name="pmra" ucd="pos.pm;pos.eq.ra" unit="mas.yr**-1">
+<DESCRIPTION>Proper motion in right ascension direction</DESCRIPTION>
+</FIELD>
+<FIELD ID="pmdec" datatype="double" name="pmdec" ucd="pos.pm;pos.eq.dec" unit="mas.yr**-1">
+<DESCRIPTION>Proper motion in declination direction</DESCRIPTION>
+</FIELD>
+<FIELD ID="parallax" datatype="double" name="parallax" ucd="pos.parallax.trig" unit="mas">
+<DESCRIPTION>Parallax</DESCRIPTION>
+</FIELD>
+<FIELD ID="ra_error" datatype="float" name="ra_error" ucd="stat.error;pos.eq.ra" unit="mas">
+<DESCRIPTION>Standard error of right ascension</DESCRIPTION>
+</FIELD>
+<FIELD ID="dec_error" datatype="float" name="dec_error" ucd="stat.error;pos.eq.dec" unit="mas">
+<DESCRIPTION>Standard error of declination</DESCRIPTION>
+</FIELD>
+<FIELD ID="pmra_error" datatype="float" name="pmra_error" ucd="stat.error;pos.pm;pos.eq.ra" unit="mas.yr**-1">
+<DESCRIPTION>Standard error of proper motion in right ascension direction</DESCRIPTION>
+</FIELD>
+<FIELD ID="pmdec_error" datatype="float" name="pmdec_error" ucd="stat.error;pos.pm;pos.eq.dec" unit="mas.yr**-1">
+<DESCRIPTION>Standard error of proper motion in declination direction</DESCRIPTION>
+</FIELD>
+<FIELD ID="ra_dec_corr" datatype="float" name="ra_dec_corr" ucd="stat.correlation">
+<DESCRIPTION>Correlation between right ascension and declination</DESCRIPTION>
+</FIELD>
+<FIELD ID="ra_pmra_corr" datatype="float" name="ra_pmra_corr" ucd="stat.correlation">
+<DESCRIPTION>Correlation between right ascension and proper motion in right ascension</DESCRIPTION>
+</FIELD>
+<FIELD ID="ra_pmdec_corr" datatype="float" name="ra_pmdec_corr" ucd="stat.correlation">
+<DESCRIPTION>Correlation between right ascension and proper motion in declination</DESCRIPTION>
+</FIELD>
+<FIELD ID="dec_pmra_corr" datatype="float" name="dec_pmra_corr" ucd="stat.correlation">
+<DESCRIPTION>Correlation between declination and proper motion in right ascension</DESCRIPTION>
+</FIELD>
+<FIELD ID="dec_pmdec_corr" datatype="float" name="dec_pmdec_corr" ucd="stat.correlation">
+<DESCRIPTION>Correlation between declination and proper motion in declination</DESCRIPTION>
+</FIELD>
+<FIELD ID="pmra_pmdec_corr" datatype="float" name="pmra_pmdec_corr" ucd="stat.correlation">
+<DESCRIPTION>Correlation between proper motion in right ascension and proper motion in declination</DESCRIPTION>
+</FIELD>
+<FIELD ID="phot_g_mean_mag" datatype="float" name="phot_g_mean_mag" ucd="phot.mag;em.opt" unit="mag">
+<DESCRIPTION>G-band mean magnitude</DESCRIPTION>
+</FIELD>
+<FIELD ID="bp_rp" datatype="float" name="bp_rp" ucd="phot.color;em.opt.B;em.opt.R" unit="mag">
+<DESCRIPTION>BP - RP colour</DESCRIPTION>
+</FIELD>
+<FIELD ID="hip_id" datatype="int" name="hip_id" ucd="meta.id.cross">
+<DESCRIPTION>Original External Catalogue source identifier</DESCRIPTION>
+</FIELD>
+<FIELD ID="hip_xm_flag" datatype="short" name="hip_xm_flag" ucd="meta.code.status">
+<DESCRIPTION>Cross-match algorithm flag</DESCRIPTION>
+</FIELD>
+<FIELD ID="tyc_id" arraysize="*" datatype="char" name="tyc_id" ucd="meta.id.cross">
+<DESCRIPTION>Original External Catalogue source identifier</DESCRIPTION>
+</FIELD>
+<FIELD ID="tyc_xm_flag" datatype="short" name="tyc_xm_flag" ucd="meta.code.status">
+<DESCRIPTION>Cross-match algorithm flag</DESCRIPTION>
+</FIELD>
+<FIELD ID="dist" datatype="double" name="dist"/>
+<DATA>
+<TABLEDATA>
+  <TR>
+    <TD>4472832130942575872</TD>
+    <TD>269.44850252543836</TD>
+    <TD>4.739420051112412</TD>
+    <TD>-801.5509783684709</TD>
+    <TD>10362.394206546573</TD>
+    <TD>546.975939730948</TD>
+    <TD>0.026238997</TD>
+    <TD>0.029043527</TD>
+    <TD>0.031820867</TD>
+    <TD>0.036070455</TD>
+    <TD>-0.052255288</TD>
+    <TD>-0.21109906</TD>
+    <TD>-0.03466423</TD>
+    <TD>-0.05581326</TD>
+    <TD>-0.63121563</TD>
+    <TD>0.03058501</TD>
+    <TD>8.1939745</TD>
+    <TD>2.8336968</TD>
+    <TD>87937</TD>
+    <TD>72</TD>
+    <TD>425-2502-1</TD>
+    <TD>72</TD>
+    <TD>0.0</TD>
+  </TR>
+  <TR>
+    <TD>4472832818126065408</TD>
+    <TD>269.44988505181914</TD>
+    <TD>4.73985735847911</TD>
+    <TD>1.3063757729499916</TD>
+    <TD>-0.8417805225660875</TD>
+    <TD>1.1967765048320915</TD>
+    <TD>0.8886607</TD>
+    <TD>1.243234</TD>
+    <TD>1.0356292</TD>
+    <TD>1.0299051</TD>
+    <TD>0.7044921</TD>
+    <TD>-0.4949455</TD>
+    <TD>-0.66339105</TD>
+    <TD>-0.2673873</TD>
+    <TD>-0.7946171</TD>
+    <TD>0.5346357</TD>
+    <TD>19.879988</TD>
+    <TD>1.316824</TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD>0.00144553354542194</TD>
+  </TR>
+  <TR>
+    <TD>4472832886845552640</TD>
+    <TD>269.4485791960725</TD>
+    <TD>4.741373291425646</TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD>1.1200099</TD>
+    <TD>1.1638991</TD>
+    <TD></TD>
+    <TD></TD>
+    <TD>0.9292327</TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD>19.34574</TD>
+    <TD>1.7466316</TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD>0.0019547342456881145</TD>
+  </TR>
+  <TR>
+    <TD>4472832822425732608</TD>
+    <TD>269.44747301650506</TD>
+    <TD>4.736753757642021</TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD>1.6273847</TD>
+    <TD>2.0708506</TD>
+    <TD></TD>
+    <TD></TD>
+    <TD>0.5904006</TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD>20.657614</TD>
+    <TD>1.8033142</TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD>0.0028568825567979873</TD>
+  </TR>
+  <TR>
+    <TD>4472832818126055552</TD>
+    <TD>269.4512857170916</TD>
+    <TD>4.73770847039879</TD>
+    <TD>-1.9138326778252213</TD>
+    <TD>-1.5864245572802778</TD>
+    <TD>0.5281031072943588</TD>
+    <TD>0.3553428</TD>
+    <TD>0.46112293</TD>
+    <TD>0.41940358</TD>
+    <TD>0.42139193</TD>
+    <TD>0.22914276</TD>
+    <TD>-0.113352925</TD>
+    <TD>-0.12382612</TD>
+    <TD>0.17631346</TD>
+    <TD>-0.5856185</TD>
+    <TD>0.019390041</TD>
+    <TD>19.76727</TD>
+    <TD>1.8013592</TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD>0.003259264072112391</TD>
+  </TR>
+  <TR>
+    <TD>4472832886853156608</TD>
+    <TD>269.44512699965344</TD>
+    <TD>4.740929283054965</TD>
+    <TD>-0.1324213386494447</TD>
+    <TD>-3.117350081320583</TD>
+    <TD>-0.23135525642253965</TD>
+    <TD>0.49368325</TD>
+    <TD>0.57680917</TD>
+    <TD>0.53789973</TD>
+    <TD>0.57994306</TD>
+    <TD>0.3178558</TD>
+    <TD>-0.17797151</TD>
+    <TD>-0.2775439</TD>
+    <TD>-0.024447396</TD>
+    <TD>-0.57865834</TD>
+    <TD>0.078376815</TD>
+    <TD>20.123922</TD>
+    <TD>1.840168</TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD>0.003687023917484885</TD>
+  </TR>
+  <TR>
+    <TD>4472832886845550080</TD>
+    <TD>269.4446663531117</TD>
+    <TD>4.740211915227883</TD>
+    <TD>-8.530716852018204</TD>
+    <TD>-9.665686647507865</TD>
+    <TD>0.42102525692529025</TD>
+    <TD>0.2146235</TD>
+    <TD>0.22413042</TD>
+    <TD>0.2595972</TD>
+    <TD>0.2553836</TD>
+    <TD>-0.01565597</TD>
+    <TD>-0.24867773</TD>
+    <TD>-0.044752643</TD>
+    <TD>-0.05195413</TD>
+    <TD>-0.54793334</TD>
+    <TD>0.016259167</TD>
+    <TD>19.129816</TD>
+    <TD>1.4594288</TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD>0.003904201078136493</TD>
+  </TR>
+  <TR>
+    <TD>4472832818133697152</TD>
+    <TD>269.44782634400013</TD>
+    <TD>4.735076887384994</TD>
+    <TD>-2.8654475828974926</TD>
+    <TD>-8.297970011252149</TD>
+    <TD>0.06826004557426808</TD>
+    <TD>0.2068972</TD>
+    <TD>0.23570204</TD>
+    <TD>0.2617512</TD>
+    <TD>0.31744862</TD>
+    <TD>-0.16676067</TD>
+    <TD>-0.55185795</TD>
+    <TD>0.13962387</TD>
+    <TD>0.17781587</TD>
+    <TD>-0.7407722</TD>
+    <TD>-0.17148902</TD>
+    <TD>18.702286</TD>
+    <TD>1.0353622</TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD>0.00439513071282614</TD>
+  </TR>
+  <TR>
+    <TD>4472832921205301248</TD>
+    <TD>269.4506855440767</TD>
+    <TD>4.7434802524118025</TD>
+    <TD>-3.254382658778665</TD>
+    <TD>-7.810750935989099</TD>
+    <TD>0.7130648360484775</TD>
+    <TD>0.34213606</TD>
+    <TD>0.4094601</TD>
+    <TD>0.45588773</TD>
+    <TD>0.45989618</TD>
+    <TD>0.45028996</TD>
+    <TD>-0.034392446</TD>
+    <TD>-0.23001704</TD>
+    <TD>0.20510599</TD>
+    <TD>-0.30741164</TD>
+    <TD>0.25205225</TD>
+    <TD>19.493717</TD>
+    <TD>1.6978779</TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD>0.0046063264996454</TD>
+  </TR>
+  <TR>
+    <TD>4472832886845561344</TD>
+    <TD>269.4461556329958</TD>
+    <TD>4.743565949477538</TD>
+    <TD>-0.7408588363737632</TD>
+    <TD>-1.9651725149927088</TD>
+    <TD>0.4979362827709462</TD>
+    <TD>0.29521462</TD>
+    <TD>0.30361202</TD>
+    <TD>0.3958159</TD>
+    <TD>0.42117596</TD>
+    <TD>0.23374486</TD>
+    <TD>0.12972952</TD>
+    <TD>-0.1130277</TD>
+    <TD>0.11706588</TD>
+    <TD>-0.2535823</TD>
+    <TD>0.05590548</TD>
+    <TD>19.42973</TD>
+    <TD>1.2276096</TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD>0.004760120106411386</TD>
+  </TR>
+  <TR>
+    <TD>4472832818126044544</TD>
+    <TD>269.44707752819676</TD>
+    <TD>4.734649985192982</TD>
+    <TD>-6.70137846185696</TD>
+    <TD>-6.172509921960125</TD>
+    <TD>0.44486016824138636</TD>
+    <TD>0.12803039</TD>
+    <TD>0.14932644</TD>
+    <TD>0.150281</TD>
+    <TD>0.15962079</TD>
+    <TD>0.14568432</TD>
+    <TD>-0.34865922</TD>
+    <TD>-0.18074073</TD>
+    <TD>-0.17983861</TD>
+    <TD>-0.6962717</TD>
+    <TD>0.22348613</TD>
+    <TD>18.10342</TD>
+    <TD>1.0757542</TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD>0.004976976728446103</TD>
+  </TR>
+  <TR>
+    <TD>4472832818133692160</TD>
+    <TD>269.44697603981024</TD>
+    <TD>4.733850933906847</TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD>1.2329366</TD>
+    <TD>1.3852795</TD>
+    <TD></TD>
+    <TD></TD>
+    <TD>-0.36643592</TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD>19.680264</TD>
+    <TD>1.3609867</TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD></TD>
+    <TD>0.005773156501386547</TD>
+  </TR>
+</TABLEDATA>
+</DATA>
+</TABLE>
+</RESOURCE></VOTABLE>

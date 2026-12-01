@@ -320,10 +320,11 @@ func fetchGaiaBrightPage(ctx context.Context, client *remote.Client, lo, hi floa
 		"WHERE phot_g_mean_mag >= %s AND phot_g_mean_mag < %s AND phot_g_mean_flux > 0",
 		strconv.FormatFloat(lo, 'f', -1, 64), strconv.FormatFloat(hi, 'f', -1, 64))
 
-	// votable_plain is the archive's TABLEDATA serialization, the one the
-	// VOTable reader decodes; plain votable comes back as BINARY2.
+	// "votable", the one name ESA and its mirrors all accept, each answering
+	// in a serialization of its own (ESA BINARY2, Gaia@AIP TABLEDATA, ARI
+	// BINARY) that the VOTable reader decodes, QUERY_STATUS included.
 	form := tapForm(adql)
-	form.Set("FORMAT", "votable_plain")
+	form.Set("FORMAT", "votable")
 
 	body, err := client.PostForm(ctx, remote.GaiaTAP, "", form)
 	if err != nil {
