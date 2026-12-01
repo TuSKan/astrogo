@@ -12,15 +12,17 @@
 //
 // # What it deliberately does not do
 //
-// This reads TABLEDATA, values as text in document order, and BINARY2, the
-// binary serialization Gaia's DataLink epoch products use, decoded into the
-// same text: a number in the shortest form that reads back to it exactly, an
-// array's elements separated by spaces in the stream's order, and a null as an
-// empty value. BINARY2 was written against Astropy's own BINARY2 tables, every
-// datatype and array shape, and is checked against Astropy's reading of them.
-// BINARY and FITS serializations, and a stream fetched by href or gzipped, are
-// not read: BINARY and FITS produce a table with no rows, and such a stream an
-// error, rather than a wrong table.
+// This reads TABLEDATA, values as text in document order, and the two binary
+// serializations, decoded into the same text: a number in the shortest form
+// that reads back to it exactly, an array's elements separated by spaces in the
+// stream's order, and a null as an empty value. BINARY2 is what ESA's Gaia
+// archive writes for a VOTable, its TAP answers and its DataLink epoch products
+// alike, and BINARY what ARI Heidelberg's Gaia mirror writes, so a provider
+// asking every mirror for "votable" reads each answer. Both are checked against
+// the same rows as ARI renders them in TABLEDATA and in CSV, and every datatype
+// against bytes written from the specification. The FITS serialization, and a
+// stream fetched by href or gzipped, are not read: FITS produces a table with
+// no rows, and such a stream an error, rather than a wrong table.
 //
 // Values are returned as strings for the same reason: the caller knows which
 // column is a magnitude and which is an identifier, and a reader that guessed
@@ -158,8 +160,9 @@ func Read(r io.Reader) (*Table, error) {
 		depth      int
 		tableDepth = -1
 
-		// bin follows the fields and a BINARY2 stream, when the table has one.
-		bin binary2Reader
+		// bin follows the fields and a BINARY or BINARY2 stream, when the
+		// table has one.
+		bin binaryReader
 	)
 
 	for {
@@ -215,7 +218,10 @@ func Read(r io.Reader) (*Table, error) {
 					bin.field(t, name)
 				}
 
-			case "binary2", "stream":
+			case "values":
+				bin.values(t)
+
+			case "binary", "binary2", "stream":
 				if err := bin.start(t, name, tableDepth < 0); err != nil {
 					return nil, err
 				}
@@ -275,7 +281,10 @@ func Read(r io.Reader) (*Table, error) {
 					tableDepth = depth
 				}
 
-			case "stream", "binary2":
+			case "field":
+				bin.inField = false
+
+			case "stream", "binary", "binary2":
 				rows, ended, err := bin.end(local(t.Name.Local))
 				if err != nil {
 					return nil, err

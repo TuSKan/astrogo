@@ -1,8 +1,0 @@
-[project]
-name = "astrogo-votable-binary2-fixture"
-version = "1.0.0"
-description = "Generates the Astropy reference table for astrogo's BINARY2 VOTable decoder"
-requires-python = ">=3.11"
-dependencies = [
-    "astropy>=7.0",
-]

@@ -323,11 +323,11 @@ func TestEachEndpointGetsItsOwnRegisteredTimeout(t *testing.T) {
 		t.Fatalf("client holds %d transports after using two endpoints, want 2", len(client.transports))
 	}
 
-	if got := client.transports[FINK].Timeout(); got != fink.Timeout {
+	if got := client.transports[FINK].own.Timeout(); got != fink.Timeout {
 		t.Errorf("FINK transport timeout = %v, want its registered %v", got, fink.Timeout)
 	}
 
-	if got := client.transports[SIMBAD].Timeout(); got != simbad.Timeout {
+	if got := client.transports[SIMBAD].own.Timeout(); got != simbad.Timeout {
 		t.Errorf("SIMBAD transport timeout = %v, want its registered %v", got, simbad.Timeout)
 	}
 }
@@ -360,8 +360,12 @@ func TestAnExplicitTimeoutOverridesEveryEndpoint(t *testing.T) {
 	client.mu.Lock()
 	defer client.mu.Unlock()
 
-	for id, inner := range client.transports {
-		if got := inner.Timeout(); got != override {
+	for id, t2 := range client.transports {
+		if got := t2.mirror.Timeout(); got != override {
+			t.Errorf("%s mirror transport timeout = %v, want the caller's %v", id, got, override)
+		}
+
+		if got := t2.own.Timeout(); got != override {
 			t.Errorf("%s transport timeout = %v, want the caller's %v", id, got, override)
 		}
 	}

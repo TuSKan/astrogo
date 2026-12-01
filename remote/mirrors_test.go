@@ -229,10 +229,55 @@ func TestSetURLClearsTheMirrors(t *testing.T) {
 	}
 }
 
+// TestAMirrorIsNotSentTheToken: a token a caller sets is issued by the
+// endpoint's own service, and a mirror is another operator's host. The primary
+// is asked with it; the mirror that answers when the primary is not serving is
+// asked without it, by every request method, POST included.
+func TestAMirrorIsNotSentTheToken(t *testing.T) {
+	t.Parallel()
+
+	var primaryAuth, mirrorAuth atomic.Value
+
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		primaryAuth.Store(r.Header.Get("Authorization"))
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(primary.Close)
+
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mirrorAuth.Store(r.Header.Get("Authorization") + " " + r.URL.String())
+
+		_, _ = io.WriteString(w, `{"Answer":"mirror"}`)
+	}))
+	t.Cleanup(mirror.Close)
+
+	c := mirrorClient(t, primary.URL+"/sync", mirror.URL+"/sync")
+	c.SetAPIOptions(WithTimeout(time.Second), WithAuthToken("Token", "s3cret"))
+
+	for name, call := range map[string]func() error{
+		"Get":      func() error { _, err := read(c.Get(t.Context(), SIMBAD, "", nil)); return err },
+		"PostForm": func() error { _, err := read(c.PostForm(t.Context(), SIMBAD, "", url.Values{"Q": {"1"}})); return err },
+	} {
+		primaryAuth.Store("")
+		mirrorAuth.Store("")
+
+		if err := call(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		if got := primaryAuth.Load(); got != "Token s3cret" {
+			t.Errorf("%s: the primary was sent Authorization %q, want the caller's token", name, got)
+		}
+
+		if got, _ := mirrorAuth.Load().(string); strings.Contains(got, "s3cret") {
+			t.Errorf("%s: the mirror was sent the token: %q", name, got)
+		}
+	}
+}
+
 // TestMirrorsAreOtherHostsOfAnAPI: every registered mirror belongs to an API
-// endpoint that carries no token, is an https URL, and is on a host other
-// than the endpoint's own and the other mirrors', since a request is passed
-// over by host.
+// endpoint, is an https URL, and is on a host other than the endpoint's own
+// and the other mirrors', since a request is passed over by host.
 func TestMirrorsAreOtherHostsOfAnAPI(t *testing.T) {
 	t.Parallel()
 
@@ -243,12 +288,6 @@ func TestMirrorsAreOtherHostsOfAnAPI(t *testing.T) {
 
 		if ep.Kind != KindAPI {
 			t.Errorf("%s: mirrors on a KindFile endpoint, which no request method serves", ep.ID)
-		}
-
-		// A mirror is asked through the endpoint's transport, token included.
-		if ep.TokenEnv != "" {
-			t.Errorf("%s: mirrors on an endpoint that carries a token (%s), which would reach the mirrors' hosts",
-				ep.ID, ep.TokenEnv)
 		}
 
 		hosts := map[string]bool{hostOf(ep.URL): true}

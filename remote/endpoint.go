@@ -359,9 +359,9 @@ type Endpoint struct {
 	// for an API where a 404 means the service is not there, as for a TAP sync
 	// endpoint, never for one where it means "no such object".
 	//
-	// A mirror is asked through the endpoint's own transport, so an endpoint
-	// that carries a token (TokenEnv) has none: the token would go to the
-	// mirror's host.
+	// A mirror is asked with the endpoint's timeout, retries and pacing but
+	// no Authorization header, so a token a caller set for the endpoint
+	// (TokenEnv) never reaches another operator's host.
 	//
 	// [SetURL] clears them, since a URL the caller chose is the one it wants,
 	// and [Reset] restores them.
@@ -583,9 +583,16 @@ func defaultEndpoints() map[EndpointID]Endpoint {
 		GaiaTAP: {
 			ID:  GaiaTAP,
 			URL: "https://gea.esac.esa.int/tap-server/tap/sync",
-			// No mirror: ARI Heidelberg and AIP Potsdam serve the same gaiadr3
-			// tables, but catalog/gaia asks this host for "votable_plain", the
-			// only name under which it writes TABLEDATA, and both refuse it.
+			// Gaia@AIP and ARI Heidelberg, two of ESA's partner data centres,
+			// serve the same gaiadr3 tables under the same names, and on
+			// 2026-12-01 both answered catalog/gaia's own queries while ESA's
+			// archive was down for DR4. catalog/gaia asks every one of them
+			// for "votable", the only name all three accept, and reads each
+			// serialization they answer with.
+			Mirrors: []string{
+				"https://gaia.aip.de/tap/sync",
+				"https://gaia.ari.uni-heidelberg.de/tap/sync",
+			},
 			Kind:           KindAPI,
 			Subsystem:      "catalog/gaia",
 			Description:    "ESA Gaia archive TAP service",
@@ -795,6 +802,12 @@ func defaultEndpoints() map[EndpointID]Endpoint {
 			// secret. The registry is the right place for it precisely
 			// because nothing else should have to know it.
 			TokenEnv: "ASTROGO_GAIA_AIP_TOKEN",
+			// ARI Heidelberg, then ESA's own archive: the same gaiadr3
+			// tables, asked without the token, which is Gaia@AIP's alone.
+			Mirrors: []string{
+				"https://gaia.ari.uni-heidelberg.de/tap/sync",
+				"https://gea.esac.esa.int/tap-server/tap/sync",
+			},
 		},
 
 		//nolint:gosec // TokenEnv names an environment variable; it is not a credential

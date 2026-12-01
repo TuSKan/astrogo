@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="utf-8"?>
+<VOTABLE version="1.4" xmlns="http://www.ivoa.net/xml/VOTable/v1.3" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.ivoa.net/xml/VOTable/v1.3 http://www.ivoa.net/xml/VOTable/votable-1.4.xsd">
+<RESOURCE type="results">
+<INFO name="QUERY_STATUS" value="OK"/>
+<INFO name="PROVIDER" value="ARI (Astronomisches Rechen Institut - Heidelberg, Germany)">ARI's TAP access to the Gaia Archive.</INFO>
+<INFO name="QUERY" value="SELECT TOP 12 g.source_id AS source_id, g.ra AS ra, g.dec AS dec, g.pmra AS pmra, g.pmdec AS pmdec, g.parallax AS parallax, g.ra_error AS ra_error, g.dec_error AS dec_error, g.pmra_error AS pmra_error, g.pmdec_error AS pmdec_error, g.ra_dec_corr AS ra_dec_corr, g.ra_pmra_corr AS ra_pmra_corr, g.ra_pmdec_corr AS ra_pmdec_corr, g.dec_pmra_corr AS dec_pmra_corr, g.dec_pmdec_corr AS dec_pmdec_corr, g.pmra_pmdec_corr AS pmra_pmdec_corr, g.phot_g_mean_mag AS phot_g_mean_mag, g.bp_rp AS bp_rp, hip.original_ext_source_id AS hip_id, hip.xm_flag AS hip_xm_flag, tyc.original_ext_source_id AS tyc_id, tyc.xm_flag AS tyc_xm_flag, DISTANCE(POINT('ICRS', g.ra, g.dec), POINT('ICRS', 269.44850252543, 4.73942005111)) AS dist FROM gaiadr3.gaia_source AS g LEFT OUTER JOIN gaiadr3.hipparcos2_best_neighbour AS hip ON hip.source_id = g.source_id LEFT OUTER JOIN gaiadr3.tycho2tdsc_merge_best_neighbour AS tyc ON tyc.source_id = g.source_id WHERE 1=CONTAINS(POINT('ICRS', g.ra, g.dec), CIRCLE('ICRS', 269.44850252543, 4.73942005111, 0.01)) ORDER BY dist ASC
+"/>
+<TABLE name="result_S1796122865131">
+<FIELD ID="source_id" datatype="long" name="source_id" ucd="meta.id;meta.main">
+<DESCRIPTION>Unique source identifier (unique within a particular Data Release)</DESCRIPTION>
+</FIELD>
+<FIELD ID="ra" datatype="double" name="ra" ucd="pos.eq.ra;meta.main" unit="deg">
+<DESCRIPTION>Right ascension</DESCRIPTION>
+</FIELD>
+<FIELD ID="dec" datatype="double" name="dec" ucd="pos.eq.dec;meta.main" unit="deg">
+<DESCRIPTION>Declination</DESCRIPTION>
+</FIELD>
+<FIELD ID="pmra" datatype="double" name="pmra" ucd="pos.pm;pos.eq.ra" unit="mas.yr**-1">
+<DESCRIPTION>Proper motion in right ascension direction</DESCRIPTION>
+</FIELD>
+<FIELD ID="pmdec" datatype="double" name="pmdec" ucd="pos.pm;pos.eq.dec" unit="mas.yr**-1">
+<DESCRIPTION>Proper motion in declination direction</DESCRIPTION>
+</FIELD>
+<FIELD ID="parallax" datatype="double" name="parallax" ucd="pos.parallax.trig" unit="mas">
+<DESCRIPTION>Parallax</DESCRIPTION>
+</FIELD>
+<FIELD ID="ra_error" datatype="float" name="ra_error" ucd="stat.error;pos.eq.ra" unit="mas">
+<DESCRIPTION>Standard error of right ascension</DESCRIPTION>
+</FIELD>
+<FIELD ID="dec_error" datatype="float" name="dec_error" ucd="stat.error;pos.eq.dec" unit="mas">
+<DESCRIPTION>Standard error of declination</DESCRIPTION>
+</FIELD>
+<FIELD ID="pmra_error" datatype="float" name="pmra_error" ucd="stat.error;pos.pm;pos.eq.ra" unit="mas.yr**-1">
+<DESCRIPTION>Standard error of proper motion in right ascension direction</DESCRIPTION>
+</FIELD>
+<FIELD ID="pmdec_error" datatype="float" name="pmdec_error" ucd="stat.error;pos.pm;pos.eq.dec" unit="mas.yr**-1">
+<DESCRIPTION>Standard error of proper motion in declination direction</DESCRIPTION>
+</FIELD>
+<FIELD ID="ra_dec_corr" datatype="float" name="ra_dec_corr" ucd="stat.correlation">
+<DESCRIPTION>Correlation between right ascension and declination</DESCRIPTION>
+</FIELD>
+<FIELD ID="ra_pmra_corr" datatype="float" name="ra_pmra_corr" ucd="stat.correlation">
+<DESCRIPTION>Correlation between right ascension and proper motion in right ascension</DESCRIPTION>
+</FIELD>
+<FIELD ID="ra_pmdec_corr" datatype="float" name="ra_pmdec_corr" ucd="stat.correlation">
+<DESCRIPTION>Correlation between right ascension and proper motion in declination</DESCRIPTION>
+</FIELD>
+<FIELD ID="dec_pmra_corr" datatype="float" name="dec_pmra_corr" ucd="stat.correlation">
+<DESCRIPTION>Correlation between declination and proper motion in right ascension</DESCRIPTION>
+</FIELD>
+<FIELD ID="dec_pmdec_corr" datatype="float" name="dec_pmdec_corr" ucd="stat.correlation">
+<DESCRIPTION>Correlation between declination and proper motion in declination</DESCRIPTION>
+</FIELD>
+<FIELD ID="pmra_pmdec_corr" datatype="float" name="pmra_pmdec_corr" ucd="stat.correlation">
+<DESCRIPTION>Correlation between proper motion in right ascension and proper motion in declination</DESCRIPTION>
+</FIELD>
+<FIELD ID="phot_g_mean_mag" datatype="float" name="phot_g_mean_mag" ucd="phot.mag;em.opt" unit="mag">
+<DESCRIPTION>G-band mean magnitude</DESCRIPTION>
+</FIELD>
+<FIELD ID="bp_rp" datatype="float" name="bp_rp" ucd="phot.color;em.opt.B;em.opt.R" unit="mag">
+<DESCRIPTION>BP - RP colour</DESCRIPTION>
+</FIELD>
+<FIELD ID="hip_id" datatype="int" name="hip_id" ucd="meta.id.cross">
+<DESCRIPTION>Original External Catalogue source identifier</DESCRIPTION>
+</FIELD>
+<FIELD ID="hip_xm_flag" datatype="short" name="hip_xm_flag" ucd="meta.code.status">
+<DESCRIPTION>Cross-match algorithm flag</DESCRIPTION>
+</FIELD>
+<FIELD ID="tyc_id" arraysize="*" datatype="char" name="tyc_id" ucd="meta.id.cross">
+<DESCRIPTION>Original External Catalogue source identifier</DESCRIPTION>
+</FIELD>
+<FIELD ID="tyc_xm_flag" datatype="short" name="tyc_xm_flag" ucd="meta.code.status">
+<DESCRIPTION>Cross-match algorithm flag</DESCRIPTION>
+</FIELD>
+<FIELD ID="dist" datatype="double" name="dist"/>
+<DATA>
+<BINARY2>
+<STREAM encoding='base64'>
+AAAAPhKxIADJJQBAcNctEPvu5kAS9SqHpiNJwIkMaGdYyxZAxD0ydVwws0CBF865
+fVpPPNbzKjzt7LE9AlaZPRO+nb1WCaS+WCpavQ38FL1knHK/IZdZPPqNakEDGoVA
+NVtKAAFXgQBIAAAACjQyNS0yNTAyLTEASAAAAAAAAAAAAAA8PhKxwAAdDwBAcNcy
+uqsIXEAS9Z0q2X2sP/Tm6khRtgK/6u/dtNqYqj/zJf8ezgAUP2N/RT+fIks/hI9/
+P4PT7j80WZi+/Wl/vynT/76I5v2/S2wHPwjd40GfCjc/qI2wAAAAAAAAAAAAAAAA
+P1evAdNiBzQc3zw+ErHQAB04AEBw1y1hYQzCQBL3Ko9jNEB/+AAAAAAAAH/4AAAA
+AAAAf/gAAAAAAAA/j1x8P5T6pX/AAAB/wAAAP23iMn/AAAB/wAAAf8AAAH/AAAB/
+wAAAQZrEEz/fkaAAAAAAAAAAAAAAAAA/YANf9QsSrhzfPD4SscEAZMYAQHDXKNl3
+O7VAEvJvk7kcQX/4AAAAAAAAf/gAAAAAAAB/+AAAAAAAAD/QTiRABIjRf8AAAH/A
+AAA/FyR+f8AAAH/AAAB/wAAAf8AAAH/AAABBpULLP+bTAAAAAAAAAAAAAAAAAD9n
+Z1EkzHlfAAA8PhKxwAAc6IBAcNc4d19A90AS82nZaWFEv/6fDwOUaCm/+WH+t3Fw
+7z/g5jh819kXPrXvfj7sGE4+1rwRPtfArz5qpGa96CWUvf2YjD40i4S/FesYPJ7X
+3UGeI14/5pLwAAAAAAAAAAAAAAAAP2qzLBMo9tIAADw+ErHQAJE/AEBw1x89fSFA
+QBL2tip9eq2/wPMus2VdK8AI8FU9S6OGv82dDI4L1xk+/MQNPxOpxD8Js8w/FHcm
+PqK9/742Piq+jho8vMhF6L8UIvQ9oIQGQaD9yz/riqAAAAAAAAAAAAAAAAA/bjQ/
+5KU2EgAAPD4SsdAAHS4AQHDXHVp3Q/FAEvX6HMANmsAhD7oehbVhwCNU1OFY3D4/
+2vIT61IvAj5bxkM+ZYJyPoTp7T6CwaS8gEDzvn6lYL03Toy9VM3bvwxFXDyFMfJB
+mQndP7rOkAAAAAAAAAAAAAAAAD9v+7P+UsX/AAA8PhKxwACRgoBAcNcqS/TcSUAS
+8Lf+3XTDwAbsb8hHk2rAIJiPhnsIkT+xeX2HXW1tPlPc3D5xW+A+hgRBPqKIoL4q
+w0+/DUaQPg75jz42FV2/PaM/vi+a0UGVnkg/hIbAAAAAAAAAAAAAAAAAP3IAoOrF
+kG0AADw+ErHYAB1gAEBw1zYCC4luQBL5UuMlUnPACgj5xoD9vMAfPjV+TRkpP+bR
+bVjYL54+ryx1PtGkwT7pah4+63eDPuaMaL0M3xi+a4mWPlIHTr6dZQ8+gQz+QZvz
+Ij/ZVBAAAAAAAAAAAAAAAAA/ct4VWrsV3QAAPD4SsdAAHVoAQHDXI3QWykpAEvlp
+Wi2za7/ntR2XJbGWv/9xWLwuRKA/394wJH+NrT6XJl8+m3MJPsqoYj7XpGA+b1rQ
+PgTX0b3nexE978A8voHVij1k/SVBm3AWP50iUAAAAAAAAAAAAAAAAD9zf1kC6cEg
+AAA8PhKxwAAcvYBAcNcnOsQmG0AS8EgV8aSawBrONifPLX7AGLCmcOQ3jT/ceJbI
+ePKvPgMaZj4Y6Qg+GeNDPiNzoj4VLkW+soN2vjkUGb44J52/Mj7dPmTZjEGQ084/
+ibJQAAAAAAAAAAAAAAAAP3RivQSBjYAc3zw+ErHAAJFvAEBw1ybQWRFKQBLvdp6F
+E2x/+AAAAAAAAH/4AAAAAAAAf/gAAAAAAAA/ndDeP7FQ13/AAAB/wAAAvrudfX/A
+AAB/wAAAf8AAAH/AAAB/wAAAQZ1xLj+uNNAAAAAAAAAAAAAAAAA/d6WX5ePsAg==
+</STREAM>
+</BINARY2>
+</DATA>
+</TABLE>
+</RESOURCE></VOTABLE>

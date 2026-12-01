@@ -47,13 +47,19 @@ type Provider struct {
 // it, so it should be the endpoint most likely to answer. ESA stays registered
 // and selectable, and is what the cross-archive validation compares against;
 // see TestArchivesAgree.
+//
+// Each archive's endpoint has the other two as mirrors, asked in turn when it
+// is not serving: Gaia@AIP falls back to ARI Heidelberg and then ESA, and ESA
+// to Gaia@AIP and then ARI. All three serve the same DR3 tables under the same
+// names, and are asked the same request.
 const DefaultEndpoint = remote.GaiaAIP
 
 // New creates a Gaia DR3 catalog provider against one archive.
 //
-// The zero endpoint selects [DefaultEndpoint]. Naming one explicitly is how a
-// caller reaches a specific archive - ESA's, for instance, when the point is
-// to compare the two rather than to get an answer.
+// The zero endpoint selects [DefaultEndpoint]. Naming one picks the archive
+// asked first; its mirrors answer when it is not serving. A caller who needs
+// one archive's own answer, to compare two of them, pins it with
+// [remote.SetURL], which clears the endpoint's mirrors.
 func New(endpoint remote.EndpointID) (*Provider, error) {
 	if endpoint == "" {
 		endpoint = DefaultEndpoint
@@ -277,7 +283,7 @@ func (p *Provider) query(ctx context.Context, adql, cacheKey string, limit int) 
 	v := url.Values{}
 	v.Set("REQUEST", "doQuery")
 	v.Set("LANG", "ADQL")
-	v.Set("FORMAT", responseFormat(p.endpoint))
+	v.Set("FORMAT", responseFormat)
 	v.Set("QUERY", adql)
 
 	return func(yield func(resolve.Target, error) bool) {
@@ -316,23 +322,19 @@ func (p *Provider) query(ctx context.Context, adql, cacheKey string, limit int) 
 	}
 }
 
-// responseFormat is the FORMAT this provider asks its archive for.
+// responseFormat is the FORMAT this provider asks every archive for:
+// "votable", the one name ESA, Gaia@AIP and ARI Heidelberg all accept, so the
+// request an endpoint is sent can go unchanged to its mirrors. Gaia@AIP
+// refuses every name that carries a serialization, and ESA writes TABLEDATA
+// only for "votable_plain", which the other two refuse.
 //
-// A VOTable, because its QUERY_STATUS is the only way an archive says it cut
-// an answer, and CSV has nowhere to put it. ESA's synchronous endpoint caps
-// an answer at 50,000 rows and, asked for TOP 60000 as CSV, sends exactly
-// 50,000 and nothing else (measured 2026-10-14; #786). ESA writes TABLEDATA,
-// which the VOTable reader decodes, only for "votable_plain": "votable" and
-// the IVOA media type with serialization=TABLEDATA both come back as BINARY2.
-// Gaia@AIP refuses "votable_plain" and every TABLEDATA name, and answers a
-// TABLEDATA VOTable to "csv", so it is left asking for that.
-func responseFormat(endpoint remote.EndpointID) string {
-	if endpoint == remote.GaiaTAP {
-		return "votable_plain"
-	}
-
-	return "csv"
-}
+// A VOTable rather than CSV, because its QUERY_STATUS is the only way an
+// archive says it cut an answer, and CSV has nowhere to put it. ESA's
+// synchronous endpoint caps an answer at 50,000 rows and, asked for TOP 60000
+// as CSV, sends exactly 50,000 and nothing else (measured 2026-10-14; #786).
+// Each archive answers in a serialization of its own, ESA in BINARY2, Gaia@AIP
+// in TABLEDATA and ARI in BINARY, and the VOTable reader reads all three.
+const responseFormat = "votable"
 
 // parseResult decodes whichever serialization the archive actually sent.
 //

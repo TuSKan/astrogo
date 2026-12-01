@@ -69,8 +69,8 @@ func gaiaBrightArchive(t *testing.T, sources []gaiaBrightSource, limit int, form
 
 		*forms = append(*forms, form)
 
-		if form["FORMAT"] != "votable_plain" {
-			http.Error(w, "only votable_plain here", http.StatusBadRequest)
+		if form["FORMAT"] != "votable" {
+			http.Error(w, "only votable here", http.StatusBadRequest)
 
 			return
 		}

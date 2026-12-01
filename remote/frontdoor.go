@@ -157,15 +157,23 @@ var ErrUnknownScheme = file.ErrNoScheme
 // non-2xx response arrives as an [HTTPError] instead of a body, so a caller
 // never parses an error page as data.
 
-// transportFor applies the policy gate to id and returns the transport for it,
-// along with the base URL the request goes to.
+// endpointTransport is how a client reaches one endpoint: own for the
+// endpoint's host, and mirror, the same transport with no Authorization
+// header, for its [Endpoint.Mirrors]. A token set with [WithAuthToken] is
+// issued by one service for its own host, and a mirror is another operator's.
+type endpointTransport struct {
+	own, mirror *api.Client
+}
+
+// transportFor applies the policy gate to id and returns the transports for
+// it, along with the base URL the request goes to.
 //
 // The gate runs first, so an endpoint this client may not reach never causes a
 // transport to be built for it.
-func (c *Client) transportFor(id EndpointID) (*api.Client, string, error) {
+func (c *Client) transportFor(id EndpointID) (endpointTransport, string, error) {
 	base, err := c.URL(id)
 	if err != nil {
-		return nil, "", err
+		return endpointTransport{}, "", err
 	}
 
 	// URL succeeded, so the endpoint is registered; a zero Timeout means it
@@ -175,8 +183,8 @@ func (c *Client) transportFor(id EndpointID) (*api.Client, string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if inner, ok := c.transports[id]; ok {
-		return inner, base, nil
+	if t, ok := c.transports[id]; ok {
+		return t, base, nil
 	}
 
 	opts := c.apiOpts
@@ -184,10 +192,11 @@ func (c *Client) transportFor(id EndpointID) (*api.Client, string, error) {
 		opts = append(slices.Clip(opts), api.WithIdempotentPost())
 	}
 
-	inner := api.NewClient(ep.Timeout, opts...)
-	c.transports[id] = inner
+	own := api.NewClient(ep.Timeout, opts...)
+	t := endpointTransport{own: own, mirror: own.WithoutAuth()}
+	c.transports[id] = t
 
-	return inner, base, nil
+	return t, base, nil
 }
 
 // Get issues a GET against endpoint id and returns the response body, which
@@ -217,11 +226,12 @@ func (c *Client) Get(ctx context.Context, id EndpointID, path string, query url.
 // any other answer ends the search. When no host serves it, the error carries
 // each one's failure.
 //
-// A host remembered as unreachable is passed over without being asked, so
-// after one silent request to SIMBAD's primary the next goes straight to a
-// mirror (#1214).
+// A mirror is asked with no Authorization header, so a token never reaches a
+// host it was not issued for. A host remembered as unreachable is passed over
+// without being asked, so after one silent request to SIMBAD's primary the
+// next goes straight to a mirror (#1214).
 func (c *Client) call(ctx context.Context, id EndpointID, do func(inner *api.Client, base string) error) error {
-	inner, base, err := c.transportFor(id)
+	t, base, err := c.transportFor(id)
 	if err != nil {
 		return err
 	}
@@ -232,6 +242,11 @@ func (c *Client) call(ctx context.Context, id EndpointID, do func(inner *api.Cli
 
 	for i, b := range bases {
 		host := hostOf(b)
+
+		inner := t.own
+		if i > 0 {
+			inner = t.mirror
+		}
 
 		err := c.answering(host)
 		if err == nil {
@@ -328,8 +343,8 @@ func (c *Client) Close() error {
 
 	var errs []error
 
-	for id, inner := range c.transports {
-		if err := inner.Close(); err != nil {
+	for id, t := range c.transports {
+		if err := t.own.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("remote: close %s: %w", id, err))
 		}
 	}

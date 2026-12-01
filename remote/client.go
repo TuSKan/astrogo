@@ -4,8 +4,6 @@ import (
 	"slices"
 	"sync"
 	"time"
-
-	"github.com/TuSKan/astrogo/remote/api"
 )
 
 // Client is one component's I/O policy: which endpoints it may reach, where
@@ -70,14 +68,14 @@ type Client struct {
 
 	// transports is one HTTP client per endpoint this client has issued a
 	// request to, each built with that endpoint's registered timeout and this
-	// client's apiOpts.
+	// client's apiOpts, beside a copy of it for the endpoint's mirrors.
 	//
 	// Per endpoint because the two things a transport carries are properties
 	// of the service rather than of the caller: a timeout belongs to whoever
 	// has to answer within it, and pacing exists to be polite to a particular
 	// service. Built lazily, so a client that never calls an API opens
 	// nothing.
-	transports map[EndpointID]*api.Client
+	transports map[EndpointID]endpointTransport
 
 	// apiOpts configure every transport this client builds. See
 	// [Client.SetAPIOptions].
@@ -119,7 +117,7 @@ type Client struct {
 func NewClient() *Client {
 	return &Client{
 		endpoints:  defaultEndpoints(),
-		transports: make(map[EndpointID]*api.Client),
+		transports: make(map[EndpointID]endpointTransport),
 		noAnswer:   make(map[string]noAnswer),
 		cooldown:   defaultUnreachableCooldown,
 	}
@@ -151,7 +149,7 @@ func (c *Client) Clone() *Client {
 
 	return &Client{
 		endpoints:  endpoints,
-		transports: make(map[EndpointID]*api.Client),
+		transports: make(map[EndpointID]endpointTransport),
 		apiOpts:    slices.Clone(c.apiOpts),
 		policy:     c.policy,
 		dataDirURL: c.dataDirURL,
@@ -178,8 +176,8 @@ func (c *Client) SetAPIOptions(opts ...APIOption) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	for _, inner := range c.transports {
-		_ = inner.Close()
+	for _, t := range c.transports {
+		_ = t.own.Close()
 	}
 
 	clear(c.transports)

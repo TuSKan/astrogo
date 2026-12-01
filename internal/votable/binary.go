@@ -13,47 +13,64 @@ import (
 	"unicode/utf16"
 )
 
-// ErrMalformedStream reports a BINARY2 stream that does not decode against its
-// table's FIELD declarations: a row cut short, a variable-length count larger
-// than what remains, an arraysize or datatype this reader does not know, or
-// base64 that does not decode.
+// ErrMalformedStream reports a BINARY or BINARY2 stream that does not decode
+// against its table's FIELD declarations: a row cut short, a variable-length
+// count larger than what remains, an arraysize or datatype this reader does not
+// know, or base64 that does not decode.
 //
 // A stream is a run of rows with no delimiters, so a field read wrong puts
 // every value after it out of step. Decoding stops at the first such error
 // rather than returning rows that line up with the wrong columns.
-var ErrMalformedStream = errors.New("votable: malformed BINARY2 stream")
+var ErrMalformedStream = errors.New("votable: malformed binary stream")
 
-// binary2Reader follows the first table's FIELDs and BINARY2 stream through
-// Read's token walk: it keeps each field's datatype and arraysize, collects the
-// stream's base64, and decodes it when the stream ends.
-type binary2Reader struct {
+// binaryReader follows the first table's FIELDs and its BINARY or BINARY2
+// stream through Read's token walk: it keeps each field's datatype, arraysize
+// and declared null, collects the stream's base64, and decodes it when the
+// stream ends.
+type binaryReader struct {
 	specs []fieldSpec
 
 	// specErr is the first FIELD whose datatype or arraysize did not parse,
-	// which matters only if the table turns out to be BINARY2.
+	// which matters only if the table turns out to be BINARY or BINARY2.
 	specErr error
 
-	inBinary2, inStream bool
-	stream              strings.Builder
+	// inField marks the first table's FIELD being open, so the VALUES inside
+	// it give that field's null and a PARAM's VALUES give nothing.
+	inField bool
+
+	// inBinary marks the first table's BINARY or BINARY2 being open, and
+	// masked which of the two: a BINARY2 row starts with null flags, a
+	// BINARY row does not.
+	inBinary, masked, inStream bool
+	stream                     strings.Builder
 }
 
 // field records a FIELD of the first table.
-func (b *binary2Reader) field(t xml.StartElement, name string) {
+func (b *binaryReader) field(t xml.StartElement, name string) {
 	spec, err := newFieldSpec(attr(t, "datatype"), attr(t, "arraysize"))
 	if err != nil && b.specErr == nil {
 		b.specErr = fmt.Errorf("field %q: %w", name, err)
 	}
 
 	b.specs = append(b.specs, spec)
+	b.inField = true
 }
 
-// start handles a BINARY2 or STREAM element; first reports whether it belongs
-// to the first table, the result.
-func (b *binary2Reader) start(t xml.StartElement, name string, first bool) error {
+// values records the null a FIELD's VALUES declares, the only null an integer
+// has in BINARY, which carries no null flags.
+func (b *binaryReader) values(t xml.StartElement) {
+	if b.inField && len(b.specs) > 0 {
+		b.specs[len(b.specs)-1].setNull(attr(t, "null"))
+	}
+}
+
+// start handles a BINARY, BINARY2 or STREAM element; first reports whether it
+// belongs to the first table, the result.
+func (b *binaryReader) start(t xml.StartElement, name string, first bool) error {
 	switch {
-	case name == "binary2" && first:
-		b.inBinary2 = true
-	case name == "stream" && b.inBinary2:
+	case (name == "binary" || name == "binary2") && first:
+		b.inBinary, b.masked = true, name == "binary2"
+	case name == "stream" && b.inBinary:
 		// The stream inline, as base64, is what a TAP or DataLink service
 		// writes. One fetched from elsewhere (href) or gzipped is not read,
 		// and says so rather than reading as an empty table.
@@ -73,9 +90,9 @@ func (b *binary2Reader) start(t xml.StartElement, name string, first bool) error
 	return nil
 }
 
-// end handles the end of a STREAM or BINARY2 element: the rows a stream
-// decodes to, and whether the table's data has ended.
-func (b *binary2Reader) end(name string) (rows [][]string, ended bool, err error) {
+// end handles the end of a STREAM, BINARY or BINARY2 element: the rows a
+// stream decodes to, and whether the table's data has ended.
+func (b *binaryReader) end(name string) (rows [][]string, ended bool, err error) {
 	switch {
 	case name == "stream" && b.inStream:
 		b.inStream = false
@@ -84,11 +101,11 @@ func (b *binary2Reader) end(name string) (rows [][]string, ended bool, err error
 			return nil, false, b.specErr
 		}
 
-		rows, err = decodeBinary2(b.stream.String(), b.specs)
+		rows, err = decodeStream(b.stream.String(), b.specs, b.masked)
 
 		return rows, false, err
-	case name == "binary2" && b.inBinary2:
-		b.inBinary2 = false
+	case (name == "binary" || name == "binary2") && b.inBinary:
+		b.inBinary = false
 
 		return nil, true, nil
 	}
@@ -96,8 +113,8 @@ func (b *binary2Reader) end(name string) (rows [][]string, ended bool, err error
 	return nil, false, nil
 }
 
-// fieldSpec is what decoding one field of a BINARY2 row needs: its datatype,
-// and its arraysize as dimensions, fastest-varying first.
+// fieldSpec is what decoding one field of a binary row needs: its datatype,
+// its arraysize as dimensions, fastest-varying first, and its declared null.
 type fieldSpec struct {
 	datatype string
 
@@ -112,6 +129,10 @@ type fieldSpec struct {
 	// text marks a char or unicodeChar array, read as one string rather
 	// than as elements.
 	text bool
+
+	// null is the value VALUES declares null for an integer field, as this
+	// reader formats it, or "" for none.
+	null string
 }
 
 // newFieldSpec parses a FIELD's datatype and arraysize. An absent arraysize is
@@ -162,6 +183,33 @@ func newFieldSpec(datatype, arraysize string) (fieldSpec, error) {
 	return spec, nil
 }
 
+// setNull keeps a VALUES null for an integer field, written as decoding
+// writes the value, so "-0032768" and "-32768" are one null. A null that is
+// not an integer marks nothing, as it would mark nothing in TABLEDATA.
+func (s *fieldSpec) setNull(null string) {
+	switch s.datatype {
+	case "unsignedByte", "short", "int", "long":
+		if n, err := strconv.ParseInt(strings.TrimSpace(null), 10, 64); err == nil {
+			s.null = strconv.FormatInt(n, 10)
+		}
+	}
+}
+
+// isNull reports whether v, this field's value in a BINARY row, is its null:
+// the declared null of a scalar integer, or NaN in a scalar float. An array's
+// elements are left as written, as TABLEDATA writes them.
+func (s *fieldSpec) isNull(v string) bool {
+	if s.variable || s.fixed != 1 || s.text {
+		return false
+	}
+
+	if s.datatype == "float" || s.datatype == "double" {
+		return v == "NaN"
+	}
+
+	return s.null != "" && v == s.null
+}
+
 // elementSize is the bytes one element of each datatype takes. A bit array is
 // packed eight to a byte and handled apart.
 var elementSize = map[string]int{
@@ -179,11 +227,13 @@ var elementSize = map[string]int{
 	"doubleComplex": 16,
 }
 
-// decodeBinary2 decodes a base64 BINARY2 stream into rows of strings, in the
-// form TABLEDATA gives them: a number in the shortest text that reads back to
-// it exactly, an array's elements separated by spaces in the stream's order, a
-// string whole, and a null, flagged by the row's null mask, as "".
-func decodeBinary2(stream string, specs []fieldSpec) ([][]string, error) {
+// decodeStream decodes a base64 BINARY or BINARY2 stream into rows of strings,
+// in the form TABLEDATA gives them: a number in the shortest text that reads
+// back to it exactly, an array's elements separated by spaces in the stream's
+// order, a string whole, and a null as "". masked says the stream is BINARY2,
+// whose rows begin with null flags; a BINARY row's null is its field's
+// declared one (see [fieldSpec.isNull]).
+func decodeStream(stream string, specs []fieldSpec, masked bool) ([][]string, error) {
 	data, err := base64.StdEncoding.DecodeString(strings.Map(dropSpace, stream))
 	if err != nil {
 		return nil, fmt.Errorf("%w: base64: %w", ErrMalformedStream, err)
@@ -194,11 +244,17 @@ func decodeBinary2(stream string, specs []fieldSpec) ([][]string, error) {
 	}
 
 	d := &rowDecoder{data: data}
-	maskLen := (len(specs) + 7) / 8
+
+	maskLen := 0
+	if masked {
+		maskLen = (len(specs) + 7) / 8
+	}
 
 	var rows [][]string
 
 	for d.pos < len(d.data) {
+		start := d.pos
+
 		mask, err := d.take(maskLen)
 		if err != nil {
 			return nil, fmt.Errorf("row %d: %w", len(rows), err)
@@ -212,11 +268,20 @@ func decodeBinary2(stream string, specs []fieldSpec) ([][]string, error) {
 				return nil, fmt.Errorf("row %d, field %d: %w", len(rows), i, err)
 			}
 
-			// The bit is checked after reading: a null field still occupies
+			// A null is decided after reading: a null field still occupies
 			// its bytes, so it must be read to stay in step.
-			if mask[i/8]&(0x80>>(i%8)) == 0 {
+			switch {
+			case masked && mask[i/8]&(0x80>>(i%8)) != 0:
+			case !masked && spec.isNull(v):
+			default:
 				row[i] = v
 			}
+		}
+
+		// Only a BINARY row can take no bytes, every field a fixed array of
+		// none, and it would be read forever from bytes it never consumes.
+		if d.pos == start {
+			return nil, fmt.Errorf("%w: rows of no bytes and %d bytes to read them from", ErrMalformedStream, len(d.data))
 		}
 
 		rows = append(rows, row)
