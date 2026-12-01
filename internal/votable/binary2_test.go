@@ -203,7 +203,14 @@ func TestBinary2RefusesAStreamItCannotRead(t *testing.T) {
 		{"a negative count", binary2Doc(intField, b64([]byte{0, 0xff, 0xff, 0xff, 0xff}))},
 		{"rows and no fields", binary2Doc(``, b64([]byte{0, 1, 2}))},
 		{"an unknown datatype", binary2Doc(`<FIELD name="x" datatype="quaternion"/>`, b64([]byte{0, 1}))},
-		{"a bad arraysize", binary2Doc(`<FIELD name="x" datatype="int" arraysize="a*"/>`, b64([]byte{0, 1}))},
+		// A row the arraysize aside would read: a count of none.
+		{"a variable arraysize whose limit is not a number", binary2Doc(`<FIELD name="x" datatype="int" arraysize="a*"/>`, b64([]byte{0, 0, 0, 0, 0}))},
+		{"a fixed dimension that is not a number", binary2Doc(`<FIELD name="x" datatype="int" arraysize="ax3"/>`, b64([]byte{0, 1}))},
+		// 2^64 elements, which wraps to none in an int unless refused first.
+		{"an arraysize past 64 bits", binary2Doc(`<FIELD name="x" datatype="int" arraysize="65536x65536x65536x65536"/>`, b64([]byte{0, 1}))},
+		{"a null mask cut short", binary2Doc(strings.Repeat(`<FIELD name="b" datatype="unsignedByte"/>`, 9), b64([]byte{0}))},
+		{"a count cut short", binary2Doc(intField, b64([]byte{0, 0, 0}))},
+		{"a bit array cut short", binary2Doc(`<FIELD name="f" datatype="bit" arraysize="16"/>`, b64([]byte{0, 1}))},
 		{"base64 that is not", binary2Doc(`<FIELD name="i" datatype="int"/>`, "!!!!")},
 		{"a stream fetched elsewhere", strings.Replace(binary2Doc(`<FIELD name="i" datatype="int"/>`, ""),
 			`encoding="base64"`, `href="http://example.org/s"`, 1)},
@@ -213,6 +220,55 @@ func TestBinary2RefusesAStreamItCannotRead(t *testing.T) {
 		if got, err := votable.Read(strings.NewReader(tc.doc)); !errors.Is(err, votable.ErrMalformedStream) {
 			t.Errorf("%s: table %v, err %v, want ErrMalformedStream", tc.name, got, err)
 		}
+	}
+}
+
+// TestBinary2ReadsWhatAstropyDoesNotWrite: values the fixture cannot carry, as
+// the specification sets them out. A boolean with no value is "" alone and "?"
+// within an array, a fixed-length unicodeChar string ends at its NUL padding,
+// and a variable bit array is its count of bits. A BINARY2 table after the
+// first one is not the result, as a second TABLEDATA table is not.
+func TestBinary2ReadsWhatAstropyDoesNotWrite(t *testing.T) {
+	t.Parallel()
+
+	fields := `<FIELD name="b" datatype="boolean"/>` +
+		`<FIELD name="bs" datatype="boolean" arraysize="3"/>` +
+		`<FIELD name="u" datatype="unicodeChar" arraysize="4"/>` +
+		`<FIELD name="bits" datatype="bit" arraysize="*"/>`
+
+	row := []byte{
+		0,             // null mask: nothing null
+		'?',           // a boolean with no value
+		'T', ' ', 'F', // and one inside an array
+		0, 'a', 0, 'b', 0, 0, 0, 0, // "ab", NUL-padded to four characters
+		0, 0, 0, 3, 0b1010_0000, // three bits
+	}
+
+	got, err := votable.Read(strings.NewReader(binary2Doc(fields, base64.StdEncoding.EncodeToString(row))))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := []string{"", "T ? F", "ab", "1 0 1"}; len(got.Rows) != 1 || strings.Join(got.Rows[0], "|") != strings.Join(want, "|") {
+		t.Errorf("rows %q, want [%q]", got.Rows, want)
+	}
+
+	// A first table in TABLEDATA, then a second in BINARY2 within the same
+	// RESOURCE, which Read walks to its end for the QUERY_STATUS that may
+	// follow: the second table's stream does not add rows.
+	second := `<VOTABLE><RESOURCE type="results"><TABLE><FIELD name="n" datatype="int"/>` +
+		`<DATA><TABLEDATA><TR><TD>1</TD></TR></TABLEDATA></DATA></TABLE>` +
+		`<TABLE><FIELD name="m" datatype="int"/><DATA><BINARY2>` +
+		`<STREAM encoding="base64">` + base64.StdEncoding.EncodeToString([]byte{0, 0, 0, 0, 9}) +
+		`</STREAM></BINARY2></DATA></TABLE></RESOURCE></VOTABLE>`
+
+	got, err = votable.Read(strings.NewReader(second))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(got.Rows) != 1 || got.Value(got.Rows[0], "n") != "1" {
+		t.Errorf("a second table in BINARY2 changed the result: rows %q", got.Rows)
 	}
 }
 

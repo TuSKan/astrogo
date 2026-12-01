@@ -134,6 +134,14 @@ func newFieldSpec(datatype, arraysize string) (fieldSpec, error) {
 
 	for i, d := range dims {
 		if i == len(dims)-1 && strings.HasSuffix(d, "*") {
+			// "*" alone, or "N*" with N the most elements: N bounds nothing
+			// the count does not, but must be a number.
+			if limit := strings.TrimSuffix(d, "*"); limit != "" {
+				if n, err := strconv.Atoi(limit); err != nil || n < 0 {
+					return fieldSpec{}, fmt.Errorf("%w: arraysize %q", ErrMalformedStream, arraysize)
+				}
+			}
+
 			spec.variable = true
 
 			continue
