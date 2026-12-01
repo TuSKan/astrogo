@@ -16,8 +16,8 @@ import (
 var wallClockAllowed = map[string]string{
 	"atmosphere/builder_roundtrip_test.go": "asserts Age(now) is zero for a value just built; " +
 		"the present is the input under test",
-	"coord/barycentric_delay_fixture_gen_test.go": "stamps the fetch time into the Horizons " +
-		"light-travel reference, which is its provenance record",
+	"coord/horizons_reference_gen_test.go": "stamps the fetch time into the Horizons " +
+		"light-travel and radial-velocity references, which is their provenance record",
 	"ephemeris/jpl/validation/corpus_settled_test.go": "a corpus entry is 'settled' relative to " +
 		"the present by definition",
 	"ephemeris/jpl/validation/gen_corpus_test.go": "stamps the generation time into the corpus " +
