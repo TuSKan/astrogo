@@ -444,3 +444,15 @@ func TestADR4RowsVIsDR4s(t *testing.T) {
 		}
 	}
 }
+
+// TestEachReleaseNamesItsProvider: a resolver holding both releases ranks
+// and attributes their records by provider name, so the two differ.
+func TestEachReleaseNamesItsProvider(t *testing.T) {
+	t.Parallel()
+
+	for r, want := range map[Release]string{DR3: "gaia", DR4: "gaiadr4"} {
+		p, err := New("", WithRelease(r))
+		testutil.AssertNoError(t, err)
+		testutil.AssertEqual(t, r.String(), p.Name(), want)
+	}
+}

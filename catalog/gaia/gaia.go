@@ -91,8 +91,16 @@ func New(endpoint remote.EndpointID, opts ...Option) (*Provider, error) {
 // Endpoint reports which archive this provider queries.
 func (p *Provider) Endpoint() remote.EndpointID { return p.endpoint }
 
-// Name returns the provider identifier.
-func (p *Provider) Name() string { return "gaia" }
+// Name returns the provider identifier: "gaia" reading [DR3] and "gaiadr4"
+// reading [DR4], so a catalog resolver holding both tells their records apart
+// and ranks them.
+func (p *Provider) Name() string {
+	if p.release == DR4 {
+		return "gaiadr4"
+	}
+
+	return "gaia"
+}
 
 // Capabilities returns the set of supported resolution operations.
 func (p *Provider) Capabilities() []resolve.Capability {

@@ -275,7 +275,7 @@ tables you can check against published references.
     - **SIMBAD** (ADQL TAP)
     - **MAST** (STScI CAOM Dual-Encoding support)
     - **JPL SBDB** (Small-Body Database Search)
-    - **Gaia** (DR3 by default, or DR4 with `gaia.WithRelease`; three archives, each the others' mirror) & **VizieR** (Data TAP)
+    - **Gaia** (DR3 by default, or DR4 with `gaia.WithRelease` and in a resolver as `catalog.GaiaDR4`; three archives, each the others' mirror) & **VizieR** (Data TAP)
     - **OpenNGC** (NGC/IC deep-sky catalog, fetched and cached on first use)
     - **NORAD/CelestTrak** (GP data — OMM/JSON format aligned with [Space Data Standards](https://spacedatastandards.org))
     - **FINK/ZTF SSOFT** (sHG1G2 phase-curve parameters for ~95k asteroids — single-object JSON + bulk parquet)
