@@ -4,7 +4,7 @@ The [audit map](README.md) lists what each package has had and what is still mis
 
 ## When the audit is done
 
-The map shows no item still missing, except waivers that have been decided and are recorded in [tools/judgments.py](tools/judgments.py) with their reason. A sweep that finds nothing counts: its packages go into `SWEPT_CLEAN` there, and the sweep is added to `SWEEPS`.
+The map shows no item still missing, except waivers that have been decided and are recorded in [judgments.py](https://github.com/TuSKan/astrogo/blob/657da1b8c0881c28938b43067029e05191b8fc96/docs/audit/tools/judgments.py) with their reason. A sweep that finds nothing counts: its packages go into `SWEPT_CLEAN` there, and the sweep is added to `SWEEPS`.
 
 ## How each item is worked
 
