@@ -135,7 +135,7 @@ const crossMatchRows = "source_id,ra,dec,hip_id,hip_xm_flag,tyc_id,tyc_xm_flag\n
 func TestARowCarriesItsUnambiguousCounterparts(t *testing.T) {
 	t.Parallel()
 
-	targets, _, err := parseResult(strings.NewReader(crossMatchRows))
+	targets, _, err := parseResult(strings.NewReader(crossMatchRows), DR3)
 	testutil.AssertNoError(t, err)
 
 	got := make(map[string][]string, len(targets))
