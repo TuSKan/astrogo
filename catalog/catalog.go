@@ -782,14 +782,15 @@ func anchor(g group) (candidate, coord.ICRS, bool) {
 // what they answer into the groups. A group with neither identifiers nor a
 // position asks nothing.
 func (r *Resolver) bridge(ctx context.Context, groups []group) []group {
-	extra := make([][]candidate, len(groups))
+	// Each provider's answer for each group has a slot of its own, read back
+	// in registration order. Gathered as they arrived, a group's members took
+	// the order the providers happened to answer in, and with it whose name
+	// and designation mergeGroup took, which it takes in registration order.
+	slots := make([][][]candidate, len(groups))
 
-	var (
-		wg sync.WaitGroup
-		mu sync.Mutex
-	)
+	var wg sync.WaitGroup
 
-	collect := func(groupIdx int, provider string, seq resolve.SeqIterator[Target]) {
+	collect := func(provider string, seq resolve.SeqIterator[Target]) []candidate {
 		var found []candidate
 
 		seq(func(t resolve.Target, err error) bool {
@@ -800,17 +801,15 @@ func (r *Resolver) bridge(ctx context.Context, groups []group) []group {
 			return true
 		})
 
-		mu.Lock()
-
-		extra[groupIdx] = append(extra[groupIdx], found...)
-
-		mu.Unlock()
+		return found
 	}
 
 	for i, g := range groups {
+		slots[i] = make([][]candidate, len(r.idResolvers)+len(r.coneSearchers))
+
 		if ids := groupIdentifiers(g); len(ids) > 0 {
-			for _, ip := range r.idResolvers {
-				wg.Go(func() { collect(i, ip.name, ip.ir.ResolveIdentifiers(ctx, ids)) })
+			for j, ip := range r.idResolvers {
+				wg.Go(func() { slots[i][j] = collect(ip.name, ip.ir.ResolveIdentifiers(ctx, ids)) })
 			}
 		}
 
@@ -820,8 +819,8 @@ func (r *Resolver) bridge(ctx context.Context, groups []group) []group {
 
 		if _, center, ok := anchor(g); ok {
 			req := resolve.ConeRequest{Center: center, Radius: r.cfg.resolution, Limit: 20}
-			for _, cp := range r.coneSearchers {
-				wg.Go(func() { collect(i, cp.name, cp.cs.ConeSearch(ctx, req)) })
+			for j, cp := range r.coneSearchers {
+				wg.Go(func() { slots[i][len(r.idResolvers)+j] = collect(cp.name, cp.cs.ConeSearch(ctx, req)) })
 			}
 		}
 	}
@@ -829,8 +828,8 @@ func (r *Resolver) bridge(ctx context.Context, groups []group) []group {
 	wg.Wait()
 
 	for i := range groups {
-		if len(extra[i]) > 0 {
-			groups[i] = foldConeSearchResults(groups[i], extra[i], r.cfg.resolution)
+		if extra := slices.Concat(slots[i]...); len(extra) > 0 {
+			groups[i] = foldConeSearchResults(groups[i], extra, r.cfg.resolution)
 		}
 	}
 
@@ -1226,9 +1225,11 @@ func ranking(precedence []string, g group) []string {
 	return out
 }
 
-// collectAliases unions every group member's own ID and Aliases list —
-// never precedence-picked, since more cross-IDs only helps a future
-// alias-graph pass, and this is exactly what feeds it.
+// collectAliases unions every group member's own ID, designation and Aliases
+// list — never precedence-picked, since more cross-IDs only helps a future
+// alias-graph pass, and this is exactly what feeds it. The merged target
+// takes one member's designation, so each other member's survives only
+// here: a star both Gaia releases hold keeps "Gaia DR3 n" and "Gaia DR4 m".
 //
 // Duplicates are dropped by exact spelling. Folding them with
 // resolve.Normalize, the search normalization, dropped identifiers that
@@ -1252,6 +1253,7 @@ func collectAliases(g group) []string {
 
 	for _, c := range g.candidates {
 		add(c.target.ID)
+		add(c.target.Designation)
 
 		for _, a := range c.target.Aliases {
 			add(a)

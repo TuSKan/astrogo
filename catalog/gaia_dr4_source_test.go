@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/TuSKan/astrogo/angle"
 	"github.com/TuSKan/astrogo/catalog/resolve"
@@ -97,6 +98,65 @@ func TestResolverMergesBothGaiaReleases(t *testing.T) {
 		}) {
 			t.Errorf("merged target %q with aliases %v lacks %q", got.Designation, got.Aliases, alias)
 		}
+	}
+}
+
+// lateIDResolver answers as its mockIDResolver does, but only once first has
+// answered and a moment more has passed, so the provider registered before
+// first answers after it.
+type lateIDResolver struct {
+	mockIDResolver
+
+	first <-chan struct{}
+}
+
+func (l *lateIDResolver) ResolveIdentifiers(ctx context.Context, ids []resolve.Identifier) resolve.SeqIterator[Target] {
+	<-l.first
+	time.Sleep(20 * time.Millisecond)
+
+	return l.mockIDResolver.ResolveIdentifiers(ctx, ids)
+}
+
+// signalingIDResolver answers as its mockIDResolver does, and closes answered
+// once it has.
+type signalingIDResolver struct {
+	mockIDResolver
+
+	answered chan struct{}
+}
+
+func (s *signalingIDResolver) ResolveIdentifiers(ctx context.Context, ids []resolve.Identifier) resolve.SeqIterator[Target] {
+	seq := s.mockIDResolver.ResolveIdentifiers(ctx, ids)
+
+	return func(yield func(Target, error) bool) {
+		seq(yield)
+		close(s.answered)
+	}
+}
+
+// TestBridgedAnswersMergeInRegistrationOrder: a merged target takes its
+// designation from the first provider registered that has one, whichever
+// answered first. DR3's provider is registered first and made to answer
+// last, and the target is still DR3's by designation, carrying DR4's as an
+// alias.
+func TestBridgedAnswersMergeInRegistrationOrder(t *testing.T) {
+	t.Parallel()
+
+	dr4 := &signalingIDResolver{targets: []Target{barnardDR4}, answered: make(chan struct{})}
+	dr3 := &lateIDResolver{targets: []Target{barnardDR3}, first: dr4.answered}
+
+	r := resolverOf(0, []resolve.Provider{&mockProvider{name: "simbad", targets: map[string]Target{"barnard": barnardSimbad}}})
+	r.idResolvers = []idProvider{{name: "gaia", ir: dr3}, {name: "gaiadr4", ir: dr4}}
+
+	got, err := r.Resolve(context.Background(), "barnard")
+	testutil.AssertNoError(t, err)
+
+	if got.Designation != barnardDR3.Designation || got.Provenance["Designation"] != "gaia" {
+		t.Errorf("Designation %q from %q, want DR3's, registered first", got.Designation, got.Provenance["Designation"])
+	}
+
+	if !slices.Contains(got.Aliases, barnardDR4.Designation) {
+		t.Errorf("aliases %v lack DR4's designation", got.Aliases)
 	}
 }
 
