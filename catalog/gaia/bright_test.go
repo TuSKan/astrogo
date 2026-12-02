@@ -17,6 +17,7 @@ import (
 	"github.com/TuSKan/astrogo/coord"
 	"github.com/TuSKan/astrogo/internal/testutil"
 	"github.com/TuSKan/astrogo/magnitude"
+	"github.com/TuSKan/astrogo/remote"
 )
 
 // brightHeader is the header of an answer to brightQuery.
@@ -526,6 +527,110 @@ func TestABrightSolutionNamesTheSourceItWasMatchedTo(t *testing.T) {
 
 		if len(targets) != 1 || !slices.Equal(targets[0].Aliases, want) {
 			t.Errorf("matched_source_id %q: got %+v, want aliases %v", m, targets, want)
+		}
+	}
+}
+
+// TestADR4AnswerPassesOnTheArchivesRefusal: the bright stars read, an
+// archive that refuses the gaia_source query fails the call with its own
+// refusal, and no source comes before it.
+func TestADR4AnswerPassesOnTheArchivesRefusal(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err == nil && strings.Contains(r.PostFormValue("QUERY"), "bright_source_astrometry") {
+			_, _ = fmt.Fprint(w, brightTable)
+			return
+		}
+
+		http.Error(w, "Unknown column", http.StatusBadRequest)
+	}))
+	defer server.Close()
+
+	redirect(t, server.URL)
+
+	prov, err := New("", WithRelease(DR4))
+	testutil.AssertNoError(t, err)
+
+	for name, seq := range map[string]resolve.SeqIterator[resolve.Target]{
+		"ConeSearch": prov.ConeSearch(context.Background(), resolve.ConeRequest{Center: vega, Radius: angle.Arcsec(10), Limit: 5}),
+		"ResolveIdentifiers": prov.ResolveIdentifiers(context.Background(),
+			[]resolve.Identifier{{Namespace: "gaia", Release: "DR4", Value: "2097893839636294656"}}),
+	} {
+		var (
+			sources int
+			failure error
+		)
+
+		for _, err := range seq {
+			if err != nil {
+				failure = err
+				break
+			}
+
+			sources++
+		}
+
+		var refusal *remote.HTTPError
+		if !errors.As(failure, &refusal) || refusal.StatusCode != http.StatusBadRequest || sources != 0 {
+			t.Errorf("%s: %d sources, error %v; want the archive's 400 and nothing before it", name, sources, failure)
+		}
+	}
+}
+
+// TestADR4AnswerStopsWhenItsCallerDoes: a caller that stops ranging over an
+// answer is yielded nothing more, wherever it stops: among the sources the
+// archive returned, among the bright stars added after them, or in a cone
+// ordered by separation. Yielding again would panic.
+func TestADR4AnswerStopsWhenItsCallerDoes(t *testing.T) {
+	brightArchive(t, brightTable, func(q string) string {
+		if strings.Contains(q, "CONTAINS") {
+			return nearVega
+		}
+
+		return dr4Header + "\n" + dr4Alioth + "\n"
+	})
+
+	prov, err := New("", WithRelease(DR4))
+	testutil.AssertNoError(t, err)
+
+	// Alioth's source, which the archive returns, then Vega's and Suhail's
+	// solutions, which no source took.
+	ids := []resolve.Identifier{
+		{Namespace: "gaia", Release: "DR4", Value: "1576683529448755328"},
+		{Namespace: "gaia", Release: "DR4", Value: "2097893839636294656"},
+		{Namespace: "gaia", Release: "DR4", Value: "5427200291047985408"},
+	}
+
+	for name, c := range map[string]struct {
+		seq  func() resolve.SeqIterator[resolve.Target]
+		stop int
+	}{
+		"ResolveIdentifiers, at the archive's source": {
+			func() resolve.SeqIterator[resolve.Target] { return prov.ResolveIdentifiers(context.Background(), ids) }, 1,
+		},
+		"ResolveIdentifiers, at a bright star": {
+			func() resolve.SeqIterator[resolve.Target] { return prov.ResolveIdentifiers(context.Background(), ids) }, 2,
+		},
+		"ConeSearch, at the nearest": {
+			func() resolve.SeqIterator[resolve.Target] {
+				return prov.ConeSearch(context.Background(), resolve.ConeRequest{Center: vega, Radius: angle.Arcsec(10), Limit: 5})
+			}, 1,
+		},
+	} {
+		yielded := 0
+
+		for _, err := range c.seq() {
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+
+			yielded++
+			if yielded == c.stop {
+				break
+			}
+		}
+
+		if yielded != c.stop {
+			t.Errorf("%s: %d yielded, want %d before the caller stopped", name, yielded, c.stop)
 		}
 	}
 }
