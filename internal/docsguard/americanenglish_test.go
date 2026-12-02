@@ -97,7 +97,7 @@ var americanSpelling = map[string]string{
 // external service defines. Each is masked before the check.
 var britishAllowed = []*regexp.Regexp{
 	// Gaia archive table names.
-	regexp.MustCompile(`hipparcos2_best_neighbour|tycho2tdsc_merge_best_neighbour`),
+	regexp.MustCompile(`hipparcos2_best_neighbour|tycho2tdsc_merge_best_neighbour|dr3_neighbourhood`),
 	// The Canadian Space Weather Forecast Centre's name, also across a
 	// wrapped comment line.
 	regexp.MustCompile(`Forecast(?:\s*(?://\s*)?)Centre`),

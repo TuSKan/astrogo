@@ -261,7 +261,7 @@ tables you can check against published references.
 - **Asteroids**: H,G · H,G₁,G₂ · H,G₁₂* · **sHG1G2** (Carry et al. 2024) — 7-parameter spin-geometry model
 - **Comets**: IAU standard M₁/k₁ (total) + M₂/k₂ (nuclear)
 - **Satellites**: McCants/Molczan sphere/cylinder phase functions
-- **Stars**: Bouguer extinction with the coefficient from a site's own air (`atmosphere.Atmosphere.Extinction`), Gaia G→V/B transformations
+- **Stars**: Bouguer extinction with the coefficient from a site's own air (`atmosphere.Atmosphere.Extinction`), Gaia G→V/B transformations, and DR4's own G_RP→V relation (`magnitude.GaiaDR4ToJohnsonV`)
 - **Sun/Moon**: Distance modulus + Allen (2000) phase polynomial
 - **Validated against FINK/ZTF phunk pipeline** — 100% match at 0.025 mag (186 r-band observations)
 
@@ -275,7 +275,7 @@ tables you can check against published references.
     - **SIMBAD** (ADQL TAP)
     - **MAST** (STScI CAOM Dual-Encoding support)
     - **JPL SBDB** (Small-Body Database Search)
-    - **Gaia** & **VizieR** (Data TAP)
+    - **Gaia** (DR3 by default, or DR4 with `gaia.WithRelease`; three archives, each the others' mirror) & **VizieR** (Data TAP)
     - **OpenNGC** (NGC/IC deep-sky catalog, fetched and cached on first use)
     - **NORAD/CelestTrak** (GP data — OMM/JSON format aligned with [Space Data Standards](https://spacedatastandards.org))
     - **FINK/ZTF SSOFT** (sHG1G2 phase-curve parameters for ~95k asteroids — single-object JSON + bulk parquet)

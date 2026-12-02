@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +30,16 @@ import (
 // follows [DefaultEndpoint], or a URL set with remote.SetURL, instead of
 // having to be remembered alongside it.
 func requireArchive(t *testing.T, id remote.EndpointID) func() error {
+	t.Helper()
+
+	return requireRelease(t, id, DR3)
+}
+
+// requireRelease is [requireArchive] for release r: its control reads r's
+// gaia_source, so an archive that serves one release and not the other is
+// judged by the release the test asks for. ARI Heidelberg has served DR4
+// alone since DR4 came out.
+func requireRelease(t *testing.T, id remote.EndpointID, r Release) func() error {
 	t.Helper()
 
 	raw, err := remote.URL(id)
@@ -66,6 +77,6 @@ func requireArchive(t *testing.T, id remote.EndpointID) func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 
-		return testutil.TAPControl(ctx, raw, "gaiadr3.gaia_source", "source_id", ep.Mirrors...)()
+		return testutil.TAPControl(ctx, raw, "gaia"+strings.ToLower(r.String())+".gaia_source", "source_id", ep.Mirrors...)()
 	}
 }

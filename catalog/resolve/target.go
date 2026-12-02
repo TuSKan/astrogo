@@ -124,6 +124,16 @@ type Target struct {
 	// proper motion, and is zero where the provider publishes none. Gaia
 	// and SIMBAD publish it.
 	AstrometricError AstrometricError
+	// AstrometryModel names the model Coord, Parallax, PmRA and PmDec were
+	// fitted with where it is not linear motion from Epoch: for Gaia DR4,
+	// the table its astrometry_origin names for a binary-star solution, such
+	// as "nss_two_body_orbit" or "nss_acceleration_astro". It is empty for a
+	// linear-motion solution, which is what Gaia's single-star solutions and
+	// every other catalog publish. A solution it names describes the target
+	// at Epoch only, so github.com/TuSKan/astrogo/plan.FromCatalog refuses
+	// to move a target that carries one, and a merged Target takes such a
+	// solution only where no provider has a linear one.
+	AstrometryModel string
 	// Oblateness is the oblateness of the target.
 	Oblateness float64
 	// SpinDec is the declination of the target's spin-axis pole, J2000.

@@ -58,6 +58,13 @@ var (
 	// target would rise, transit, set and schedule like any other.
 	ErrNoCoordinates = errors.New("catalog target has no coordinates")
 
+	// ErrNonlinearMotion indicates a catalog target whose position and
+	// proper motion were fitted with a model other than linear motion, a
+	// binary star's orbit or acceleration, which resolve.Target's
+	// AstrometryModel names. Such a solution places the target at its
+	// catalog epoch only, and FromCatalog will not move it from there.
+	ErrNonlinearMotion = errors.New("catalog target's astrometry is not linear motion")
+
 	// ErrNoRadialVelocity indicates a target with no radial velocity to
 	// report: a fixed target whose catalog carried none, or a kind with no
 	// position model at all. Distinct from a measured RV of exactly zero,

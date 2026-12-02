@@ -1120,47 +1120,58 @@ func mergeGroup(g group) Target {
 	merged.Aliases = collectAliases(g)
 	merged.MemberOf = collectMemberships(g)
 
+	// A solution fitted with a model other than linear motion, a binary
+	// star's orbit, describes the target at its epoch only. It ranks after
+	// every linear solution, so a merged target is placed for all time
+	// wherever any provider can, and keeps the model's name where none can.
 astrometry:
-	for _, provider := range ranking(astrometricPrecedence, g) {
-		for _, c := range g.candidates {
-			if c.provider != provider || !trustworthyCoord(c.target, c.provider) {
-				continue
+	for _, linear := range []bool{true, false} {
+		for _, provider := range ranking(astrometricPrecedence, g) {
+			for _, c := range g.candidates {
+				if c.provider != provider || !trustworthyCoord(c.target, c.provider) || (c.target.AstrometryModel == "") != linear {
+					continue
+				}
+
+				merged.Coord, merged.HasCoord = c.target.Coord, true
+				setProvenance(&merged, "Coord", provider)
+
+				if c.target.AstrometryModel != "" {
+					merged.AstrometryModel = c.target.AstrometryModel
+					setProvenance(&merged, "AstrometryModel", provider)
+				}
+
+				// An epoch belongs to a position: it is when the position
+				// held. It had a precedence of its own, which ranked VizieR
+				// above OpenNGC and MAST where Coord ranks it below, and so
+				// could pair OpenNGC's J2000 position with a 2MASS row's 1998
+				// observation date (#628).
+				if !c.target.Epoch.IsZero() {
+					merged.Epoch = c.target.Epoch
+					setProvenance(&merged, "Epoch", provider)
+				}
+
+				if c.target.Parallax != 0 {
+					merged.Parallax = c.target.Parallax
+					setProvenance(&merged, "Parallax", provider)
+				}
+
+				if c.target.PmRA != 0 {
+					merged.PmRA = c.target.PmRA
+					setProvenance(&merged, "PmRA", provider)
+				}
+
+				if c.target.PmDec != 0 {
+					merged.PmDec = c.target.PmDec
+					setProvenance(&merged, "PmDec", provider)
+				}
+
+				if e := c.target.AstrometricError; e.RA != 0 || e.Dec != 0 || e.PmRA != 0 || e.PmDec != 0 {
+					merged.AstrometricError = e
+					setProvenance(&merged, "AstrometricError", provider)
+				}
+
+				break astrometry
 			}
-
-			merged.Coord, merged.HasCoord = c.target.Coord, true
-			setProvenance(&merged, "Coord", provider)
-
-			// An epoch belongs to a position: it is when the position
-			// held. It had a precedence of its own, which ranked VizieR
-			// above OpenNGC and MAST where Coord ranks it below, and so
-			// could pair OpenNGC's J2000 position with a 2MASS row's 1998
-			// observation date (#628).
-			if !c.target.Epoch.IsZero() {
-				merged.Epoch = c.target.Epoch
-				setProvenance(&merged, "Epoch", provider)
-			}
-
-			if c.target.Parallax != 0 {
-				merged.Parallax = c.target.Parallax
-				setProvenance(&merged, "Parallax", provider)
-			}
-
-			if c.target.PmRA != 0 {
-				merged.PmRA = c.target.PmRA
-				setProvenance(&merged, "PmRA", provider)
-			}
-
-			if c.target.PmDec != 0 {
-				merged.PmDec = c.target.PmDec
-				setProvenance(&merged, "PmDec", provider)
-			}
-
-			if e := c.target.AstrometricError; e.RA != 0 || e.Dec != 0 || e.PmRA != 0 || e.PmDec != 0 {
-				merged.AstrometricError = e
-				setProvenance(&merged, "AstrometricError", provider)
-			}
-
-			break astrometry
 		}
 	}
 

@@ -153,7 +153,7 @@ func TestConeSearchAsksEveryArchiveForAVOTable(t *testing.T) {
 
 // A CSV answer cannot say it was cut, and is never taken to have been.
 func TestParseResultNeverCallsACSVTruncated(t *testing.T) {
-	targets, truncated, err := parseResult(strings.NewReader("source_id,ra,dec\n1,10.1,40.1\n"))
+	targets, truncated, err := parseResult(strings.NewReader("source_id,ra,dec\n1,10.1,40.1\n"), DR3)
 	if err != nil || truncated || len(targets) != 1 {
 		t.Errorf("parseResult = %d targets, truncated %v, error %v; want 1, false, nil", len(targets), truncated, err)
 	}
