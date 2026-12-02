@@ -107,8 +107,8 @@ func TestDR4ConeAsksDR4sOwnTables(t *testing.T) {
 	_, err = resolve.Drain(prov.ConeSearch(context.Background(), resolve.ConeRequest{Center: barnard, Radius: angle.Arcsec(5), Limit: 5}), 0)
 	testutil.AssertNoError(t, err)
 
-	if requests.Load() != 1 {
-		t.Fatalf("%d requests, want 1", requests.Load())
+	if requests.Load() != 2 {
+		t.Fatalf("%d requests, want one for the bright stars and one for the cone", requests.Load())
 	}
 
 	q := *adql
@@ -281,6 +281,12 @@ func TestDR4ResolvesDR3IdentifiersThroughTheCrossMatch(t *testing.T) {
 
 		w.Header().Set("Content-Type", "text/csv")
 
+		if strings.Contains(q, "bright_source_astrometry") {
+			_, _ = fmt.Fprint(w, "source_id,ra,dec\n")
+
+			return
+		}
+
 		if strings.Contains(q, "dr3_neighbourhood") {
 			_, _ = fmt.Fprint(w, dr4Header+",dr3_source_id,dr3_probable_match\n"+
 				dr4Barnard+",4472832130942575872,1\n"+
@@ -314,8 +320,8 @@ func TestDR4ResolvesDR3IdentifiersThroughTheCrossMatch(t *testing.T) {
 	asked, adql := len(queries), strings.Join(queries, "\n")
 	mu.Unlock()
 
-	if asked != 2 {
-		t.Errorf("%d queries, want one for DR4's own IDs and one for DR3's:\n%s", asked, adql)
+	if asked != 3 {
+		t.Errorf("%d queries, want one for DR4's own IDs, one for DR3's and one for the bright stars:\n%s", asked, adql)
 	}
 
 	for _, want := range []string{

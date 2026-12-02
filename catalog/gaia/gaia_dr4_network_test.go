@@ -5,6 +5,7 @@ package gaia
 import (
 	"context"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -57,6 +58,52 @@ func TestGaiaDR4ConeFindsBarnardsStar(t *testing.T) {
 	// dwarf at BP−RP 2.84 is near its red end, and gives 9.58.
 	if !star.HasVMag || math.Abs(star.VMag-9.51) > 0.15 {
 		t.Errorf("V = %.3f (has %v), want near 9.51", star.VMag, star.HasVMag)
+	}
+}
+
+// TestGaiaDR4ReadsTheBrightStars: Vega, which DR4's gaia_source leaves out,
+// is in a DR4 cone around its bright-star position, with that solution's
+// parallax and no V. Wezen's gaia_source source, whose own solution has no
+// parallax, takes the parallax of its bright-star solution and keeps its V.
+func TestGaiaDR4ReadsTheBrightStars(t *testing.T) {
+	control := requireRelease(t, DefaultEndpoint, DR4)
+
+	prov, err := New("", WithRelease(DR4))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	rows, err := resolve.Drain(prov.ConeSearch(ctx, resolve.ConeRequest{Center: vega, Radius: angle.Arcsec(5), Limit: 5}), 0)
+	if err != nil {
+		testutil.SkipOnDegradedService(t, err, control)
+		t.Fatalf("ConeSearch: %v", err)
+	}
+
+	if len(rows) == 0 || rows[0].Designation != "Gaia DR4 2097893839636294656" {
+		t.Fatalf("the cone around Vega holds %+v, want Vega's bright-star solution first", rows)
+	}
+
+	if v := rows[0]; v.HasVMag || math.Abs(v.Parallax.Arcseconds()*1000-130.013) > 0.001 {
+		t.Errorf("Vega: parallax %.4f mas, V %.2f (has %v); want 130.013 mas and no V", v.Parallax.Arcseconds()*1000, v.VMag, v.HasVMag)
+	}
+
+	rows, err = resolve.Drain(prov.ResolveIdentifiers(ctx, []resolve.Identifier{resolve.ParseIdentifier("Gaia DR4 5611037089022251776")}), 0)
+	if err != nil {
+		testutil.SkipOnDegradedService(t, err, control)
+		t.Fatalf("ResolveIdentifiers: %v", err)
+	}
+
+	if len(rows) != 1 {
+		t.Fatalf("%d rows for Wezen, want 1: %+v", len(rows), rows)
+	}
+
+	if w := rows[0]; !w.HasVMag || math.Abs(w.Parallax.Arcseconds()*1000-1.4584) > 0.001 ||
+		!slices.Contains(w.Aliases, "Gaia DR4 5611037106190188928") {
+		t.Errorf("Wezen: parallax %.4f mas, V %.2f (has %v), aliases %v; want 1.4584 mas, a V, and its solution's designation",
+			w.Parallax.Arcseconds()*1000, w.VMag, w.HasVMag, w.Aliases)
 	}
 }
 

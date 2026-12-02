@@ -18,13 +18,14 @@ const (
 	// at J2017.5.
 	//
 	// A provider reads DR4's gaia_source, the two billion sources whose
-	// astrometry and photometry ESA consolidated, and never the sources it
-	// leaves out. Its source list is new: a DR3 source may keep its
-	// source_id, take another, or merge or split, so a DR3 identifier
-	// reaches its DR4 source only through ESA's DR3 cross-match, and only
-	// where ESA marks the pair a probable match. DR4 publishes no Hipparcos-2
-	// or Tycho-2 cross-match, so a DR4 source carries neither identifier and
-	// neither resolves.
+	// astrometry and photometry ESA consolidated, and the bright-star
+	// solutions [Provider.ConeSearch] describes, but none of the other
+	// sources gaia_source leaves out. Its source list is new: a DR3 source
+	// may keep its source_id, take another, or merge or split, so a DR3
+	// identifier reaches its DR4 source only through ESA's DR3 cross-match,
+	// and only where ESA marks the pair a probable match. DR4 publishes no
+	// Hipparcos-2 or Tycho-2 cross-match, so a DR4 source carries neither
+	// identifier and neither resolves.
 	//
 	// A DR4 source whose astrometry comes from a binary-star solution says
 	// so in [github.com/TuSKan/astrogo/catalog/resolve.Target.AstrometryModel],
@@ -90,25 +91,28 @@ func (r Release) sources() string {
 		" LEFT OUTER JOIN gaiadr3.tycho2tdsc_merge_best_neighbour AS tyc ON tyc.source_id = g.source_id"
 }
 
-// columns is what every query selects, each named as targetFromRow reads
-// it: the source ID and reference epoch, the position, proper motion and
-// parallax, their errors and correlations, and the photometry V is derived
-// from. DR3 adds the Hipparcos-2 and Tycho-2 counterparts with their
-// cross-match flags; DR4 adds where its astrometry comes from, and the RP
-// magnitude its V relation starts from.
+// astrometry is the columns of a source's astrometry, each named as
+// targetFromRow reads it: the source ID and reference epoch, the position,
+// proper motion and parallax, and their errors and correlations. Every
+// release's gaia_source has them, and so does DR4's bright-star table.
+const astrometry = "g.source_id AS source_id, g.ref_epoch AS ref_epoch, g.ra AS ra, g.dec AS dec, " +
+	"g.pmra AS pmra, g.pmdec AS pmdec, g.parallax AS parallax, " +
+	"g.ra_error AS ra_error, g.dec_error AS dec_error, g.pmra_error AS pmra_error, g.pmdec_error AS pmdec_error, " +
+	"g.ra_dec_corr AS ra_dec_corr, g.ra_pmra_corr AS ra_pmra_corr, g.ra_pmdec_corr AS ra_pmdec_corr, " +
+	"g.dec_pmra_corr AS dec_pmra_corr, g.dec_pmdec_corr AS dec_pmdec_corr, g.pmra_pmdec_corr AS pmra_pmdec_corr"
+
+// columns is what every query of gaia_source selects: the astrometry, and
+// the photometry V is derived from. DR3 adds the Hipparcos-2 and Tycho-2
+// counterparts with their cross-match flags; DR4 adds where its astrometry
+// comes from, and the RP magnitude its V relation starts from.
 func (r Release) columns() string {
-	const astrometry = "g.source_id AS source_id, g.ref_epoch AS ref_epoch, g.ra AS ra, g.dec AS dec, " +
-		"g.pmra AS pmra, g.pmdec AS pmdec, g.parallax AS parallax, " +
-		"g.ra_error AS ra_error, g.dec_error AS dec_error, g.pmra_error AS pmra_error, g.pmdec_error AS pmdec_error, " +
-		"g.ra_dec_corr AS ra_dec_corr, g.ra_pmra_corr AS ra_pmra_corr, g.ra_pmdec_corr AS ra_pmdec_corr, " +
-		"g.dec_pmra_corr AS dec_pmra_corr, g.dec_pmdec_corr AS dec_pmdec_corr, g.pmra_pmdec_corr AS pmra_pmdec_corr, " +
-		"g.phot_g_mean_mag AS phot_g_mean_mag, g.bp_rp AS bp_rp"
+	const photometry = ", g.phot_g_mean_mag AS phot_g_mean_mag, g.bp_rp AS bp_rp"
 
 	if r == DR4 {
-		return astrometry + ", g.astrometry_origin AS astrometry_origin, g.phot_rp_mean_mag AS phot_rp_mean_mag"
+		return astrometry + photometry + ", g.astrometry_origin AS astrometry_origin, g.phot_rp_mean_mag AS phot_rp_mean_mag"
 	}
 
-	return astrometry + ", hip.original_ext_source_id AS hip_id, hip.xm_flag AS hip_xm_flag, " +
+	return astrometry + photometry + ", hip.original_ext_source_id AS hip_id, hip.xm_flag AS hip_xm_flag, " +
 		"tyc.original_ext_source_id AS tyc_id, tyc.xm_flag AS tyc_xm_flag"
 }
 
