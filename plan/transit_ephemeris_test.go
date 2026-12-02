@@ -255,9 +255,9 @@ func (c doubleConstraint) CheckCtx(Observable, *Site, epoch.Time, *coord.Context
 }
 
 // TestObserveTransitsPassesOnWhatStopsIt: an interval or ephemeris Transits
-// refuses, a target with no position and a constraint that fails to evaluate
-// all end ObserveTransits with that error, and a constraint failing without a
-// reason is still named.
+// refuses, a target with no position, an ephemeris that cannot place the
+// Earth and a constraint that fails to evaluate all end ObserveTransits with
+// that error, and a constraint failing without a reason is still named.
 func TestObserveTransitsPassesOnWhatStopsIt(t *testing.T) {
 	t.Parallel()
 
@@ -287,12 +287,16 @@ func TestObserveTransitsPassesOnWhatStopsIt(t *testing.T) {
 		{"a constraint the scan cannot evaluate", e, star, w, []Constraint{doubleConstraint{scanErr: errTestDouble}}, errTestDouble},
 		{"a constraint that cannot give its reason", e, star, w, []Constraint{doubleConstraint{checkErr: errTestDouble}}, errTestDouble},
 	} {
-		if _, err := ObserveTransits(tc.e, tc.target, site, tc.w, TransitWindow{}, tc.constraints...); !errors.Is(err, tc.want) {
+		if _, err := ObserveTransits(tc.e, tc.target, site, tc.w, TransitWindow{}, nil, tc.constraints...); !errors.Is(err, tc.want) {
 			t.Errorf("%s: err %v, want %v", tc.name, err, tc.want)
 		}
 	}
 
-	got, err := ObserveTransits(e, star, site, w, TransitWindow{}, doubleConstraint{})
+	if _, err := ObserveTransits(e, star, site, w, TransitWindow{}, lostEarth{}); !errors.Is(err, errTestDouble) {
+		t.Errorf("an ephemeris that cannot place the Earth: err %v, want %v", err, errTestDouble)
+	}
+
+	got, err := ObserveTransits(e, star, site, w, TransitWindow{}, nil, doubleConstraint{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +372,7 @@ func TestObserveTransitsAtTheGeometricAltitudeLimit(t *testing.T) {
 
 		// Above the limit by more than refraction and the apparent place can
 		// lift the target, and below it by enough to be reached.
-		above, err := ObserveTransits(e, target, site, w, TransitWindow{}, Altitude{Threshold: angle.Deg(highest + 0.5)})
+		above, err := ObserveTransits(e, target, site, w, TransitWindow{}, nil, Altitude{Threshold: angle.Deg(highest + 0.5)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -385,7 +389,7 @@ func TestObserveTransitsAtTheGeometricAltitudeLimit(t *testing.T) {
 			}
 		}
 
-		below, err := ObserveTransits(e, target, site, w, TransitWindow{}, Altitude{Threshold: angle.Deg(highest - 3)})
+		below, err := ObserveTransits(e, target, site, w, TransitWindow{}, nil, Altitude{Threshold: angle.Deg(highest - 3)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -429,18 +433,18 @@ func nightFixture(t *testing.T, site *Site, target *Star) (TransitEphemeris, epo
 
 	culmination := events[0].Time
 
-	ctx, err := siteContext(culmination, site)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	pos, err := target.Position(culmination)
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	delay, err := BarycentricDelay(site, pos, culmination, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	return TransitEphemeris{
-		Epoch:    culmination.TDB().Add(ctx.BarycentricDelay(pos)),
+		Epoch:    culmination.TDB().Add(delay),
 		Period:   unit.Days(3.1),
 		Duration: unit.Hours(2),
 		Uncertainty: &TimingUncertainty{
@@ -565,7 +569,7 @@ func observeOne(
 ) TransitObservation {
 	t.Helper()
 
-	got, err := ObserveTransits(e, target, site, w, need, cs...)
+	got, err := ObserveTransits(e, target, site, w, need, nil, cs...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -616,7 +620,7 @@ func TestObserveTransitsHoldsTheSiteInterval(t *testing.T) {
 		// after the barycenter's has: only the widened search finds it.
 		inside := Window{Start: at.Window.End.Add(unit.Minutes(-1)), End: at.Window.End.Add(unit.Hours(6))}
 
-		got, err := ObserveTransits(e, tc.target, site, inside, TransitWindow{})
+		got, err := ObserveTransits(e, tc.target, site, inside, TransitWindow{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -630,7 +634,7 @@ func TestObserveTransitsHoldsTheSiteInterval(t *testing.T) {
 		// before the barycenter's does: only the site's time excludes it.
 		outside := Window{Start: at.Window.End.Add(unit.Minutes(1)), End: at.Window.End.Add(unit.Hours(6))}
 
-		got, err = ObserveTransits(e, tc.target, site, outside, TransitWindow{})
+		got, err = ObserveTransits(e, tc.target, site, outside, TransitWindow{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -655,11 +659,11 @@ func TestObserveTransitsRefusesNoTargetOrSite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := ObserveTransits(e, nil, site, w, TransitWindow{}); !errors.Is(err, ErrNilTarget) {
+	if _, err := ObserveTransits(e, nil, site, w, TransitWindow{}, nil); !errors.Is(err, ErrNilTarget) {
 		t.Errorf("no target: err %v, want ErrNilTarget", err)
 	}
 
-	if _, err := ObserveTransits(e, NewStar("s", angle.Deg(0), angle.Deg(0)), nil, w, TransitWindow{}); !errors.Is(err, ErrNilSite) {
+	if _, err := ObserveTransits(e, NewStar("s", angle.Deg(0), angle.Deg(0)), nil, w, TransitWindow{}, nil); !errors.Is(err, ErrNilSite) {
 		t.Errorf("no site: err %v, want ErrNilSite", err)
 	}
 }
