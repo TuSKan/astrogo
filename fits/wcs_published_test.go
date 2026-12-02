@@ -503,8 +503,11 @@ func TestWCSAgreesWithWCSLIBDistortions(t *testing.T) {
 	suite.Report(t)
 }
 
-// geometryHeader is a two-axis celestial header for the closed-form checks.
-func geometryHeader(t *testing.T, lonType, latType string, crval1, crval2, crpix, cdelt float64) *fits.WCS {
+// geometryHeader is a two-axis celestial header for the closed-form checks,
+// with any further card images appended.
+func geometryHeader(t *testing.T, lonType, latType string, crval1, crval2, crpix, cdelt float64,
+	extra ...string,
+) *fits.WCS {
 	t.Helper()
 
 	return wcsFromImages(t, fmt.Sprintf(`
@@ -517,7 +520,25 @@ CRPIX1  = %20.17g
 CRPIX2  = %20.17g
 CDELT1  = %20.17g
 CDELT2  = %20.17g
-`, lonType, latType, crval1, crval2, crpix, crpix, -cdelt, cdelt))
+`, lonType, latType, crval1, crval2, crpix, crpix, -cdelt, cdelt)+strings.Join(extra, "\n"))
+}
+
+// poleCard is a LONPOLE or LATPOLE card image.
+func poleCard(keyword string, deg float64) string {
+	return fmt.Sprintf("%-8s= %20.17g", keyword, deg)
+}
+
+// hammer is Hammer-Aitoff's plane coordinates in degrees for a native
+// longitude and latitude in degrees, by Snyder & Voxland (1989)'s Eqs.
+// (170)–(172) with R = 1, x increasing with longitude.
+func hammer(lon, lat float64) (x, y float64) {
+	const rad = 180 / math.Pi
+
+	half := lon / 2 / rad
+	cosLat, sinLat := math.Cos(lat/rad), math.Sin(lat/rad)
+	d := 2 / (1 + cosLat*math.Cos(half))
+
+	return 2 * math.Sqrt(d) * cosLat * math.Sin(half) * rad, math.Sqrt(d) * sinLat * rad
 }
 
 // TestWCSGeometry holds the transform to closed forms of the projections'
@@ -542,6 +563,13 @@ CDELT2  = %20.17g
 //     Greisen Sect. 2.2), where it is 0, so the meridian of CRVAL1 runs up
 //     from the reference pixel. The point 10° up the column is on it, and the
 //     point 10° down is on the meridian opposite.
+//   - **LONPOLE and LATPOLE away from their defaults.** By LONPOLE's
+//     definition the celestial pole sits at native longitude φp, and at native
+//     latitude δp; a rotation keeps the pole's distance from the reference
+//     point, which fixes δp up to the sign LATPOLE picks. For a zenithal
+//     projection that puts the pole at x = R sin φp, y = −R cos φp; for AIT
+//     at Hammer's plane coordinates of (φp, δp), including LONPOLE 90° on the
+//     equator, where LATPOLE alone sets δp. The reference pixel stays at CRVAL.
 //   - **A pole inside the image.** A TAN reference half a degree from the
 //     north pole and a SIN reference one degree from the south pole, with a
 //     point beyond the pole on the reference column: its longitude is the
@@ -579,11 +607,7 @@ func TestWCSGeometry(t *testing.T) {
 
 		for _, lon := range lons {
 			for _, lat := range lats {
-				half := lon / 2 / rad
-				cosLat, sinLat := math.Cos(lat/rad), math.Sin(lat/rad)
-				d := 2 / (1 + cosLat*math.Cos(half))
-				x := 2 * math.Sqrt(d) * cosLat * math.Sin(half) * rad
-				y := math.Sqrt(d) * sinLat * rad
+				x, y := hammer(lon, lat)
 
 				points = append(points, publishedPoint{
 					pixel: []float64{crpix - x, crpix + y},
@@ -658,6 +682,78 @@ func TestWCSGeometry(t *testing.T) {
 			measurePoints(t, suite, proj.name+" from the north pole", w, []publishedPoint{
 				{pixel: []float64{crpix, crpix + offset}, world: []float64{100, 80}},
 				{pixel: []float64{crpix, crpix - offset}, world: []float64{280, 80}},
+			}, cdelt*3600, false)
+		}
+	}
+
+	// LONPOLE turns a zenithal plane. The celestial pole sits at native
+	// longitude φp, at the native latitude δ0 of a reference 60° from it, so
+	// at Calabretta & Greisen's x = R sin φp, y = −R cos φp; the reference
+	// pixel stays at CRVAL.
+	{
+		const (
+			crpix = 500.0
+			cdelt = 0.5
+			dist  = 60 / rad
+		)
+
+		for _, proj := range []struct {
+			name   string
+			radius float64
+		}{
+			{"TAN", math.Tan(dist)},
+			{"SIN", math.Sin(dist)},
+			{"ARC", dist},
+			{"STG", 2 * math.Tan(dist/2)},
+		} {
+			for _, lonpole := range []float64{90, 210, 300} {
+				w := geometryHeader(t, "RA---"+proj.name, "DEC--"+proj.name, 100, 30, crpix, cdelt,
+					poleCard("LONPOLE", lonpole))
+				x := proj.radius * math.Sin(lonpole/rad) * rad
+				y := -proj.radius * math.Cos(lonpole/rad) * rad
+
+				measurePoints(t, suite, fmt.Sprintf("%s, LONPOLE %g", proj.name, lonpole), w, []publishedPoint{
+					{pixel: []float64{crpix, crpix}, world: []float64{100, 30}},
+					{pixel: []float64{crpix - x/cdelt, crpix + y/cdelt}, world: []float64{100, 90}},
+				}, cdelt*3600, false)
+			}
+		}
+	}
+
+	// AIT away from its defaults. The celestial pole sits at native longitude
+	// φp and at native latitude δp, the native pole's celestial latitude
+	// (Calabretta & Greisen's Eq. (5) at δ = 90°). A rotation keeps its
+	// distance from the reference point, at native (0, 0), so
+	// cos δp · cos φp = cos(90° − δ0), and LATPOLE picks δp's sign. With
+	// φp = 90° on the equator that leaves δp to LATPOLE alone. The reference
+	// pixel stays at CRVAL, which holds αp.
+	{
+		const (
+			crpix = 200.0
+			cdelt = 1.0
+		)
+
+		off := math.Acos(math.Cos(60/rad)/math.Cos(30/rad)) * rad
+
+		for _, tc := range []struct {
+			name         string
+			dec0         float64
+			cards        []string
+			phiP, thetaP float64
+		}{
+			{"AIT from +30°, LATPOLE -90", 30, []string{poleCard("LATPOLE", -90)}, 0, -60},
+			{"AIT from +30°, LONPOLE 30", 30, []string{poleCard("LONPOLE", 30)}, 30, off},
+			{"AIT from +30°, LONPOLE 30, LATPOLE -90", 30,
+				[]string{poleCard("LONPOLE", 30), poleCard("LATPOLE", -90)}, 30, -off},
+			{"AIT on the equator, LONPOLE 90, LATPOLE 45", 0,
+				[]string{poleCard("LONPOLE", 90), poleCard("LATPOLE", 45)}, 90, 45},
+		} {
+			w := geometryHeader(t, "RA---AIT", "DEC--AIT", 100, tc.dec0, crpix, cdelt, tc.cards...)
+			x, y := hammer(tc.phiP, tc.thetaP)
+
+			measurePoints(t, suite, tc.name, w, []publishedPoint{
+				{pixel: []float64{crpix, crpix}, world: []float64{100, tc.dec0}},
+				{pixel: []float64{crpix - x/cdelt, crpix + y/cdelt}, world: []float64{100, 90}},
 			}, cdelt*3600, false)
 		}
 	}
