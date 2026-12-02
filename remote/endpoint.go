@@ -584,11 +584,14 @@ func defaultEndpoints() map[EndpointID]Endpoint {
 			ID:  GaiaTAP,
 			URL: "https://gea.esac.esa.int/tap-server/tap/sync",
 			// Gaia@AIP and ARI Heidelberg, two of ESA's partner data centers,
-			// serve the same gaiadr3 tables under the same names, and on
-			// 2026-12-01 both answered catalog/gaia's own queries while ESA's
-			// archive was down for DR4. catalog/gaia asks every one of them
-			// for "votable", the only name all three accept, and reads each
-			// serialization they answer with.
+			// serve Gaia's tables under the same names, and on 2026-12-01
+			// both answered catalog/gaia's own queries while ESA's archive
+			// was down for DR4. ARI comes last because it serves gaiadr4
+			// alone: since DR4's publication on 2026-12-02 it answers a
+			// gaiadr3 query 400 "Unknown table", and a 400 is an answer, so
+			// no mirror after it would be asked. catalog/gaia asks every one
+			// of them for "votable", the only name all three accept, and
+			// reads each serialization they answer with.
 			Mirrors: []string{
 				"https://gaia.aip.de/tap/sync",
 				"https://gaia.ari.uni-heidelberg.de/tap/sync",
@@ -802,11 +805,14 @@ func defaultEndpoints() map[EndpointID]Endpoint {
 			// secret. The registry is the right place for it precisely
 			// because nothing else should have to know it.
 			TokenEnv: "ASTROGO_GAIA_AIP_TOKEN",
-			// ARI Heidelberg, then ESA's own archive: the same gaiadr3
-			// tables, asked without the token, which is Gaia@AIP's alone.
+			// ESA's own archive, then ARI Heidelberg, asked without the
+			// token, which is Gaia@AIP's alone. ARI comes last because it
+			// serves gaiadr4 alone: since DR4's publication on 2026-12-02 it
+			// answers a gaiadr3 query 400 "Unknown table", and a 400 is an
+			// answer, so no mirror after it would be asked.
 			Mirrors: []string{
-				"https://gaia.ari.uni-heidelberg.de/tap/sync",
 				"https://gea.esac.esa.int/tap-server/tap/sync",
+				"https://gaia.ari.uni-heidelberg.de/tap/sync",
 			},
 		},
 

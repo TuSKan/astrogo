@@ -96,6 +96,28 @@ func TestEveryArchiveFallsBackToTheOthers(t *testing.T) {
 	}
 }
 
+// TestARIIsAskedLast: ARI Heidelberg serves DR4 alone, and answers a DR3
+// query 400 "Unknown table". A 400 is an answer, so a mirror after ARI would
+// never be asked: with Gaia@AIP not serving, a DR3 query would stop at ARI's
+// refusal rather than reach ESA, which serves DR3. Every Gaia archive's
+// endpoint therefore asks ARI last.
+func TestARIIsAskedLast(t *testing.T) {
+	t.Parallel()
+
+	const ari = "https://gaia.ari.uni-heidelberg.de/tap/sync"
+
+	for _, id := range []remote.EndpointID{remote.GaiaAIP, remote.GaiaTAP} {
+		ep, ok := remote.Lookup(id)
+		if !ok {
+			t.Fatalf("%s is not registered", id)
+		}
+
+		if len(ep.Mirrors) == 0 || ep.Mirrors[len(ep.Mirrors)-1] != ari {
+			t.Errorf("%s's mirrors are %v; want ARI Heidelberg last", id, ep.Mirrors)
+		}
+	}
+}
+
 // TestConeSearchSaysABinaryAnswerWasCut: ESA answers "votable" in BINARY2, and
 // its QUERY_STATUS OVERFLOW after the table still says the answer was cut.
 func TestConeSearchSaysABinaryAnswerWasCut(t *testing.T) {
