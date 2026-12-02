@@ -35,6 +35,12 @@ type WCS struct {
 	latAxis int
 	lonAxis int
 	nAxis   int
+	// LONPOLE and LATPOLE, in degrees, where set; unset, the defaults of
+	// Calabretta & Greisen (2002) Sect. 2.2 and 2.4 apply. See rotation.
+	lonpole    float64
+	latpole    float64
+	lonpoleSet bool
+	latpoleSet bool
 }
 
 // NewWCS constructs an empty identity-mapped N-dimensional Coordinate System.
@@ -195,6 +201,43 @@ func (w *WCS) SetSIPInverse(ap, bp map[[2]int]float64) {
 func (w *WCS) SetTPV(pv1, pv2 map[int]float64) {
 	w.tpv1 = cloneTPV(pv1)
 	w.tpv2 = cloneTPV(pv2)
+}
+
+// SetLONPOLE sets LONPOLE, the native longitude of the celestial pole, in
+// degrees. NaN unsets it. Unset, the default of Calabretta & Greisen (2002)
+// Sect. 2.2 applies: 180° for a zenithal projection, or 0 with the reference
+// point at the north celestial pole; and for AIT 0 when the reference point is
+// north of the equator or on it, and 180° south of it.
+func (w *WCS) SetLONPOLE(lonpole float64) {
+	w.lonpole, w.lonpoleSet = lonpole, !math.IsNaN(lonpole)
+}
+
+// LONPOLE returns LONPOLE in degrees, and whether it is set.
+func (w *WCS) LONPOLE() (lonpole float64, ok bool) {
+	if !w.lonpoleSet {
+		return 0, false
+	}
+
+	return w.lonpole, true
+}
+
+// SetLATPOLE sets LATPOLE, in degrees. NaN unsets it.
+//
+// It matters only for a projection whose reference point is away from its
+// native pole, AIT here: there the native pole can lie at either of two
+// celestial latitudes, and the one nearer LATPOLE is taken. Unset, +90 picks
+// the northern. A zenithal projection ignores it.
+func (w *WCS) SetLATPOLE(latpole float64) {
+	w.latpole, w.latpoleSet = latpole, !math.IsNaN(latpole)
+}
+
+// LATPOLE returns LATPOLE in degrees, and whether it is set.
+func (w *WCS) LATPOLE() (latpole float64, ok bool) {
+	if !w.latpoleSet {
+		return 0, false
+	}
+
+	return w.latpole, true
 }
 
 // sipPoly is a SIP polynomial, Σ c · u^p · v^q, held as its terms in one fixed
@@ -449,10 +492,12 @@ func (w *WCS) PixelToWorld(pixels []float64) ([]float64, error) {
 		xRad := inter[w.lonAxis] * deg2rad
 		yRad := inter[w.latAxis] * deg2rad
 
-		alpha0 := referenceLongitude(proj, w.crval[w.lonAxis], w.crval[w.latAxis])
-		delta0 := w.crval[w.latAxis] * deg2rad
+		rot, err := w.rotation()
+		if err != nil {
+			return nil, err
+		}
 
-		ra, dec, err := deproject(proj, xRad, yRad, alpha0, delta0)
+		ra, dec, err := deproject(proj, xRad, yRad, rot)
 		if err != nil {
 			return nil, err
 		}
@@ -526,10 +571,13 @@ func (w *WCS) WorldToPixel(world []float64) ([]float64, error) {
 		lo, la := w.lonAxis, w.latAxis
 		raRad := world[lo] * deg2rad
 		decRad := world[la] * deg2rad
-		alpha0 := referenceLongitude(proj, w.crval[lo], w.crval[la])
-		delta0 := w.crval[la] * deg2rad
 
-		xRad, yRad, err := project(proj, raRad, decRad, alpha0, delta0)
+		rot, err := w.rotation()
+		if err != nil {
+			return nil, err
+		}
+
+		xRad, yRad, err := project(proj, raRad, decRad, rot)
 		if err != nil {
 			// Fall back to a linear guess if the projection fails.
 			pix[lo] = w.crpix[lo] + (world[lo]-w.crval[lo])/w.cdelt[lo]
@@ -803,21 +851,247 @@ func (w *WCS) linearInverse(world, pix []float64) {
 	}
 }
 
-// referenceLongitude is the reference longitude, in radians, that project and
-// deproject take for a reference point at (alpha0, delta0) degrees.
+// rotation is the spherical rotation between a projection's native coordinates
+// and celestial ones (Calabretta & Greisen 2002, Sect. 2.3): the celestial
+// coordinates (αp, δp) of the native pole and the native longitude φp of the
+// celestial pole, in radians, with δp's sine and cosine exact at ±90°.
 //
-// Their zenithal formulas build in the celestial pole at native longitude
-// 180°, the default LONPOLE whenever the reference lies south of the native
-// pole. Calabretta & Greisen (2002) Sect. 2.2 default LONPOLE to 0 when δ₀ ≥
-// θ₀ instead, which for a zenithal projection (θ₀ = 90°) is a reference at the
-// north celestial pole itself. There the meridian of CRVAL1 runs up from the
-// reference pixel, not down, and with the pole as the reference that is the
-// same rotation with α₀ turned half a circle. AIT's formulas follow the default
-// on both sides of its equator as they stand.
-func referenceLongitude(proj string, alpha0, delta0 float64) float64 {
-	a := alpha0 * deg2rad
-	if proj != "AIT" && delta0 >= 90 {
-		a += math.Pi
+// The zenithal formulas in project and deproject build in φp = 180°, the
+// default whenever the reference point is south of the native pole. turn is
+// how far φp lies from that, the angle the projection plane is turned by, with
+// its sine and cosine exact at multiples of 90°.
+type rotation struct {
+	alphaP, deltaP, phiP   float64
+	sinDeltaP, cosDeltaP   float64
+	turn, sinTurn, cosTurn float64
+}
+
+// rotation is the WCS's rotation, from its reference point and LONPOLE and
+// LATPOLE; see [poleRotation]. A WCS with no celestial axes has none.
+func (w *WCS) rotation() (rotation, error) {
+	if w.proj == "" {
+		return rotation{}, nil
+	}
+
+	lonpole, latpole := math.NaN(), math.NaN()
+	if w.lonpoleSet {
+		lonpole = w.lonpole
+	}
+
+	if w.latpoleSet {
+		latpole = w.latpole
+	}
+
+	return poleRotation(w.proj, w.crval[w.lonAxis], w.crval[w.latAxis], lonpole, latpole)
+}
+
+// poleTolerance absorbs rounding where an angle in degrees is tested against
+// ±90° or a cosine against 1.
+const poleTolerance = 1e-10
+
+// poleRotation is Calabretta & Greisen (2002) Sect. 2.2–2.4 for a reference
+// point at (alpha0, delta0), all in degrees, NaN for an unset LONPOLE or
+// LATPOLE.
+//
+// The reference point has native coordinates (φ0, θ0) = (0, 90°) for a
+// zenithal projection, so it is the native pole, and (0, 0) for AIT. LONPOLE
+// defaults to 0 when δ0 ≥ θ0 and to 180° otherwise. Away from the native pole,
+// δp comes from their Eq. (8), which has up to two solutions, of which LATPOLE
+// (default +90) picks the nearer, and αp from Eqs. (9) and (10).
+func poleRotation(proj string, alpha0, delta0, lonpole, latpole float64) (rotation, error) {
+	if math.IsInf(lonpole, 0) || math.IsInf(latpole, 0) {
+		return rotation{}, fmt.Errorf("%w: LONPOLE %g, LATPOLE %g", ErrWCSMalformedKeyword, lonpole, latpole)
+	}
+
+	theta0 := 90.0
+	if proj == "AIT" {
+		theta0 = 0
+	}
+
+	phiP := lonpole
+	if math.IsNaN(phiP) {
+		phiP = 180
+		if delta0 >= theta0 {
+			phiP = 0
+		}
+	}
+
+	alphaP, deltaP := alpha0, delta0
+
+	if theta0 != 90 {
+		var err error
+		if deltaP, err = nativePoleLatitude(theta0, delta0, phiP, latpole); err != nil {
+			return rotation{}, err
+		}
+
+		alphaP = nativePoleLongitude(theta0, alpha0, delta0, deltaP, phiP)
+	}
+
+	r := rotation{
+		alphaP: alphaP * deg2rad,
+		deltaP: deltaP * deg2rad,
+		phiP:   phiP * deg2rad,
+		turn:   (phiP - 180) * deg2rad,
+	}
+	r.sinDeltaP, r.cosDeltaP = sincosDeg(deltaP)
+	r.sinTurn, r.cosTurn = sincosDeg(phiP - 180)
+
+	return r, nil
+}
+
+// nativePoleLatitude is δp from Calabretta & Greisen's Eq. (8), with φ0 = 0,
+// and the rules beneath it: of two valid solutions the one nearer LATPOLE
+// (default +90) is taken, and none at all is an inconsistent header. With
+// θ0 = 0 and φp = ±90°, Eq. (8) leaves δp to LATPOLE alone, which then has no
+// default, and only a reference point on the equator is consistent.
+func nativePoleLatitude(theta0, delta0, phiP, latpole float64) (float64, error) {
+	sinT0, cosT0 := sincosDeg(theta0)
+	_, cosP := sincosDeg(phiP)
+	sinD0, _ := sincosDeg(delta0)
+
+	x, y := cosT0*cosP, sinT0
+
+	z := math.Hypot(x, y)
+	if z == 0 {
+		switch {
+		case sinD0 != 0:
+			return 0, fmt.Errorf("%w: LONPOLE %g needs the reference point on the equator, not at latitude %g",
+				ErrWCSMalformedKeyword, phiP, delta0)
+		case math.IsNaN(latpole):
+			return 0, fmt.Errorf("%w: LONPOLE %g leaves the native pole to LATPOLE, which is not set",
+				ErrWCSMalformedKeyword, phiP)
+		}
+
+		return math.Max(-90, math.Min(90, latpole)), nil
+	}
+
+	ratio := sinD0 / z
+	if math.Abs(ratio) > 1 {
+		if math.Abs(ratio)-1 > poleTolerance {
+			return 0, fmt.Errorf("%w: LONPOLE %g admits no native pole for a reference point at latitude %g",
+				ErrWCSMalformedKeyword, phiP, delta0)
+		}
+
+		ratio = math.Copysign(1, ratio)
+	}
+
+	u, v := math.Atan2(y, x)*rad2deg, math.Acos(ratio)*rad2deg
+
+	want := latpole
+	if math.IsNaN(want) {
+		want = 90
+	}
+
+	best, found := 0.0, false
+
+	for _, c := range [2]float64{wrap180(u + v), wrap180(u - v)} {
+		if math.Abs(c) > 90+poleTolerance {
+			continue
+		}
+
+		if !found || math.Abs(want-c) < math.Abs(want-best) {
+			best, found = c, true
+		}
+	}
+
+	if !found {
+		return 0, fmt.Errorf("%w: LONPOLE %g admits no native pole for a reference point at latitude %g",
+			ErrWCSMalformedKeyword, phiP, delta0)
+	}
+
+	return math.Max(-90, math.Min(90, best)), nil
+}
+
+// nativePoleLongitude is αp from Calabretta & Greisen's Eqs. (9) and (10),
+// with φ0 = 0, and their rules for the poles: with the reference point at a
+// celestial pole αp is α0, and with the celestial pole at the native pole it
+// is α0 + φp − 180° in the north and α0 − φp in the south.
+func nativePoleLongitude(theta0, alpha0, delta0, deltaP, phiP float64) float64 {
+	sinT0, cosT0 := sincosDeg(theta0)
+	sinD0, cosD0 := sincosDeg(delta0)
+	sinDP, cosDP := sincosDeg(deltaP)
+
+	if z := cosDP * cosD0; math.Abs(z) < poleTolerance {
+		switch {
+		case math.Abs(cosD0) < poleTolerance:
+			return alpha0
+		case deltaP > 0:
+			return alpha0 + phiP - 180
+		default:
+			return alpha0 - phiP
+		}
+	}
+
+	sinP, _ := sincosDeg(phiP)
+	sinDA := sinP * cosT0 / cosD0                    // Eq. (9): sin(α0 − αp)
+	cosDA := (sinT0 - sinDP*sinD0) / (cosDP * cosD0) // Eq. (10): cos(α0 − αp)
+
+	return alpha0 - math.Atan2(sinDA, cosDA)*rad2deg
+}
+
+// toNative is Calabretta & Greisen's Eq. (5), celestial (α, δ) to native
+// (φ, θ), in radians. θ comes from atan2 of Eq. (7)'s components, which stays
+// accurate near the native poles where asin does not.
+func (r rotation) toNative(alpha, delta float64) (phi, theta float64) {
+	sinD, cosD := math.Sincos(delta)
+	sinA, cosA := math.Sincos(alpha - r.alphaP)
+	c := sinD*r.cosDeltaP - cosD*r.sinDeltaP*cosA // cos θ cos(φ − φp)
+	s := -cosD * sinA                             // cos θ sin(φ − φp)
+
+	return r.phiP + math.Atan2(s, c), math.Atan2(sinD*r.sinDeltaP+cosD*r.cosDeltaP*cosA, math.Hypot(c, s))
+}
+
+// toCelestial is Eq. (2), native (φ, θ) to celestial (α, δ), in radians, with
+// δ from atan2 of Eq. (6)'s components.
+func (r rotation) toCelestial(phi, theta float64) (alpha, delta float64) {
+	sinT, cosT := math.Sincos(theta)
+	sinP, cosP := math.Sincos(phi - r.phiP)
+	c := sinT*r.cosDeltaP - cosT*r.sinDeltaP*cosP // cos δ cos(α − αp)
+	s := -cosT * sinP                             // cos δ sin(α − αp)
+
+	return r.alphaP + math.Atan2(s, c), math.Atan2(sinT*r.sinDeltaP+cosT*r.cosDeltaP*cosP, math.Hypot(c, s))
+}
+
+// turnPlane turns a zenithal projection's plane coordinates by the rotation's
+// turn, from the orientation project's formulas give them to the one φp asks
+// for. Native longitude grows by the turn, and with x = R·sin φ and
+// y = −R·cos φ the plane turns with it. sign −1 turns them back.
+func (r rotation) turnPlane(x, y, sign float64) (xt, yt float64) {
+	if r.turn == 0 {
+		return x, y
+	}
+
+	s := sign * r.sinTurn
+
+	return x*r.cosTurn - y*s, x*s + y*r.cosTurn
+}
+
+// sincosDeg is math.Sincos for an angle in degrees, exact at multiples of 90°,
+// where converting to radians first leaves cos 90° at 6e-17 rather than 0.
+func sincosDeg(deg float64) (sin, cos float64) {
+	if math.Mod(deg, 90) == 0 {
+		switch q := math.Mod(deg/90, 4); q {
+		case 0:
+			return 0, 1
+		case 1, -3:
+			return 1, 0
+		case 2, -2:
+			return 0, -1
+		default:
+			return -1, 0
+		}
+	}
+
+	return math.Sincos(deg * deg2rad)
+}
+
+// wrap180 brings an angle in degrees within (−360°, 360°) into [−180°, 180°].
+func wrap180(a float64) float64 {
+	switch {
+	case a > 180:
+		return a - 360
+	case a < -180:
+		return a + 360
 	}
 
 	return a
@@ -867,9 +1141,15 @@ func solveAugmented(m [][]float64) ([]float64, bool) {
 }
 
 // project applies the forward spherical projection to compute intermediate
-// coordinates (x, y) in radians from (ra, dec) in radians relative to the
-// reference point (alpha0, delta0). This is the analytical inverse of [deproject].
-func project(proj string, ra, dec, alpha0, delta0 float64) (x, y float64, err error) {
+// coordinates (x, y) in radians from (ra, dec) in radians, through the
+// rotation r. This is the analytical inverse of [deproject].
+//
+// The zenithal cases are written for the reference point (alpha0, delta0) at
+// the native pole and φp = 180°, and the plane is then turned to r's φp. AIT
+// rotates to native coordinates by r and projects those.
+func project(proj string, ra, dec float64, r rotation) (x, y float64, err error) {
+	alpha0, delta0 := r.alphaP, r.deltaP
+
 	dra := ra - alpha0
 	sinDRA, cosDRA := math.Sincos(dra)
 	sinDec, cosDec := math.Sincos(dec)
@@ -935,16 +1215,8 @@ func project(proj string, ra, dec, alpha0, delta0 float64) (x, y float64, err er
 	case "AIT":
 		// Hammer-Aitoff equal-area (pseudo-cylindrical, theta_0 = 0).
 		//
-		// Per Calabretta & Greisen (2002) §7.1, the native pole for AIT sits at
-		// delta_p = delta0 + 90°, alpha_p = alpha0, phi_p = π.
-		//
-		// Step 1: Celestial → native spherical coordinates.
-		//   sin(θ) = sin(dec)·cos(δ₀) − cos(dec)·sin(δ₀)·cos(Δα)
-		//   φ = π + atan2(−cos(dec)·sin(Δα),
-		//                  −sin(dec)·sin(δ₀) − cos(dec)·cos(δ₀)·cos(Δα))
-		nativeTheta := asinUnit(sinDec*cosD0 - cosDec*sinD0*cosDRA)
-		nativePhi := math.Pi + math.Atan2(-cosDec*sinDRA,
-			-sinDec*sinD0-cosDec*cosD0*cosDRA)
+		// Step 1: Celestial → native spherical coordinates, by r.
+		nativePhi, nativeTheta := r.toNative(ra, dec)
 		// Normalize to [-π, π] to prevent wrapping in the Hammer formula.
 		nativePhi = math.Remainder(nativePhi, 2*math.Pi)
 
@@ -962,9 +1234,13 @@ func project(proj string, ra, dec, alpha0, delta0 float64) (x, y float64, err er
 		x = 2 * s2 * cosNT * math.Sin(halfPhi) / denom
 		y = s2 * sinNT / denom
 
+		return x, y, nil
+
 	default:
 		return 0, 0, fmt.Errorf("%w: %q", ErrWCSUnsupported, proj)
 	}
+
+	x, y = r.turnPlane(x, y, 1)
 
 	return x, y, nil
 }
@@ -989,7 +1265,15 @@ func project(proj string, ra, dec, alpha0, delta0 float64) (x, y float64, err er
 // PixelToWorld and WorldToPixel were both wrong in the same direction, so a
 // round trip closed. Only comparing a moved pixel against the sign of its own
 // CDELT shows it.
-func deproject(proj string, x, y, alpha0, delta0 float64) (ra, dec float64, err error) {
+//
+// The zenithal cases first turn the plane back from r's φp to the 180° they
+// are written for; AIT deprojects to native coordinates and rotates those by r.
+func deproject(proj string, x, y float64, r rotation) (ra, dec float64, err error) {
+	alpha0, delta0 := r.alphaP, r.deltaP
+	if proj != "AIT" {
+		x, y = r.turnPlane(x, y, -1)
+	}
+
 	sinD0, cosD0 := math.Sincos(delta0)
 
 	switch proj {
@@ -1056,18 +1340,8 @@ func deproject(proj string, x, y, alpha0, delta0 float64) (ra, dec float64, err 
 		nativeTheta := asinUnit(y * z)
 		nativePhi := 2 * math.Atan2(x*z, 2*(2*z2-1))
 
-		// Step 2: Native → celestial rotation.
-		// For AIT with delta_p = delta0+90°, alpha_p = alpha0, phi_p = π:
-		//   sin(dec) = sin(θ)·cos(δ₀) + cos(θ)·sin(δ₀)·cos(φ)
-		//   ra = α₀ + atan2(cos(θ)·sin(φ),
-		//                    −sin(θ)·sin(δ₀) + cos(θ)·cos(δ₀)·cos(φ))
-		sinNT, cosNT := math.Sincos(nativeTheta)
-		sinNP, cosNP := math.Sincos(nativePhi)
-		// The rotation's other two components are cos(dec) times the sine
-		// and cosine of the right ascension offset; see zenithalToCelestial.
-		n, d := cosNT*sinNP, -sinNT*sinD0+cosNT*cosD0*cosNP
-		dec = math.Atan2(sinNT*cosD0+cosNT*sinD0*cosNP, math.Hypot(n, d))
-		ra = alpha0 + math.Atan2(n, d)
+		// Step 2: Native → celestial, by r.
+		ra, dec = r.toCelestial(nativePhi, nativeTheta)
 
 	default:
 		return 0, 0, fmt.Errorf("%w: %q", ErrWCSUnsupported, proj)
@@ -1104,8 +1378,15 @@ func asinUnit(v float64) float64 {
 
 // ── FITS Header Extraction ───────────────────────────────────────────────────
 
-// ExtractWCS dynamically translates FITS standard header layouts structurally matching
-// coordinate metrics arrays natively mapping the resulting abstractions into [WCS].
+// ExtractWCS builds a [WCS] from a header's primary WCS keywords: CTYPEi,
+// CUNITi, CRVALi and CRPIXi; CDi_j, or else PCi_j and CDELTi; LONPOLE and
+// LATPOLE; and SIP or TPV distortion coefficients. A keyword the header omits
+// takes the default the FITS WCS papers, or the distortion's convention, give.
+//
+// It returns [ErrWCSMissingNAXIS] or [ErrWCSZeroDim] for a header with no
+// axes, [ErrWCSUnsupported] for a celestial projection this package does not
+// implement, and [ErrWCSMalformedKeyword] for a value that does not parse, or
+// a LONPOLE and LATPOLE that admit no rotation for the reference point.
 func ExtractWCS(h *Header) (*WCS, error) {
 	naxis, err := h.GetInt("NAXIS")
 	if errors.Is(err, ErrKeyNotFound) {
@@ -1258,6 +1539,27 @@ func ExtractWCS(h *Header) (*WCS, error) {
 		if err != nil {
 			return nil, fmt.Errorf("fits: building WCS from header: %w", err)
 		}
+	}
+
+	// LONPOLE and LATPOLE set the rotation between native and celestial
+	// coordinates where the defaults do not. A pair that admits no rotation
+	// for this reference point is refused here, not at the first transform.
+	for _, pole := range []struct {
+		keyword string
+		set     func(float64)
+	}{{"LONPOLE", w.SetLONPOLE}, {"LATPOLE", w.SetLATPOLE}} {
+		v, present, err := optionalFloat(h, pole.keyword, 0)
+		if err != nil {
+			return nil, err
+		}
+
+		if present {
+			pole.set(v)
+		}
+	}
+
+	if _, err := w.rotation(); err != nil {
+		return nil, fmt.Errorf("fits: building WCS from header: %w", err)
 	}
 
 	// Extract SIP distortion coefficients if present.

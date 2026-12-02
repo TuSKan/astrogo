@@ -154,7 +154,7 @@ func TestDeprojectIsFiniteAtThePole(t *testing.T) {
 
 			x += (rng.Float64() - 0.5) * 1e-12 * float64(rng.IntN(2))
 
-			ra, dec, err := deproject(proj, x, y, 0, d0)
+			ra, dec, err := deproject(proj, x, y, defaultRotation(t, proj, 0, d0))
 			if err != nil {
 				continue // outside the projection's domain, which is an answer
 			}

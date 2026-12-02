@@ -47,7 +47,7 @@ func TestDeprojectNeverReturnsNaN(t *testing.T) {
 				for _, y := range offsets {
 					for _, sx := range []float64{1, -1} {
 						for _, sy := range []float64{1, -1} {
-							ra, dec, err := deproject(proj, sx*x, sy*y, ref.alpha0, ref.delta0)
+							ra, dec, err := deproject(proj, sx*x, sy*y, defaultRotation(t, proj, ref.alpha0, ref.delta0))
 							if err != nil {
 								continue // refusing is a correct answer
 							}
@@ -90,7 +90,7 @@ func TestProjectNeverReturnsNaN(t *testing.T) {
 					// A TAN point behind the tangent plane and the AIT
 					// antipode have no projection, and project says so;
 					// nothing else on the sphere is refused.
-					x, y, err := project(proj, ra, dec, 0, delta0)
+					x, y, err := project(proj, ra, dec, defaultRotation(t, proj, 0, delta0))
 					if errors.Is(err, ErrWCSBehindPlane) || errors.Is(err, ErrWCSAntipodal) {
 						continue
 					}
@@ -131,7 +131,7 @@ func TestProjectAndDeprojectRoundTrip(t *testing.T) {
 				for _, dDec := range []float64{-0.05, -0.01, 0, 0.01, 0.05} {
 					ra, dec := alpha0+dRA, delta0+dDec
 
-					x, y, err := project(proj, ra, dec, alpha0, delta0)
+					x, y, err := project(proj, ra, dec, defaultRotation(t, proj, alpha0, delta0))
 					if err != nil {
 						t.Errorf("%s: (%.4f, %+.4f), a few degrees from the reference point: %v",
 							proj, ra, dec, err)
@@ -139,7 +139,7 @@ func TestProjectAndDeprojectRoundTrip(t *testing.T) {
 						continue
 					}
 
-					gotRA, gotDec, err := deproject(proj, x, y, alpha0, delta0)
+					gotRA, gotDec, err := deproject(proj, x, y, defaultRotation(t, proj, alpha0, delta0))
 					if err != nil {
 						t.Errorf("%s: projected (%.4f, %+.4f) then failed to invert: %v",
 							proj, ra, dec, err)
@@ -157,6 +157,19 @@ func TestProjectAndDeprojectRoundTrip(t *testing.T) {
 			}
 		}
 	}
+}
+
+// defaultRotation is the rotation of a header that sets neither LONPOLE nor
+// LATPOLE, for a reference point at (alpha0, delta0) in radians.
+func defaultRotation(tb testing.TB, proj string, alpha0, delta0 float64) rotation {
+	tb.Helper()
+
+	r, err := poleRotation(proj, alpha0*rad2deg, delta0*rad2deg, math.NaN(), math.NaN())
+	if err != nil {
+		tb.Fatalf("poleRotation(%s, %g, %g): %v", proj, alpha0, delta0, err)
+	}
+
+	return r
 }
 
 // angularSeparation is the great-circle distance between two directions, in
