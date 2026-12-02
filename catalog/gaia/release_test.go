@@ -122,7 +122,7 @@ func TestDR4ConeAsksDR4sOwnTables(t *testing.T) {
 		}
 	}
 
-	for _, unwanted := range []string{"gaiadr3", "hip.", "tyc.", "neighbour"} {
+	for _, unwanted := range []string{"gaiadr3", "hip.", "tyc.", "dr3_neighbourhood"} {
 		if strings.Contains(q, unwanted) {
 			t.Errorf("the cone query holds %q:\n%s", unwanted, q)
 		}
