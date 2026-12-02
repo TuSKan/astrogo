@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 
+	eph "github.com/TuSKan/astrogo/ephemeris"
 	"github.com/TuSKan/astrogo/epoch"
 	"github.com/TuSKan/astrogo/unit"
 )
@@ -99,8 +100,9 @@ func (c TransitCoverage) String() string {
 // A transit is returned when its window reaches into w, wherever its midpoint
 // falls. Its light reaches the site up to about 8.3 minutes before or after
 // the barycenter, by the Rømer delay toward target, which
-// [coord.Context.ArrivalAtObserver] takes out at target's position at the
-// transit, proper motion applied.
+// [ArrivalAtObserver] takes out at target's position at the transit, proper
+// motion applied, with the Earth from prov as [BarycentricDelay] places it: a
+// nil prov is [eph.Default], within about 0.4 ms of a JPL ephemeris.
 //
 // The constraints are the ones the rest of the package evaluates: [Altitude]
 // for a minimum altitude, [Sun] for a twilight threshold, [Airmass],
@@ -109,13 +111,14 @@ func (c TransitCoverage) String() string {
 // instant, so a stretch shorter than a minute can go unseen.
 //
 // The errors are those of [TransitEphemeris.Transits], [ErrNilTarget],
-// [ErrNilSite], and a constraint's own.
+// [ErrNilSite], prov's own, and a constraint's own.
 func ObserveTransits(
 	e TransitEphemeris,
 	target Observable,
 	site *Site,
 	w Window,
 	need TransitWindow,
+	prov eph.Provider,
 	constraints ...Constraint,
 ) ([]TransitObservation, error) {
 	switch {
@@ -142,6 +145,7 @@ func ObserveTransits(
 		return nil, err
 	}
 
+	prov = defaultProvider(prov)
 	out := make([]TransitObservation, 0, len(transits))
 
 	for _, tr := range transits {
@@ -152,11 +156,17 @@ func ObserveTransits(
 
 		o := TransitObservation{
 			Predicted: tr,
-			Ingress:   ctx.ArrivalAtObserver(pos, tr.Start),
-			Mid:       ctx.ArrivalAtObserver(pos, tr.Mid),
-			Egress:    ctx.ArrivalAtObserver(pos, tr.End),
 			Margin:    unit.Seconds(need.Sigmas * tr.Sigma.Seconds()),
 		}
+
+		contacts := [3]epoch.Time{tr.Start, tr.Mid, tr.End}
+		for i, bary := range contacts {
+			if contacts[i], err = arrivalAtObserver(ctx, pos, bary, prov); err != nil {
+				return nil, fmt.Errorf("plan: %s at cycle %d: %w", target.Name(), tr.Cycle, err)
+			}
+		}
+
+		o.Ingress, o.Mid, o.Egress = contacts[0], contacts[1], contacts[2]
 
 		o.Window = Window{
 			Start: o.Ingress.Add(-o.Margin - need.Before),
