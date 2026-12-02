@@ -89,7 +89,7 @@ func containsNormalized(aliases []string, id string) bool {
 }
 
 func TestNewProvider(t *testing.T) {
-	for _, src := range []Source{OpenNGC, SIMBAD, MAST, JPL, SBDB, Gaia, VizieR, NORAD} {
+	for _, src := range []Source{OpenNGC, SIMBAD, MAST, JPL, SBDB, Gaia, VizieR, NORAD, GaiaDR4} {
 		p, err := NewProvider(src)
 		if err != nil {
 			t.Errorf("NewProvider(%d): unexpected error: %v", src, err)
@@ -423,19 +423,21 @@ func TestMergeGroup_AstrometricClusterComesFromOneProvider(t *testing.T) {
 func TestMergeGroup_UntrustworthyCoordFallsBackToNextProvider(t *testing.T) {
 	simbadCoord := coord.NewICRS(angle.Deg(15), angle.Deg(25))
 
-	g := group{candidates: []candidate{
-		{provider: "gaia", target: Target{Coord: coord.ICRS{}, HasCoord: true}},
-		{provider: "simbad", target: Target{Coord: simbadCoord, HasCoord: true}},
-	}}
+	for _, gaia := range []string{"gaia", "gaiadr4"} {
+		g := group{candidates: []candidate{
+			{provider: gaia, target: Target{Coord: coord.ICRS{}, HasCoord: true}},
+			{provider: "simbad", target: Target{Coord: simbadCoord, HasCoord: true}},
+		}}
 
-	got := mergeGroup(g)
+		got := mergeGroup(g)
 
-	if !got.Coord.Equal(simbadCoord) {
-		t.Errorf("expected fallback to simbad's coord since gaia's is untrustworthy, got %v", got.Coord)
-	}
+		if !got.Coord.Equal(simbadCoord) {
+			t.Errorf("expected fallback to simbad's coord since %s's is untrustworthy, got %v", gaia, got.Coord)
+		}
 
-	if got.Provenance["Coord"] != "simbad" {
-		t.Errorf("Provenance[Coord] = %q, want simbad", got.Provenance["Coord"])
+		if got.Provenance["Coord"] != "simbad" {
+			t.Errorf("%s: Provenance[Coord] = %q, want simbad", gaia, got.Provenance["Coord"])
+		}
 	}
 }
 

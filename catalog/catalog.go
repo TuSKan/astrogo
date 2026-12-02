@@ -44,6 +44,11 @@ const (
 	VizieR
 	// NORAD is the NORAD space-track satellite catalog.
 	NORAD
+	// GaiaDR4 is the ESA Gaia DR4 catalog via TAP. Its records rank above
+	// [Gaia]'s, DR3's, for a target's astrometry and V magnitude, and it
+	// resolves a DR3 designation through ESA's DR3 cross-match, so the two
+	// releases' records of one source are merged.
+	GaiaDR4
 )
 
 // Sentinels, aliased from resolve rather than redeclared.
@@ -158,6 +163,13 @@ func NewProvider(source Source) (Provider, error) {
 		// The zero endpoint means the package's own default, so the choice of
 		// archive stays in one place rather than being restated here.
 		p, err := gaia.New("")
+		if err != nil {
+			return nil, fmt.Errorf("catalog: %w", err)
+		}
+
+		return p, nil
+	case GaiaDR4:
+		p, err := gaia.New("", gaia.WithRelease(gaia.DR4))
 		if err != nil {
 			return nil, fmt.Errorf("catalog: %w", err)
 		}
@@ -598,7 +610,7 @@ func trustworthyCoord(t Target, provider string) bool {
 	}
 
 	switch provider {
-	case "gaia", "mast":
+	case "gaia", "gaiadr4", "mast":
 		return !t.Coord.IsZero()
 	default:
 		return true
@@ -972,8 +984,9 @@ func setProvenance(dst *Target, field, provider string) {
 var scalarFieldRules = []fieldRule{
 	{
 		// Gaia's VMag is a derived G->V estimate, not real photometry —
-		// ranks last despite leading astrometry precedence below.
-		precedence: []string{"simbad", "openngc", "gaia"},
+		// ranks last despite leading astrometry precedence below. DR4's,
+		// from DR4's own relation, ranks before DR3's.
+		precedence: []string{"simbad", "openngc", "gaiadr4", "gaia"},
 		hasField:   func(t Target) bool { return t.HasVMag },
 		take: func(dst *Target, src Target, provider string) {
 			dst.VMag, dst.HasVMag = src.VMag, true
@@ -1071,8 +1084,9 @@ var scalarFieldRules = []fieldRule{
 // proper motion or an epoch from another would describe an
 // internally-inconsistent astrometric solution, so whichever provider wins
 // Coord also supplies whatever of Parallax/PmRA/PmDec/Epoch it has
-// (possibly none).
-var astrometricPrecedence = []string{"gaia", "simbad", "openngc", "mast", "vizier"}
+// (possibly none). Gaia DR4 leads: its solutions rest on 66 months of
+// observations, against DR3's 34.
+var astrometricPrecedence = []string{"gaiadr4", "gaia", "simbad", "openngc", "mast", "vizier"}
 
 // mergeGroup coalesces g's candidates into one Target: identity/metadata
 // fields take the first group member (registration order) with a value;
