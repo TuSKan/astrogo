@@ -222,9 +222,9 @@ func (c *Client) Get(ctx context.Context, id EndpointID, path string, query url.
 // call sends one request to endpoint id through do, which is handed the
 // transport and a base URL: the endpoint's own, and then, while each host in
 // turn is not serving the API, each of its [Endpoint.Mirrors]. Not serving is
-// no answer ([ErrUnreachable]), a 404, or a 5xx once the retries are spent;
-// any other answer ends the search. When no host serves it, the error carries
-// each one's failure.
+// no answer ([ErrUnreachable]), a 404 or a 405, or a 429 or a 5xx once the
+// retries are spent; any other answer ends the search. When no host serves
+// it, the error carries each one's failure.
 //
 // A mirror is asked with no Authorization header, so a token never reaches a
 // host it was not issued for. A host remembered as unreachable is passed over
@@ -268,15 +268,25 @@ func (c *Client) call(ctx context.Context, id EndpointID, do func(inner *api.Cli
 }
 
 // notServing reports whether err says the host is not serving the API, so a
-// mirror may answer: no answer, a 404, or a 5xx.
+// mirror may answer: no answer; a 404 or a 405, a path or a method the host
+// does not serve; a 429, the host turning this client away; or a 5xx. A query
+// a host refuses, a 400, would be refused by a mirror too, and is the answer.
 func notServing(err error) bool {
 	if errors.Is(err, ErrUnreachable) {
 		return true
 	}
 
 	var status *HTTPError
+	if !errors.As(err, &status) {
+		return false
+	}
 
-	return errors.As(err, &status) && (status.StatusCode == http.StatusNotFound || status.StatusCode >= http.StatusInternalServerError)
+	switch status.StatusCode {
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusTooManyRequests:
+		return true
+	default:
+		return status.StatusCode >= http.StatusInternalServerError
+	}
 }
 
 // GetJSON issues a GET against endpoint id and decodes the response into out.

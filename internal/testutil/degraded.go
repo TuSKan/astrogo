@@ -84,10 +84,10 @@ func SkipOnDegradedService(tb testing.TB, err error, control func() error) {
 // names no column, so it fails.
 //
 // mirrors are the endpoint's mirrors, asked as remote asks them: while a host
-// is not serving the API (no answer, a 404 or a 5xx) the next is asked, and
-// the first that serves decides. A control asking only the primary would fail
-// while a mirror answered the request under test, and so skip a defect in that
-// answer.
+// is not serving the API (no answer, or a 404, 405, 429 or 5xx) the next is
+// asked, and the first that serves decides. A control asking only the primary
+// would fail while a mirror answered the request under test, and so skip a
+// defect in that answer.
 //
 // # Why it names a column
 //
@@ -152,7 +152,9 @@ func tapControlAt(ctx context.Context, syncURL, query, column string) (bool, err
 		return false, fmt.Errorf("control query to %s: reading the response: %w", syncURL, err)
 	}
 
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode >= http.StatusInternalServerError {
+	switch code := resp.StatusCode; {
+	case code == http.StatusNotFound, code == http.StatusMethodNotAllowed, code == http.StatusTooManyRequests,
+		code >= http.StatusInternalServerError:
 		return false, fmt.Errorf("%w: %q: %s: HTTP %d: %s", errControlRejected, query, syncURL, resp.StatusCode, firstLine(body))
 	}
 
