@@ -50,13 +50,13 @@
 // controls apply uniformly to files and APIs alike.
 //
 // An endpoint's [Endpoint.Mirrors] are asked in turn when its own host is not
-// serving: no answer, a 404, or a 5xx after its retries, and asked without
-// the endpoint's token. SIMBAD carries the CfA and IDIA copies, and each Gaia
-// archive two of ESA, Gaia@AIP and ARI Heidelberg. [SetURL] clears them,
-// since a URL you chose is the one you want, and takes any URL [OpenFS]
-// understands, including its two portable wrappers: ?prefix= scopes into a
-// subdirectory, and ?key= serves one exact object under whatever name astrogo
-// asks for:
+// serving: no answer, a 404 or a 405, or a 429 or a 5xx after its retries,
+// and asked without the endpoint's token. SIMBAD carries the CfA and IDIA
+// copies, and each Gaia archive two of ESA, Gaia@AIP and ARI Heidelberg.
+// [SetURL] clears them, since a URL you chose is the one you want, and takes
+// any URL [OpenFS] understands, including its two portable wrappers: ?prefix=
+// scopes into a subdirectory, and ?key= serves one exact object under
+// whatever name astrogo asks for:
 //
 //	remote.SetURL(remote.IERSFinals2000A, "https://mirror.example/archive?key=2026-08/eop-dump.dat")
 //
