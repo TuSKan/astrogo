@@ -207,7 +207,7 @@ func (m *ScatteredMoonlight) AddRadiance(
 			continue
 		}
 
-		rayleigh, err := atmosphere.RayleighOpticalDepth(lambda, float64(pressure))
+		rayleigh, err := atmosphere.RayleighOpticalDepth(lambda, pressure)
 		if err != nil {
 			return Contribution{}, fmt.Errorf("skybrightness: moonlight: %w", err)
 		}
@@ -269,7 +269,7 @@ func (m *ScatteredMoonlight) AddRadiance(
 		added := resampled[i] * ozone
 		dst[i] += added
 
-		relative, err := moonlightRelativeUncertainty(lambda, float64(pressure))
+		relative, err := moonlightRelativeUncertainty(lambda, pressure)
 		if err != nil {
 			return Contribution{}, fmt.Errorf("skybrightness: moonlight: %w", err)
 		}
@@ -308,8 +308,8 @@ const roloVelikodskyScale = 0.87
 // below the 0.2 mag, about 20 per cent, Jones et al. (2013) found for a full
 // radiative-transfer moonlight model against 141 spectra: the cross-check that
 // the two terms are the right size.
-func moonlightRelativeUncertainty(lambda unit.WavelengthNM, pressureHPa float64) (float64, error) {
-	rayleigh, err := atmosphere.RayleighOpticalDepth(lambda, pressureHPa)
+func moonlightRelativeUncertainty(lambda unit.WavelengthNM, pressure unit.PressureHPa) (float64, error) {
+	rayleigh, err := atmosphere.RayleighOpticalDepth(lambda, pressure)
 	if err != nil {
 		return 0, fmt.Errorf("uncertainty: %w", err)
 	}

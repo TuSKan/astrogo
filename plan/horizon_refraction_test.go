@@ -228,8 +228,8 @@ func TestNewSiteRefusesHorizonAirThatIsNot(t *testing.T) {
 	t.Parallel()
 
 	for _, air := range []atmosphere.Refraction{
-		{Pressure: 1010, Temperature: math.NaN()},
-		{Pressure: math.Inf(1), Temperature: 10},
+		{Pressure: 1010, Temperature: unit.TemperatureC(math.NaN())},
+		{Pressure: unit.PressureHPa(math.Inf(1)), Temperature: 10},
 		{Pressure: 1010, Temperature: 10, Humidity: 2},
 	} {
 		if _, err := NewSite("bad air", angle.LatDeg(45), angle.LonDeg(0), unit.Meters(100), WithHorizonRefraction(air)); !errors.Is(err, atmosphere.ErrRefraction) {

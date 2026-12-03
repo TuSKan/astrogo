@@ -19,9 +19,9 @@ import "math"
 // constants/doc.go's "this package depends only on unit", which would
 // become a cycle otherwise). Conversions that need physical constants
 // (e.g. photon energy = h*c/lambda) live in the consuming package
-// (skybrightness) as free functions instead; only the two conversions
-// below that need nothing but math (Transmission<->OpticalDepth) are
-// methods here.
+// (skybrightness) as free functions instead; only the conversions below
+// that need nothing but math (Transmission<->OpticalDepth and
+// TemperatureK<->TemperatureC) are methods here.
 type (
 	// WavelengthNM is a vacuum wavelength in nanometers, unless a
 	// dataset's own documentation states it is in air.
@@ -109,6 +109,12 @@ type (
 	// TemperatureK is temperature, in kelvin.
 	TemperatureK float64
 
+	// TemperatureC is temperature, in degrees Celsius: the scale a weather
+	// station reports and refraction formulas take. It is a distinct type
+	// from TemperatureK, so a value on one scale cannot be handed to the
+	// other without a conversion.
+	TemperatureC float64
+
 	// SpectralAlbedo is a surface reflectance, in [0,1].
 	SpectralAlbedo float64
 
@@ -149,3 +155,13 @@ func (o OpticalDepth) ToTransmission() Transmission {
 
 	return Transmission(math.Exp(-float64(o)))
 }
+
+// celsiusZero is 0 °C on the kelvin scale, exact by the definition of the
+// Celsius scale.
+const celsiusZero = 273.15
+
+// Celsius returns t on the Celsius scale: t - 273.15.
+func (t TemperatureK) Celsius() TemperatureC { return TemperatureC(t - celsiusZero) }
+
+// Kelvin returns t on the kelvin scale: t + 273.15.
+func (t TemperatureC) Kelvin() TemperatureK { return TemperatureK(t + celsiusZero) }

@@ -161,7 +161,7 @@ func (e *ExtragalacticBackground) AddRadiance(
 			flags |= ExtrapolatedModel
 		}
 
-		rayleigh, err := atmosphere.RayleighOpticalDepth(lambda, float64(pressure))
+		rayleigh, err := atmosphere.RayleighOpticalDepth(lambda, pressure)
 		if err != nil {
 			return Contribution{}, fmt.Errorf("skybrightness: extragalactic: %w", err)
 		}

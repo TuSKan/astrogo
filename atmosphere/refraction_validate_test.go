@@ -7,6 +7,7 @@ import (
 
 	"github.com/TuSKan/astrogo/angle"
 	"github.com/TuSKan/astrogo/atmosphere"
+	"github.com/TuSKan/astrogo/unit"
 )
 
 // TestRefractionValidateRefusesWhatIsNotAir: a Refraction is checked as air,
@@ -41,11 +42,11 @@ func TestRefractionValidateRefusesWhatIsNotAir(t *testing.T) {
 		name  string
 		spoil func(*atmosphere.Refraction)
 	}{
-		{"NaN pressure", func(r *atmosphere.Refraction) { r.Pressure = nan }},
-		{"infinite pressure", func(r *atmosphere.Refraction) { r.Pressure = inf }},
+		{"NaN pressure", func(r *atmosphere.Refraction) { r.Pressure = unit.PressureHPa(nan) }},
+		{"infinite pressure", func(r *atmosphere.Refraction) { r.Pressure = unit.PressureHPa(inf) }},
 		{"negative pressure", func(r *atmosphere.Refraction) { r.Pressure = -1 }},
-		{"NaN temperature", func(r *atmosphere.Refraction) { r.Temperature = nan }},
-		{"infinite cold", func(r *atmosphere.Refraction) { r.Temperature = -inf }},
+		{"NaN temperature", func(r *atmosphere.Refraction) { r.Temperature = unit.TemperatureC(nan) }},
+		{"infinite cold", func(r *atmosphere.Refraction) { r.Temperature = unit.TemperatureC(-inf) }},
 		{"absolute zero", func(r *atmosphere.Refraction) { r.Temperature = -273.15 }},
 		{"NaN humidity", func(r *atmosphere.Refraction) { r.Humidity = nan }},
 		{"humidity above 1", func(r *atmosphere.Refraction) { r.Humidity = 1.01 }},

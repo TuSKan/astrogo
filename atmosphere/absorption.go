@@ -113,7 +113,7 @@ type CrossSection struct {
 	// TemperatureK is the temperature the table was measured at. Ozone
 	// cross sections in particular vary by several per cent across
 	// stratospheric temperatures, so a table without this is ambiguous.
-	TemperatureK float64
+	TemperatureK unit.TemperatureK
 
 	// Reference cites the measurement, per the repository's provenance
 	// convention.

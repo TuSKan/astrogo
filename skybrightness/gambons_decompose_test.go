@@ -70,7 +70,7 @@ func TestGAMBONSGapDecomposition(t *testing.T) {
 
 	const vNM = 550
 
-	rayleigh, err := atmosphere.RayleighOpticalDepth(vNM, float64(pressure))
+	rayleigh, err := atmosphere.RayleighOpticalDepth(vNM, pressure)
 	if err != nil {
 		t.Fatalf("RayleighOpticalDepth: %v", err)
 	}

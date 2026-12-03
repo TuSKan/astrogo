@@ -44,7 +44,7 @@ func TestRefractionSOFAIsAtioqAndAtoiqAboveTheHandOver(t *testing.T) {
 		// Radio, iauRefco's other refractivity, where there is no hand-over.
 		{Pressure: 1013.25, Temperature: 15, Humidity: 0.5, Wavelength: 20000},
 	} {
-		refa, refb := gofaext.Refco(env.Pressure, env.Temperature, env.Humidity, env.Wavelength)
+		refa, refb := gofaext.Refco(float64(env.Pressure), float64(env.Temperature), env.Humidity, env.Wavelength)
 
 		var astrom gofaext.ASTROM
 

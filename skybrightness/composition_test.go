@@ -233,8 +233,8 @@ func TestSurfaceAtAltitudeFollowsTheStandardProfile(t *testing.T) {
 
 	// Against the profile it claims to use, rather than against a literal.
 	isa := atmosphere.AtAltitude(2635)
-	if math.Abs(float64(highP)-isa.Pressure) > 1e-9 {
-		t.Errorf("pressure is %g hPa and AtAltitude says %g", float64(highP), isa.Pressure)
+	if math.Abs(float64(highP-isa.Pressure)) > 1e-9 {
+		t.Errorf("pressure is %g hPa and AtAltitude says %g", float64(highP), float64(isa.Pressure))
 	}
 
 	// Roughly three-quarters of sea level at 2.6 km, which is the sanity

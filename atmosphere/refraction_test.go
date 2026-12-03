@@ -259,11 +259,11 @@ func TestAirmass_Monotonic(t *testing.T) {
 
 func TestAtAltitude_SeaLevel(t *testing.T) {
 	atm := AtAltitude(0)
-	if math.Abs(atm.Pressure-1013.25) > 0.01 {
+	if math.Abs(float64(atm.Pressure)-1013.25) > 0.01 {
 		t.Errorf("sea level pressure: got %.2f, want 1013.25", atm.Pressure)
 	}
 
-	if math.Abs(atm.Temperature-15.0) > 0.01 {
+	if math.Abs(float64(atm.Temperature)-15.0) > 0.01 {
 		t.Errorf("sea level temperature: got %.2f, want 15.0", atm.Temperature)
 	}
 	// Model must be nil so SOFA handles refraction.

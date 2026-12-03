@@ -75,7 +75,7 @@ func newScatterKernel(scene *Scene, grid unit.SpectralGrid) (*scatterKernel, err
 	for i := range k.extinction {
 		lambda := grid.At(i)
 
-		rayleigh, err := atmosphere.RayleighOpticalDepth(lambda, float64(pressure))
+		rayleigh, err := atmosphere.RayleighOpticalDepth(lambda, pressure)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrScattering, err)
 		}

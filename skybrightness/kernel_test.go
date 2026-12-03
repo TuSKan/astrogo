@@ -128,7 +128,7 @@ func TestScatterKernelMatchesTheReferenceFunctions(t *testing.T) {
 			for i := range dst {
 				lambda := grid.At(i)
 
-				rayleigh, rerr := atmosphere.RayleighOpticalDepth(lambda, float64(pressure))
+				rayleigh, rerr := atmosphere.RayleighOpticalDepth(lambda, pressure)
 				if rerr != nil {
 					t.Fatalf("RayleighOpticalDepth: %v", rerr)
 				}

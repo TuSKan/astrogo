@@ -360,7 +360,7 @@ func (d *DiffuseGalacticLight) AddRadiance(
 	for i := range dst {
 		lambda := grid.At(i)
 
-		rayleigh, err := atmosphere.RayleighOpticalDepth(lambda, float64(pressure))
+		rayleigh, err := atmosphere.RayleighOpticalDepth(lambda, pressure)
 		if err != nil {
 			return Contribution{}, fmt.Errorf("skybrightness: diffuse galactic: %w", err)
 		}
@@ -595,7 +595,7 @@ func (z *ZodiacalLight) AddRadiance(
 	for i := range dst {
 		lambda := grid.At(i)
 
-		rayleigh, err := atmosphere.RayleighOpticalDepth(lambda, float64(pressure))
+		rayleigh, err := atmosphere.RayleighOpticalDepth(lambda, pressure)
 		if err != nil {
 			return Contribution{}, fmt.Errorf("skybrightness: zodiacal: %w", err)
 		}
@@ -784,7 +784,7 @@ func (a *Airglow) AddRadiance(
 	for i := range dst {
 		lambda := grid.At(i)
 
-		rayleigh, rErr := atmosphere.RayleighOpticalDepth(lambda, float64(pressure))
+		rayleigh, rErr := atmosphere.RayleighOpticalDepth(lambda, pressure)
 		if rErr != nil {
 			return Contribution{}, fmt.Errorf("skybrightness: airglow: %w", rErr)
 		}
@@ -1060,7 +1060,7 @@ func (s *IntegratedStarlight) AddRadiance(
 	for i := range dst {
 		lambda := grid.At(i)
 
-		rayleigh, err := atmosphere.RayleighOpticalDepth(lambda, float64(pressure))
+		rayleigh, err := atmosphere.RayleighOpticalDepth(lambda, pressure)
 		if err != nil {
 			return Contribution{}, fmt.Errorf("skybrightness: starlight: %w", err)
 		}

@@ -94,7 +94,7 @@ func TestMoonlightUncertaintyMatchesItsStatedSize(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		pressure float64
+		pressure unit.PressureHPa
 		want     float64
 	}{{743, 16}, {1013.25, 18}} {
 		got, err := moonlightRelativeUncertainty(550, tc.pressure)
