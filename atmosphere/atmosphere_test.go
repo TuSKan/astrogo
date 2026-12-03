@@ -29,7 +29,7 @@ func TestAtmosphere_SurfaceRoundTrip(t *testing.T) {
 	// The one explicit unit conversion this composition requires: the
 	// embedded Refraction stores temperature in Celsius.
 	refr := atm.Refraction()
-	if math.Abs(refr.Temperature-26.85) > 1e-9 {
+	if math.Abs(float64(refr.Temperature)-26.85) > 1e-9 {
 		t.Errorf("Refraction().Temperature = %v °C, want 26.85 °C", refr.Temperature)
 	}
 
@@ -113,10 +113,10 @@ func TestBuilderRefusesNonFiniteInputs(t *testing.T) {
 		b    *Builder
 		want error
 	}{
-		{"pressure NaN", NewBuilder().Surface(nan, 288), errSurfacePressure},
-		{"pressure +Inf", NewBuilder().Surface(inf, 288), errSurfacePressure},
-		{"temperature NaN", NewBuilder().Surface(1013, nan), errSurfaceTemperature},
-		{"temperature +Inf", NewBuilder().Surface(1013, inf), errSurfaceTemperature},
+		{"pressure NaN", NewBuilder().Surface(unit.PressureHPa(nan), 288), errSurfacePressure},
+		{"pressure +Inf", NewBuilder().Surface(unit.PressureHPa(inf), 288), errSurfacePressure},
+		{"temperature NaN", NewBuilder().Surface(1013, unit.TemperatureK(nan)), errSurfaceTemperature},
+		{"temperature +Inf", NewBuilder().Surface(1013, unit.TemperatureK(inf)), errSurfaceTemperature},
 		{"AOD NaN", NewBuilder().Aerosol(nan, 550, 1.3, 0.9, 0.7), errAerosolAOD},
 		{"AOD +Inf", NewBuilder().Aerosol(inf, 550, 1.3, 0.9, 0.7), errAerosolAOD},
 		{"reference wavelength 0", NewBuilder().Aerosol(0.1, 0, 1.3, 0.9, 0.7), errAerosolReference},

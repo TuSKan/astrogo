@@ -137,7 +137,7 @@ func TestGeocentricToObservedAppliesDiurnalAberration(t *testing.T) {
 				utc1, utc2, dut1Seconds,
 				site.Lon().Radians(), site.Lat().Radians(), site.Height().Meters(),
 				xp, yp,
-				0, atm.Temperature, atm.Humidity, atm.Wavelength,
+				0, float64(atm.Temperature), atm.Humidity, atm.Wavelength,
 			)
 
 			sofa := coord.NewAltAz(angle.Rad(math.Pi/2-zob), angle.Rad(aob).Wrap360())

@@ -328,7 +328,7 @@ func deExtinction(scene *Scene, dir coord.AltAz, grid unit.SpectralGrid) ([]floa
 	for i := range out {
 		lambda := grid.At(i)
 
-		rayleigh, err := atmosphere.RayleighOpticalDepth(lambda, float64(pressure))
+		rayleigh, err := atmosphere.RayleighOpticalDepth(lambda, pressure)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrScattering, err)
 		}
@@ -424,7 +424,7 @@ func (m *Model) addScatteredIn(
 		pressure, _ := q.Scene.Atmosphere.Surface()
 
 		for i := range multiple {
-			rayleigh, err := atmosphere.RayleighOpticalDepth(grid.At(i), float64(pressure))
+			rayleigh, err := atmosphere.RayleighOpticalDepth(grid.At(i), pressure)
 			if err != nil {
 				return fmt.Errorf("%w: %w", ErrScattering, err)
 			}

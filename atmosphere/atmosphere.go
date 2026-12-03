@@ -246,7 +246,7 @@ func (s *Atmosphere) MultipleScattering() bool { return s.multipleScattering }
 
 // Surface returns the surface pressure and temperature.
 func (s *Atmosphere) Surface() (unit.PressureHPa, unit.TemperatureK) {
-	return unit.PressureHPa(s.surface.Pressure), unit.TemperatureK(s.surface.Temperature + 273.15)
+	return s.surface.Pressure, s.surface.Temperature.Kelvin()
 }
 
 // Refraction returns this Atmosphere's own refraction conditions —
@@ -314,23 +314,23 @@ func NewBuilder() *Builder {
 	}}}
 }
 
-// Surface sets surface pressure (hPa) and temperature (K) on the Atmosphere's
-// embedded Refraction. tempK is converted to Celsius internally — the one
+// Surface sets surface pressure and temperature on the Atmosphere's embedded
+// Refraction. temperature is converted to Celsius internally — the one
 // explicit unit conversion this composition needs, since Refraction (shared
 // with coord/plan's hot refraction-call paths) uses Celsius while
 // Atmosphere's own Surface() accessor stays in Kelvin for consistency with
 // every other skybrightness-native unit.
-func (b *Builder) Surface(pressureHPa, tempK float64) *Builder {
-	if !finitePositive(pressureHPa) {
+func (b *Builder) Surface(pressure unit.PressureHPa, temperature unit.TemperatureK) *Builder {
+	if !finitePositive(float64(pressure)) {
 		b.errs = append(b.errs, errSurfacePressure)
 	}
 
-	if !finitePositive(tempK) {
+	if !finitePositive(float64(temperature)) {
 		b.errs = append(b.errs, errSurfaceTemperature)
 	}
 
-	b.s.surface.Pressure = pressureHPa
-	b.s.surface.Temperature = tempK - 273.15
+	b.s.surface.Pressure = pressure
+	b.s.surface.Temperature = temperature.Celsius()
 
 	return b
 }
@@ -460,7 +460,7 @@ func (b *Builder) SurfaceAtAltitude(height unit.Length) *Builder {
 	// Kelvin, as every skybrightness-native unit does. The conversion belongs
 	// here rather than at the call site for the same reason Surface itself
 	// converts in the other direction.
-	return b.Surface(isa.Pressure, isa.Temperature+273.15)
+	return b.Surface(isa.Pressure, isa.Temperature.Kelvin())
 }
 
 // PrecipitableWater sets precipitable water vapor, in millimeters.

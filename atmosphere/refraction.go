@@ -44,11 +44,13 @@ type RefractionModel interface {
 //
 // Pressure is in hPa, Temperature in °C, Humidity a fraction from 0 to 1,
 // and Wavelength in micrometers, zero for the visual default (see
-// [Refraction.EffectiveWavelength]).
+// [Refraction.EffectiveWavelength]). Pressure and Temperature carry their
+// units in their types, so a kelvin temperature goes in through
+// [unit.TemperatureK.Celsius].
 type Refraction struct {
 	Model       RefractionModel
-	Pressure    float64
-	Temperature float64
+	Pressure    unit.PressureHPa
+	Temperature unit.TemperatureC
 	Humidity    float64
 	Wavelength  float64
 }
@@ -124,9 +126,9 @@ func (r Refraction) Validate() error {
 	finite := func(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
 	switch {
-	case !finite(r.Pressure) || r.Pressure < 0:
+	case !finite(float64(r.Pressure)) || r.Pressure < 0:
 		return fmt.Errorf("%w: pressure %g hPa", ErrRefraction, r.Pressure)
-	case !finite(r.Temperature) || r.Temperature <= -273.15:
+	case !finite(float64(r.Temperature)) || r.Temperature <= -273.15:
 		return fmt.Errorf("%w: temperature %g °C", ErrRefraction, r.Temperature)
 	case !(r.Humidity >= 0 && r.Humidity <= 1):
 		return fmt.Errorf("%w: humidity %g", ErrRefraction, r.Humidity)
@@ -211,7 +213,7 @@ func (RefractionBennett) RefractFromTrue(trueAlt angle.Angle, env Refraction) an
 		return angle.Rad(math.NaN())
 	}
 
-	return angle.Rad(refraction.BennettFromTrue(trueAlt.Radians(), env.Pressure, env.Temperature, env.Wavelength))
+	return angle.Rad(refraction.BennettFromTrue(trueAlt.Radians(), float64(env.Pressure), float64(env.Temperature), env.Wavelength))
 }
 
 // RefractFromApparent is Bennett-NA's refraction at the observed altitude.
@@ -220,7 +222,7 @@ func (RefractionBennett) RefractFromApparent(obsAlt angle.Angle, env Refraction)
 		return angle.Rad(math.NaN())
 	}
 
-	return angle.Rad(refraction.Bennett(obsAlt.Radians(), env.Pressure, env.Temperature, env.Wavelength))
+	return angle.Rad(refraction.Bennett(obsAlt.Radians(), float64(env.Pressure), float64(env.Temperature), env.Wavelength))
 }
 
 // RefractionSOFA is SOFA's refraction, A·tan z + B·tan³ z with A and B from
@@ -264,11 +266,11 @@ func (RefractionSOFA) RefractFromTrue(trueAlt angle.Angle, env Refraction) angle
 		return 0
 	}
 
-	refa, refb := gofaext.Refco(env.Pressure, env.Temperature, env.Humidity, env.EffectiveWavelength())
+	refa, refb := gofaext.Refco(float64(env.Pressure), float64(env.Temperature), env.Humidity, env.EffectiveWavelength())
 
 	// The raw wavelength below: the hand-over is Bennett-NA's, which reads a
 	// zero as its own wavelength, the almanac's.
-	return angle.Rad(refraction.FromTrue(trueAlt.Radians(), refa, refb, env.Pressure, env.Temperature, env.Wavelength))
+	return angle.Rad(refraction.FromTrue(trueAlt.Radians(), refa, refb, float64(env.Pressure), float64(env.Temperature), env.Wavelength))
 }
 
 // RefractFromApparent is the refraction to take off an observed altitude: the
@@ -282,9 +284,9 @@ func (RefractionSOFA) RefractFromApparent(obsAlt angle.Angle, env Refraction) an
 		return 0
 	}
 
-	refa, refb := gofaext.Refco(env.Pressure, env.Temperature, env.Humidity, env.EffectiveWavelength())
+	refa, refb := gofaext.Refco(float64(env.Pressure), float64(env.Temperature), env.Humidity, env.EffectiveWavelength())
 
-	return angle.Rad(refraction.FromApparent(obsAlt.Radians(), refa, refb, env.Pressure, env.Temperature, env.Wavelength))
+	return angle.Rad(refraction.FromApparent(obsAlt.Radians(), refa, refb, float64(env.Pressure), float64(env.Temperature), env.Wavelength))
 }
 
 // StandardRefraction returns a typical sea-level refraction environment: the
@@ -408,8 +410,8 @@ func AtAltitude(height unit.Length) Refraction {
 
 	h := height.Meters()
 
-	pressure := P0 * math.Pow(1.0-L*h/T0, exponent)
-	temperature := (T0 - L*h) - 273.15 // Convert to Celsius
+	pressure := unit.PressureHPa(P0 * math.Pow(1.0-L*h/T0, exponent))
+	temperature := unit.TemperatureK(T0 - L*h).Celsius()
 
 	return Refraction{
 		Pressure:    pressure,

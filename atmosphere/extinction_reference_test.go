@@ -187,7 +187,7 @@ func paperAir(t *testing.T, pressureHPa, ozoneDU, aerosolMagAt1um, angstrom floa
 	t.Helper()
 
 	air, err := atmosphere.NewBuilder().
-		Surface(pressureHPa, 288.15).
+		Surface(unit.PressureHPa(pressureHPa), 288.15).
 		Ozone(ozoneDU).
 		Aerosol(aerosolMagAt1um/magPerTau, 1000, angstrom, 1, 0).
 		Build()
