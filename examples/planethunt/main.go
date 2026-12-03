@@ -1,0 +1,59 @@
+// Command planethunt searches a cached SPOC light curve with astrogo.
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+)
+
+var errUsage = errors.New("usage: planethunt tess FILE.fits | planethunt timing CONFIG.json FILE.fits")
+
+type report struct {
+	Product product
+	Search  settings
+	Ranked  []peak
+}
+
+func run(path string) (report, error) {
+	p, err := readProduct(path)
+	if err != nil {
+		return report{}, err
+	}
+
+	cfg, ranked, err := search(p.Accepted)
+	if err != nil {
+		return report{}, err
+	}
+
+	return report{p, cfg, ranked}, nil
+}
+
+func main() {
+	if err := command(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func command(args []string) error {
+	if len(args) == 3 && args[0] == "timing" {
+		return timingCommand(args[1], args[2], os.Stdout)
+	}
+
+	if len(args) != 2 || args[0] != "tess" {
+		return errUsage
+	}
+
+	r, err := run(args[1])
+	if err != nil {
+		return err
+	}
+
+	if err := json.NewEncoder(os.Stdout).Encode(r); err != nil {
+		return fmt.Errorf("write discovery report: %w", err)
+	}
+
+	return nil
+}

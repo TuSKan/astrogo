@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `timeseries/bls.Search` fits weighted transit boxes on explicit period and duration grids using `unit.Duration`, and reports depth, uncertainty and likelihood power per trial. [#1275](https://github.com/TuSKan/astrogo/issues/1275)
+- `timeseries/transit` measures individual exposure-averaged transit midpoints with coverage checks and correlated-noise timing errors. The PlanetHunt `timing` command reads cached SPOC FITS files and reports BJD_TDB offsets, optional calibrated interval widths and input hashes.
+
 ## [0.26.0] — 2026-11-24
 
 ### Added

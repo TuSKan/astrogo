@@ -195,6 +195,7 @@ tables you can check against published references.
 | **Ephemerides** | Sun/Moon/planets (SOFA), multi-kernel JPL SPK with on-demand Horizons fetching, SGP4 satellite propagation |
 | **Magnitude** | Planets (Mallama & Hilton 2018), asteroids (HG/HG1G2/**sHG1G2**), comets, satellites, stars — planets and comets held to JPL Horizons (0.02 and 0.001 mag), sHG1G2 to the FINK/ZTF production pipeline (every one of 186 observations within 0.025 mag); see [`docs/VALIDATION.md`](docs/VALIDATION.md) for each |
 | **Catalogs** | Unified `resolve.Provider` over SIMBAD, MAST, Gaia, VizieR, JPL Horizons & SBDB, OpenNGC, NORAD, FINK — streaming `iter.Seq2`, an in-memory answer cache per provider, retry/backoff |
+| **Time series** ([`timeseries/bls`](timeseries/bls)) | Weighted Box Least Squares transit search with explicit period and duration trials, depth uncertainties, and barycentric epoch integration. See the [planner example](timeseries/bls/example_test.go). |
 | **FITS & WCS** | Image/BinTable/ASCII HDUs, gzip streams, mmap, TAN projection, Arrow export |
 | **Sky Brightness** | Spectral all-sky radiance `L_λ(λ, direction, observer, time, atmosphere)` in W·m⁻²·sr⁻¹·nm⁻¹, kept spectral until projection — integrated starlight, diffuse galactic light, extragalactic background, zodiacal light (Leinert 1998), airglow, scattered moonlight (Kieffer & Stone 2005 ROLO + Winkler 2022), and artificial skyglow in clear air or under cloud (Kocifaj) — natural sky within **0.3 mag** of GAMBONS in every altitude band, and moonlight within 0.13 mag of Krisciunas & Schaefer (1991)'s measured moonlit sky |
 | **Planning** | Sub-second Chandrupatla/Brent boundary refinement, constraint-based scoring, `Greedy`/`Priority`/`SwapOptimized` scheduling strategies |
@@ -283,6 +284,8 @@ tables you can check against published references.
     - **MPCORB** (the MPC's own orbital elements, at full published precision, streamed row by row — the offline answer to "plan a night around 500 asteroids" that an API cannot give)
 
 ### FITS & World Coordinate System (`fits`)
+
+The [PlanetHunt example](examples/planethunt/README.md) reads cached TESS SPOC FITS photometry. It searches for periodic dips with `timeseries/bls` and measures individual midpoints with [`timeseries/transit`](timeseries/transit).
 - Read standard FITS files (Image, BinTable, ASCII Table HDUs)
 - Gzip-compressed streams (`.fits.gz`)
 - Images larger than memory, read a box at a time: `fits.ReadAt` over any `io.ReaderAt` (a file, a memory mapping through `OpenMmap`, or a `remote.File`) leaves each image's pixels where they are, and `ImageHDU.Section` reads only the bytes the box covers
