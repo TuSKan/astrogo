@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,13 +15,15 @@ import (
 	"github.com/TuSKan/astrogo/remote"
 )
 
-// requireArchive skips the test when the archive id names is unreachable, and
+// requireRelease skips the test when the archive id names is unreachable, and
 // returns a control for testutil.SkipOnDegradedService against it: one row of
-// gaia_source's source_id, which it has served for as long as it has served
-// DR3.
+// release r's gaia_source's source_id, which it has served for as long as it
+// has served r. An archive that serves one release and not the other is so
+// judged by the release the test asks for: ARI Heidelberg has served DR4
+// alone since DR4 came out.
 //
-// Either archive being down is downtime, not wrong data, and the policy here
-// is that only wrong data from a responsive endpoint fails. ESA has been
+// An archive being down is downtime, not wrong data, and the policy here is
+// that only wrong data from a responsive endpoint fails. ESA has been
 // unreachable for a whole working day. Gaia@AIP answered every query with a
 // 405 on 2026-11-23 (#1252), which only the control tells from a request of
 // ours it rejects.
@@ -28,7 +31,7 @@ import (
 // The host is derived from the endpoint rather than written down, so it
 // follows [DefaultEndpoint], or a URL set with remote.SetURL, instead of
 // having to be remembered alongside it.
-func requireArchive(t *testing.T, id remote.EndpointID) func() error {
+func requireRelease(t *testing.T, id remote.EndpointID, r Release) func() error {
 	t.Helper()
 
 	raw, err := remote.URL(id)
@@ -66,6 +69,6 @@ func requireArchive(t *testing.T, id remote.EndpointID) func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 
-		return testutil.TAPControl(ctx, raw, "gaiadr3.gaia_source", "source_id", ep.Mirrors...)()
+		return testutil.TAPControl(ctx, raw, "gaia"+strings.ToLower(r.String())+".gaia_source", "source_id", ep.Mirrors...)()
 	}
 }

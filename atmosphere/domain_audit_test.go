@@ -146,7 +146,7 @@ func TestRayleighOpticalDepthDomain(t *testing.T) {
 	}
 
 	// Nonsense pressure must be refused rather than producing a negative depth.
-	for _, p := range []float64{0, -1, math.NaN(), math.Inf(1)} {
+	for _, p := range []unit.PressureHPa{0, -1, unit.PressureHPa(math.NaN()), unit.PressureHPa(math.Inf(1))} {
 		if got, err := atmosphere.RayleighOpticalDepth(550, p); err == nil && (!finite(float64(got)) || got < 0) {
 			t.Errorf("pressure %v was accepted and gave tau %v", p, got)
 		}

@@ -15,12 +15,12 @@ func TestParseResultReadsNonFiniteNumbersAsAbsent(t *testing.T) {
 	t.Parallel()
 
 	targets, _, err := parseResult(strings.NewReader(
-		"source_id,ra,dec,pmra,pmdec,parallax,phot_g_mean_mag,bp_rp\n" +
-			"1,NaN,4.73942,1,2,3,10,0.5\n" +
-			"2,269.4485,Infinity,1,2,3,10,0.5\n" +
-			"3,269.4485,91,1,2,3,10,0.5\n" +
-			"4,269.4485,4.73942,NaN,-Inf,NaN,10,0.5\n" +
-			"5,269.4485,4.73942,-801.6,10362.4,546.98,9.5,2.8\n"))
+		"source_id,ra,dec,pmra,pmdec,parallax,phot_g_mean_mag,bp_rp\n"+
+			"1,NaN,4.73942,1,2,3,10,0.5\n"+
+			"2,269.4485,Infinity,1,2,3,10,0.5\n"+
+			"3,269.4485,91,1,2,3,10,0.5\n"+
+			"4,269.4485,4.73942,NaN,-Inf,NaN,10,0.5\n"+
+			"5,269.4485,4.73942,-801.6,10362.4,546.98,9.5,2.8\n"), DR3)
 	if err != nil {
 		t.Fatalf("parseResult: %v", err)
 	}
@@ -64,7 +64,7 @@ func TestParseResultReadsVOTableNaNAsAbsent(t *testing.T) {
 		`<TR><TD>2</TD><TD>269.4</TD><TD>4.7</TD><TD>NaN</TD></TR>` +
 		`</TABLEDATA></DATA></TABLE></RESOURCE></VOTABLE>`
 
-	targets, _, err := parseResult(strings.NewReader(votable))
+	targets, _, err := parseResult(strings.NewReader(votable), DR3)
 	if err != nil {
 		t.Fatalf("parseResult: %v", err)
 	}

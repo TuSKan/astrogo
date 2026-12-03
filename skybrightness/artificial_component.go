@@ -475,7 +475,7 @@ func (a *ArtificialSkyglow) resolveSource(
 	for i := range n {
 		lambda := grid.At(i)
 
-		rayleigh, err := atmosphere.RayleighOpticalDepth(lambda, float64(pressure))
+		rayleigh, err := atmosphere.RayleighOpticalDepth(lambda, pressure)
 		if err != nil {
 			return zero, 0, fmt.Errorf("skybrightness: artificial: %w", err)
 		}

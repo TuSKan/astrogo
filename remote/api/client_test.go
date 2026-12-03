@@ -432,3 +432,41 @@ func TestAuthTokenTravelsInAHeader(t *testing.T) {
 			"out of proxy and server logs", gotURL)
 	}
 }
+
+// TestWithoutAuthSendsNoToken: the copy WithoutAuth makes sends no
+// Authorization header and nothing of the token, for a host the token was not
+// issued for, and leaves the client it was made from sending it.
+func TestWithoutAuthSendsNoToken(t *testing.T) {
+	t.Parallel()
+
+	var seen testutil.Recorded[string]
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen.Set(r.Header.Get("Authorization") + " " + r.URL.String())
+
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	own := newClient(t, api.WithAuthToken("Token", "s3cret"))
+
+	for _, tc := range []struct {
+		name string
+		c    *api.Client
+		want bool
+	}{
+		{"WithoutAuth", own.WithoutAuth(), false},
+		{"the client it was made from", own, true},
+	} {
+		body, err := tc.c.Get(context.Background(), srv.URL, "", url.Values{"q": {"M31"}})
+		if err != nil {
+			t.Fatalf("%s: Get: %v", tc.name, err)
+		}
+
+		_ = body.Close()
+
+		if got := seen.Get(); strings.Contains(got, "s3cret") != tc.want {
+			t.Errorf("%s sent %q; token sent = %v, want %v", tc.name, got, !tc.want, tc.want)
+		}
+	}
+}

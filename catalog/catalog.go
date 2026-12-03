@@ -44,6 +44,11 @@ const (
 	VizieR
 	// NORAD is the NORAD space-track satellite catalog.
 	NORAD
+	// GaiaDR4 is the ESA Gaia DR4 catalog via TAP. Its records rank above
+	// [Gaia]'s, DR3's, for a target's astrometry and V magnitude, and it
+	// resolves a DR3 designation through ESA's DR3 cross-match, so the two
+	// releases' records of one source are merged.
+	GaiaDR4
 )
 
 // Sentinels, aliased from resolve rather than redeclared.
@@ -158,6 +163,13 @@ func NewProvider(source Source) (Provider, error) {
 		// The zero endpoint means the package's own default, so the choice of
 		// archive stays in one place rather than being restated here.
 		p, err := gaia.New("")
+		if err != nil {
+			return nil, fmt.Errorf("catalog: %w", err)
+		}
+
+		return p, nil
+	case GaiaDR4:
+		p, err := gaia.New("", gaia.WithRelease(gaia.DR4))
 		if err != nil {
 			return nil, fmt.Errorf("catalog: %w", err)
 		}
@@ -598,7 +610,7 @@ func trustworthyCoord(t Target, provider string) bool {
 	}
 
 	switch provider {
-	case "gaia", "mast":
+	case "gaia", "gaiadr4", "mast":
 		return !t.Coord.IsZero()
 	default:
 		return true
@@ -770,14 +782,15 @@ func anchor(g group) (candidate, coord.ICRS, bool) {
 // what they answer into the groups. A group with neither identifiers nor a
 // position asks nothing.
 func (r *Resolver) bridge(ctx context.Context, groups []group) []group {
-	extra := make([][]candidate, len(groups))
+	// Each provider's answer for each group has a slot of its own, read back
+	// in registration order. Gathered as they arrived, a group's members took
+	// the order the providers happened to answer in, and with it whose name
+	// and designation mergeGroup took, which it takes in registration order.
+	slots := make([][][]candidate, len(groups))
 
-	var (
-		wg sync.WaitGroup
-		mu sync.Mutex
-	)
+	var wg sync.WaitGroup
 
-	collect := func(groupIdx int, provider string, seq resolve.SeqIterator[Target]) {
+	collect := func(provider string, seq resolve.SeqIterator[Target]) []candidate {
 		var found []candidate
 
 		seq(func(t resolve.Target, err error) bool {
@@ -788,17 +801,15 @@ func (r *Resolver) bridge(ctx context.Context, groups []group) []group {
 			return true
 		})
 
-		mu.Lock()
-
-		extra[groupIdx] = append(extra[groupIdx], found...)
-
-		mu.Unlock()
+		return found
 	}
 
 	for i, g := range groups {
+		slots[i] = make([][]candidate, len(r.idResolvers)+len(r.coneSearchers))
+
 		if ids := groupIdentifiers(g); len(ids) > 0 {
-			for _, ip := range r.idResolvers {
-				wg.Go(func() { collect(i, ip.name, ip.ir.ResolveIdentifiers(ctx, ids)) })
+			for j, ip := range r.idResolvers {
+				wg.Go(func() { slots[i][j] = collect(ip.name, ip.ir.ResolveIdentifiers(ctx, ids)) })
 			}
 		}
 
@@ -808,8 +819,8 @@ func (r *Resolver) bridge(ctx context.Context, groups []group) []group {
 
 		if _, center, ok := anchor(g); ok {
 			req := resolve.ConeRequest{Center: center, Radius: r.cfg.resolution, Limit: 20}
-			for _, cp := range r.coneSearchers {
-				wg.Go(func() { collect(i, cp.name, cp.cs.ConeSearch(ctx, req)) })
+			for j, cp := range r.coneSearchers {
+				wg.Go(func() { slots[i][len(r.idResolvers)+j] = collect(cp.name, cp.cs.ConeSearch(ctx, req)) })
 			}
 		}
 	}
@@ -817,8 +828,8 @@ func (r *Resolver) bridge(ctx context.Context, groups []group) []group {
 	wg.Wait()
 
 	for i := range groups {
-		if len(extra[i]) > 0 {
-			groups[i] = foldConeSearchResults(groups[i], extra[i], r.cfg.resolution)
+		if extra := slices.Concat(slots[i]...); len(extra) > 0 {
+			groups[i] = foldConeSearchResults(groups[i], extra, r.cfg.resolution)
 		}
 	}
 
@@ -972,8 +983,9 @@ func setProvenance(dst *Target, field, provider string) {
 var scalarFieldRules = []fieldRule{
 	{
 		// Gaia's VMag is a derived G->V estimate, not real photometry —
-		// ranks last despite leading astrometry precedence below.
-		precedence: []string{"simbad", "openngc", "gaia"},
+		// ranks last despite leading astrometry precedence below. DR4's,
+		// from DR4's own relation, ranks before DR3's.
+		precedence: []string{"simbad", "openngc", "gaiadr4", "gaia"},
 		hasField:   func(t Target) bool { return t.HasVMag },
 		take: func(dst *Target, src Target, provider string) {
 			dst.VMag, dst.HasVMag = src.VMag, true
@@ -1071,8 +1083,9 @@ var scalarFieldRules = []fieldRule{
 // proper motion or an epoch from another would describe an
 // internally-inconsistent astrometric solution, so whichever provider wins
 // Coord also supplies whatever of Parallax/PmRA/PmDec/Epoch it has
-// (possibly none).
-var astrometricPrecedence = []string{"gaia", "simbad", "openngc", "mast", "vizier"}
+// (possibly none). Gaia DR4 leads: its solutions rest on 66 months of
+// observations, against DR3's 34.
+var astrometricPrecedence = []string{"gaiadr4", "gaia", "simbad", "openngc", "mast", "vizier"}
 
 // mergeGroup coalesces g's candidates into one Target: identity/metadata
 // fields take the first group member (registration order) with a value;
@@ -1120,47 +1133,58 @@ func mergeGroup(g group) Target {
 	merged.Aliases = collectAliases(g)
 	merged.MemberOf = collectMemberships(g)
 
+	// A solution fitted with a model other than linear motion, a binary
+	// star's orbit, describes the target at its epoch only. It ranks after
+	// every linear solution, so a merged target is placed for all time
+	// wherever any provider can, and keeps the model's name where none can.
 astrometry:
-	for _, provider := range ranking(astrometricPrecedence, g) {
-		for _, c := range g.candidates {
-			if c.provider != provider || !trustworthyCoord(c.target, c.provider) {
-				continue
+	for _, linear := range []bool{true, false} {
+		for _, provider := range ranking(astrometricPrecedence, g) {
+			for _, c := range g.candidates {
+				if c.provider != provider || !trustworthyCoord(c.target, c.provider) || (c.target.AstrometryModel == "") != linear {
+					continue
+				}
+
+				merged.Coord, merged.HasCoord = c.target.Coord, true
+				setProvenance(&merged, "Coord", provider)
+
+				if c.target.AstrometryModel != "" {
+					merged.AstrometryModel = c.target.AstrometryModel
+					setProvenance(&merged, "AstrometryModel", provider)
+				}
+
+				// An epoch belongs to a position: it is when the position
+				// held. It had a precedence of its own, which ranked VizieR
+				// above OpenNGC and MAST where Coord ranks it below, and so
+				// could pair OpenNGC's J2000 position with a 2MASS row's 1998
+				// observation date (#628).
+				if !c.target.Epoch.IsZero() {
+					merged.Epoch = c.target.Epoch
+					setProvenance(&merged, "Epoch", provider)
+				}
+
+				if c.target.Parallax != 0 {
+					merged.Parallax = c.target.Parallax
+					setProvenance(&merged, "Parallax", provider)
+				}
+
+				if c.target.PmRA != 0 {
+					merged.PmRA = c.target.PmRA
+					setProvenance(&merged, "PmRA", provider)
+				}
+
+				if c.target.PmDec != 0 {
+					merged.PmDec = c.target.PmDec
+					setProvenance(&merged, "PmDec", provider)
+				}
+
+				if e := c.target.AstrometricError; e.RA != 0 || e.Dec != 0 || e.PmRA != 0 || e.PmDec != 0 {
+					merged.AstrometricError = e
+					setProvenance(&merged, "AstrometricError", provider)
+				}
+
+				break astrometry
 			}
-
-			merged.Coord, merged.HasCoord = c.target.Coord, true
-			setProvenance(&merged, "Coord", provider)
-
-			// An epoch belongs to a position: it is when the position
-			// held. It had a precedence of its own, which ranked VizieR
-			// above OpenNGC and MAST where Coord ranks it below, and so
-			// could pair OpenNGC's J2000 position with a 2MASS row's 1998
-			// observation date (#628).
-			if !c.target.Epoch.IsZero() {
-				merged.Epoch = c.target.Epoch
-				setProvenance(&merged, "Epoch", provider)
-			}
-
-			if c.target.Parallax != 0 {
-				merged.Parallax = c.target.Parallax
-				setProvenance(&merged, "Parallax", provider)
-			}
-
-			if c.target.PmRA != 0 {
-				merged.PmRA = c.target.PmRA
-				setProvenance(&merged, "PmRA", provider)
-			}
-
-			if c.target.PmDec != 0 {
-				merged.PmDec = c.target.PmDec
-				setProvenance(&merged, "PmDec", provider)
-			}
-
-			if e := c.target.AstrometricError; e.RA != 0 || e.Dec != 0 || e.PmRA != 0 || e.PmDec != 0 {
-				merged.AstrometricError = e
-				setProvenance(&merged, "AstrometricError", provider)
-			}
-
-			break astrometry
 		}
 	}
 
@@ -1201,9 +1225,11 @@ func ranking(precedence []string, g group) []string {
 	return out
 }
 
-// collectAliases unions every group member's own ID and Aliases list —
-// never precedence-picked, since more cross-IDs only helps a future
-// alias-graph pass, and this is exactly what feeds it.
+// collectAliases unions every group member's own ID, designation and Aliases
+// list — never precedence-picked, since more cross-IDs only helps a future
+// alias-graph pass, and this is exactly what feeds it. The merged target
+// takes one member's designation, so each other member's survives only
+// here: a star both Gaia releases hold keeps "Gaia DR3 n" and "Gaia DR4 m".
 //
 // Duplicates are dropped by exact spelling. Folding them with
 // resolve.Normalize, the search normalization, dropped identifiers that
@@ -1227,6 +1253,7 @@ func collectAliases(g group) []string {
 
 	for _, c := range g.candidates {
 		add(c.target.ID)
+		add(c.target.Designation)
 
 		for _, a := range c.target.Aliases {
 			add(a)

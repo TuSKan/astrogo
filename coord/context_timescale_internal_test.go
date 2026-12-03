@@ -130,7 +130,7 @@ func TestContextAstrometryIsSOFAsFrom1960(t *testing.T) {
 		gofa.Apco13(utc1, utc2, ctx.eop.DUT1,
 			loc.Lon().Radians(), loc.Lat().Radians(), loc.Height().Meters(),
 			ctx.eop.XP, ctx.eop.YP,
-			atm.Pressure, atm.Temperature, atm.Humidity, atm.Wavelength,
+			float64(atm.Pressure), float64(atm.Temperature), atm.Humidity, atm.Wavelength,
 			&want, &wantEO)
 
 		if d := math.Abs(ctx.eo - wantEO); d > 1e-13 {

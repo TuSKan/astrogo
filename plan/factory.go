@@ -18,8 +18,8 @@ import (
 //
 // A Star has no epoch: its position goes to SOFA's catalog-place transform,
 // which reads it as the position at J2000.0 and moves it from there. A
-// catalog's position is at the catalog's own epoch, J2016.0 for Gaia DR3,
-// and was handed over as it stood until #635, so a Gaia-built star was moved
+// catalog's position is at the catalog's own epoch, J2016.0 for Gaia DR3
+// and J2017.5 for DR4, and was handed over as it stood until #635, so a Gaia-built star was moved
 // as though its 2016 position were its 2000 one: Barnard's star 166″ off.
 // A zero Epoch means J2000, as everywhere else.
 func starAtJ2000(c catalog.Target) (coord.ICRS, error) {
@@ -214,6 +214,14 @@ func FromCatalog(c catalog.Target, p eph.Provider) (Observable, error) {
 	// schedule without an error anywhere.
 	if !c.HasCoord || !finite(c.Coord.RA().Radians()) || !finite(c.Coord.Dec().Radians()) {
 		return nil, fmt.Errorf("%w: %s", ErrNoCoordinates, c.Name)
+	}
+
+	// A fixed target is moved from its catalog epoch to every date it is
+	// asked about, which a binary-star solution cannot do: its position and
+	// proper motion describe the orbit's fit at that epoch, not a straight
+	// line through it.
+	if c.AstrometryModel != "" {
+		return nil, fmt.Errorf("%w: %s (%s)", ErrNonlinearMotion, c.Name, c.AstrometryModel)
 	}
 
 	c = withoutNonFiniteExtras(c)

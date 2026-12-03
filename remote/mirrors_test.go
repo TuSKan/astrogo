@@ -139,12 +139,17 @@ func TestAPrimaryThatRefusesTheQueryIsTheAnswer(t *testing.T) {
 }
 
 // TestAPrimaryNotServingIsAnsweredByItsMirror: a primary that answers 404, as
-// SIMBAD's maintenance page did after the CDS incident, or 503 once its
-// retries are spent, is not serving the API, and a mirror answers instead.
+// SIMBAD's maintenance page did after the CDS incident, or 405, as Gaia@AIP
+// answered every query on 2026-11-23, is not serving the API, nor is one
+// answering 429 or 503 once its retries are spent, and a mirror answers
+// instead.
 func TestAPrimaryNotServingIsAnsweredByItsMirror(t *testing.T) {
 	t.Parallel()
 
-	for _, status := range []int{http.StatusNotFound, http.StatusServiceUnavailable} {
+	for _, status := range []int{
+		http.StatusNotFound, http.StatusMethodNotAllowed,
+		http.StatusTooManyRequests, http.StatusServiceUnavailable,
+	} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			t.Parallel()
 
@@ -160,6 +165,38 @@ func TestAPrimaryNotServingIsAnsweredByItsMirror(t *testing.T) {
 				t.Errorf("the primary was never asked")
 			}
 		})
+	}
+}
+
+// TestAPrimaryTurningTheClientAwayIsNotWaitedOut: a primary answering 429
+// with a Retry-After longer than the call's budget is not asked again, since
+// the wait would outlast the call, and its mirror answers at once rather than
+// after the budget is spent.
+func TestAPrimaryTurningTheClientAwayIsNotWaitedOut(t *testing.T) {
+	t.Parallel()
+
+	asked := new(atomic.Int32)
+
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		w.Header().Set("Retry-After", "3600")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	t.Cleanup(primary.Close)
+
+	mirror, mirrorAsked := answeringHost(t, http.StatusOK, "mirror")
+
+	got, err := read(mirrorClient(t, primary.URL+"/sync", mirror).Get(t.Context(), SIMBAD, "", nil))
+	if err != nil || got != "mirror" {
+		t.Fatalf("Get from a primary answering 429 with Retry-After: 3600 = %q, %v; want the mirror's answer", got, err)
+	}
+
+	if n := asked.Load(); n != 1 {
+		t.Errorf("the primary was asked %d times, want once: a wait past the budget is not waited", n)
+	}
+
+	if n := mirrorAsked.Load(); n != 1 {
+		t.Errorf("the mirror was asked %d times, want once", n)
 	}
 }
 
@@ -229,10 +266,55 @@ func TestSetURLClearsTheMirrors(t *testing.T) {
 	}
 }
 
+// TestAMirrorIsNotSentTheToken: a token a caller sets is issued by the
+// endpoint's own service, and a mirror is another operator's host. The primary
+// is asked with it; the mirror that answers when the primary is not serving is
+// asked without it, by every request method, POST included.
+func TestAMirrorIsNotSentTheToken(t *testing.T) {
+	t.Parallel()
+
+	var primaryAuth, mirrorAuth atomic.Value
+
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		primaryAuth.Store(r.Header.Get("Authorization"))
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(primary.Close)
+
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mirrorAuth.Store(r.Header.Get("Authorization") + " " + r.URL.String())
+
+		_, _ = io.WriteString(w, `{"Answer":"mirror"}`)
+	}))
+	t.Cleanup(mirror.Close)
+
+	c := mirrorClient(t, primary.URL+"/sync", mirror.URL+"/sync")
+	c.SetAPIOptions(WithTimeout(time.Second), WithAuthToken("Token", "s3cret"))
+
+	for name, call := range map[string]func() error{
+		"Get":      func() error { _, err := read(c.Get(t.Context(), SIMBAD, "", nil)); return err },
+		"PostForm": func() error { _, err := read(c.PostForm(t.Context(), SIMBAD, "", url.Values{"Q": {"1"}})); return err },
+	} {
+		primaryAuth.Store("")
+		mirrorAuth.Store("")
+
+		if err := call(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		if got := primaryAuth.Load(); got != "Token s3cret" {
+			t.Errorf("%s: the primary was sent Authorization %q, want the caller's token", name, got)
+		}
+
+		if got, _ := mirrorAuth.Load().(string); strings.Contains(got, "s3cret") {
+			t.Errorf("%s: the mirror was sent the token: %q", name, got)
+		}
+	}
+}
+
 // TestMirrorsAreOtherHostsOfAnAPI: every registered mirror belongs to an API
-// endpoint that carries no token, is an https URL, and is on a host other
-// than the endpoint's own and the other mirrors', since a request is passed
-// over by host.
+// endpoint, is an https URL, and is on a host other than the endpoint's own
+// and the other mirrors', since a request is passed over by host.
 func TestMirrorsAreOtherHostsOfAnAPI(t *testing.T) {
 	t.Parallel()
 
@@ -243,12 +325,6 @@ func TestMirrorsAreOtherHostsOfAnAPI(t *testing.T) {
 
 		if ep.Kind != KindAPI {
 			t.Errorf("%s: mirrors on a KindFile endpoint, which no request method serves", ep.ID)
-		}
-
-		// A mirror is asked through the endpoint's transport, token included.
-		if ep.TokenEnv != "" {
-			t.Errorf("%s: mirrors on an endpoint that carries a token (%s), which would reach the mirrors' hosts",
-				ep.ID, ep.TokenEnv)
 		}
 
 		hosts := map[string]bool{hostOf(ep.URL): true}

@@ -47,7 +47,7 @@ func TestDeprojectNeverReturnsNaN(t *testing.T) {
 				for _, y := range offsets {
 					for _, sx := range []float64{1, -1} {
 						for _, sy := range []float64{1, -1} {
-							ra, dec, err := deproject(proj, sx*x, sy*y, ref.alpha0, ref.delta0)
+							ra, dec, err := deproject(proj, sx*x, sy*y, defaultRotation(t, proj, ref.alpha0, ref.delta0))
 							if err != nil {
 								continue // refusing is a correct answer
 							}
@@ -90,7 +90,7 @@ func TestProjectNeverReturnsNaN(t *testing.T) {
 					// A TAN point behind the tangent plane and the AIT
 					// antipode have no projection, and project says so;
 					// nothing else on the sphere is refused.
-					x, y, err := project(proj, ra, dec, 0, delta0)
+					x, y, err := project(proj, ra, dec, defaultRotation(t, proj, 0, delta0))
 					if errors.Is(err, ErrWCSBehindPlane) || errors.Is(err, ErrWCSAntipodal) {
 						continue
 					}
@@ -131,7 +131,7 @@ func TestProjectAndDeprojectRoundTrip(t *testing.T) {
 				for _, dDec := range []float64{-0.05, -0.01, 0, 0.01, 0.05} {
 					ra, dec := alpha0+dRA, delta0+dDec
 
-					x, y, err := project(proj, ra, dec, alpha0, delta0)
+					x, y, err := project(proj, ra, dec, defaultRotation(t, proj, alpha0, delta0))
 					if err != nil {
 						t.Errorf("%s: (%.4f, %+.4f), a few degrees from the reference point: %v",
 							proj, ra, dec, err)
@@ -139,7 +139,7 @@ func TestProjectAndDeprojectRoundTrip(t *testing.T) {
 						continue
 					}
 
-					gotRA, gotDec, err := deproject(proj, x, y, alpha0, delta0)
+					gotRA, gotDec, err := deproject(proj, x, y, defaultRotation(t, proj, alpha0, delta0))
 					if err != nil {
 						t.Errorf("%s: projected (%.4f, %+.4f) then failed to invert: %v",
 							proj, ra, dec, err)
@@ -159,6 +159,19 @@ func TestProjectAndDeprojectRoundTrip(t *testing.T) {
 	}
 }
 
+// defaultRotation is the rotation of a header that sets neither LONPOLE nor
+// LATPOLE, for a reference point at (alpha0, delta0) in radians.
+func defaultRotation(tb testing.TB, proj string, alpha0, delta0 float64) rotation {
+	tb.Helper()
+
+	r, err := poleRotation(proj, alpha0*rad2deg, delta0*rad2deg, math.NaN(), math.NaN())
+	if err != nil {
+		tb.Fatalf("poleRotation(%s, %g, %g): %v", proj, alpha0, delta0, err)
+	}
+
+	return r
+}
+
 // angularSeparation is the great-circle distance between two directions, in
 // radians, via the haversine form so it stays accurate for small separations.
 func angularSeparation(ra1, dec1, ra2, dec2 float64) float64 {
@@ -169,4 +182,39 @@ func angularSeparation(ra1, dec1, ra2, dec2 float64) float64 {
 		math.Cos(dec1)*math.Cos(dec2)*math.Sin(dRA/2)*math.Sin(dRA/2)
 
 	return 2 * math.Asin(math.Sqrt(math.Min(1, h)))
+}
+
+// TestWorldToPixelRefusesWhatTANCannotShow asks a TAN frame for points on the
+// far side of its tangent plane. No pixel shows them, so the answer has to be
+// an error, not a pixel and not a NaN. The analytic first guess fails there,
+// and WorldToPixel falls back to a linear one for the Newton step to start
+// from, which can only fail to converge.
+func TestWorldToPixelRefusesWhatTANCannotShow(t *testing.T) {
+	t.Parallel()
+
+	w := NewWCS(2)
+	for _, err := range []error{
+		w.SetCTYPE([]string{"RA---TAN", "DEC--TAN"}),
+		w.SetCRVAL([]float64{100, 20}),
+		w.SetCRPIX([]float64{512, 512}),
+		w.SetCDELT([]float64{-0.01, 0.01}),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The antipode, and points 100° and 150° from the reference.
+	for _, world := range [][]float64{{280, -20}, {200, 20}, {280, 10}} {
+		pix, err := w.WorldToPixel(world)
+		if err == nil {
+			t.Errorf("WorldToPixel(%v) = %v with no error; TAN cannot show the point", world, pix)
+
+			continue
+		}
+
+		if !errors.Is(err, ErrWCSNotConverged) && !errors.Is(err, ErrWCSSingular) {
+			t.Errorf("WorldToPixel(%v): %v, want ErrWCSNotConverged or ErrWCSSingular", world, err)
+		}
+	}
 }

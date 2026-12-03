@@ -61,7 +61,7 @@ func newSkyglowOptics(grid unit.SpectralGrid, scene *Scene) (*skyglowOptics, err
 	for i := range n {
 		lambda := grid.At(i)
 
-		rayleigh, err := atmosphere.RayleighOpticalDepth(lambda, float64(pressure))
+		rayleigh, err := atmosphere.RayleighOpticalDepth(lambda, pressure)
 		if err != nil {
 			return nil, fmt.Errorf("skybrightness: cloudy skyglow: %w", err)
 		}

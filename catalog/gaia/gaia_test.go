@@ -68,9 +68,11 @@ func TestGaiaOfflineConeSearch(t *testing.T) {
 	testutil.AssertEqual(t, "Catalog", targets[0].Catalog, "Gaia DR3")
 
 	// Gaia DR3's positions are at J2016.0, the Julian epoch 16 years of 365.25
-	// days after J2000: JD 2457389.0. It was 2457388.5, half a day early (#611).
-	if got := targets[0].Epoch.TT().JD(); math.Abs(got-(2451545.0+16*365.25)) > 1e-9 {
-		t.Errorf("Epoch is JD %.6f (TT), want J2016.0 = 2457389.0", got)
+	// days after J2000: JD 2457389.0, in TCB as Gaia gives every ref_epoch.
+	// It was 2457388.5, half a day early (#611), and then the same JD in TT,
+	// 19 s late. The row names no ref_epoch, so this is the release's own.
+	if got := targets[0].Epoch.TCB().JD(); math.Abs(got-(2451545.0+16*365.25)) > 1e-9 {
+		t.Errorf("Epoch is JD %.9f (TCB), want J2016.0 = 2457389.0", got)
 	}
 }
 
@@ -201,7 +203,7 @@ func TestParseVOTableReportsAWebPageAsDowntime(t *testing.T) {
 <body><h1>The archive is undergoing maintenance</h1></body></html>
 `
 
-	_, _, err := parseVOTable(strings.NewReader(page))
+	_, _, err := parseVOTable(strings.NewReader(page), DR3)
 	if err == nil {
 		t.Fatal("a web page parsed as a VOTable without error")
 	}
@@ -226,7 +228,7 @@ func TestParseVOTableDoesNotBlameTheServiceForABadDocument(t *testing.T) {
 	// Well-formed XML, recognizably a VOTable, and truncated mid-table.
 	const broken = `<?xml version="1.0"?><VOTABLE><RESOURCE><TABLE><DATA><TABLEDATA><TR><TD>1`
 
-	_, _, err := parseVOTable(strings.NewReader(broken))
+	_, _, err := parseVOTable(strings.NewReader(broken), DR3)
 	if err == nil {
 		t.Skip("this document parsed cleanly; it is not a useful negative case")
 	}
@@ -262,7 +264,7 @@ func TestVMagOnlyWhereTheColorRelationHolds(t *testing.T) {
 		{"bluer than anything fitted", "-0.8", false, 0},
 		{"no color", "", true, 12.0},
 	} {
-		target, ok := targetFromRow([]string{"1", "10.0", "20.0", "12.0", tc.bpRp}, col)
+		target, ok := targetFromRow([]string{"1", "10.0", "20.0", "12.0", tc.bpRp}, col, DR3)
 		if !ok {
 			t.Fatalf("%s: row rejected", tc.name)
 		}

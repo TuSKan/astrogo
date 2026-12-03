@@ -142,6 +142,11 @@ func BuildResolveQuery(req resolve.ObjectRequest) string {
 // on every run. The unordered TOP N it replaces was not reproducible: two
 // identical calls for "M42" returned different objects.
 //
+// Anchored at the start of a common name too, which SIMBAD stores behind a
+// "NAME " prefix ("NAME Andromeda Galaxy"), as [identifierVariants] adds it
+// for a resolve. Without it no plain-English search matched one: "Andromeda"
+// found nothing in SIMBAD.
+//
 // Brightest first, since between two objects whose identifiers both begin
 // with the query, the brighter is overwhelmingly the one meant. Nulls sort
 // last so an object with no V magnitude never displaces one that has it.
@@ -181,7 +186,7 @@ func BuildSearchQuery(req resolve.ObjectRequest) string {
 	JOIN ident ON basic.oid = ident.oidref
 	LEFT JOIN allfluxes ON basic.oid = allfluxes.oidref
 	LEFT JOIN otypedef ON basic.otype = otypedef.otype
-	WHERE ident.id LIKE '%s%%'
+	WHERE ident.id LIKE '%[2]s%%' OR ident.id LIKE 'NAME %[2]s%%'
 	ORDER BY vmag ASC, main_id ASC`, limit, safeQ)
 }
 

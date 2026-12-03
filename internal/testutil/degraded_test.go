@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,40 @@ import (
 )
 
 var errControlFailed = errors.New("control rejected too")
+
+// silentHost returns the URL of a host that accepts each connection and drops
+// it at once, so no request to it is answered.
+//
+// A closed httptest server's URL is not that. Its port is freed when it
+// closes, and under parallel tests another test's server can be given the
+// same port, so the "unreachable" URL answered: TestTAPControlAsksMirrorsAsRemoteDoes
+// then found its mirror never asked, failing a -race shard on a branch that
+// had not touched it. This listener keeps its port for the whole test.
+func silentHost(t *testing.T) string {
+	t.Helper()
+
+	var lc net.ListenConfig
+
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return // closed by the cleanup
+			}
+
+			_ = conn.Close()
+		}
+	}()
+
+	return "http://" + ln.Addr().String()
+}
 
 // TestSkipOnDegradedServiceAsksTheControlWhatUpstreamLeavesOpen: a degraded
 // service is judged by whether it can answer a request that cannot be wrong.
@@ -145,9 +180,7 @@ func TestHTTPControlPassesOnlyAnAnswerHoldingTheValue(t *testing.T) {
 
 	const want = `"OBJECT_NAME":"ISS (ZARYA)"`
 
-	closed := httptest.NewServer(http.NotFoundHandler())
-	unreachable := closed.URL
-	closed.Close()
+	unreachable := silentHost(t)
 
 	for _, tc := range []struct {
 		name   string
@@ -218,9 +251,7 @@ func TestTAPControlAsksMirrorsAsRemoteDoes(t *testing.T) {
 		body   string
 	}
 
-	closed := httptest.NewServer(http.NotFoundHandler())
-	unreachable := closed.URL
-	closed.Close()
+	unreachable := silentHost(t)
 
 	for _, tc := range []struct {
 		name        string
@@ -235,6 +266,10 @@ func TestTAPControlAsksMirrorsAsRemoteDoes(t *testing.T) {
 			[]host{{http.StatusNotFound, "<html>Page unavailable</html>"}, {http.StatusOK, answer}}, true, []int32{1, 1}},
 		{"a 5xx passes to the mirror", false,
 			[]host{{http.StatusServiceUnavailable, ""}, {http.StatusOK, answer}}, true, []int32{1, 1}},
+		{"a 405 passes to the mirror", false,
+			[]host{{http.StatusMethodNotAllowed, ""}, {http.StatusOK, answer}}, true, []int32{1, 1}},
+		{"a 429 passes to the mirror", false,
+			[]host{{http.StatusTooManyRequests, "Too many requests"}, {http.StatusOK, answer}}, true, []int32{1, 1}},
 		{"a serving mirror's rejection decides", false,
 			[]host{{http.StatusBadGateway, ""}, {http.StatusBadRequest, "unresolved identifiers"}}, false, []int32{1, 1}},
 		{"a primary's rejection is the answer", false,

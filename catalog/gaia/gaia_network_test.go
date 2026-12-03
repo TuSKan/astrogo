@@ -16,7 +16,7 @@ import (
 )
 
 func TestGaiaNetworkConeSearch(t *testing.T) {
-	control := requireArchive(t, DefaultEndpoint)
+	control := requireRelease(t, DefaultEndpoint, DR3)
 
 	prov, err := New("")
 	if err != nil {
@@ -64,7 +64,7 @@ func TestGaiaNetworkConeSearch(t *testing.T) {
 // one of the densest patches of the Orion Nebula, so the five nearest of a
 // 0.2° cone lie close to its center, far inside the edge.
 func TestGaiaConeSearchReturnsTheNearestSources(t *testing.T) {
-	control := requireArchive(t, DefaultEndpoint)
+	control := requireRelease(t, DefaultEndpoint, DR3)
 
 	prov, err := New("")
 	if err != nil {
@@ -122,7 +122,7 @@ func assertNearestFirst(t *testing.T, seps []float64, want int, radiusDeg float6
 // lists for Barnard's star and 61 Cyg A bring back exactly those two rows,
 // each with its designation and its published errors.
 func TestGaiaResolvesTheSourcesSIMBADNames(t *testing.T) {
-	control := requireArchive(t, DefaultEndpoint)
+	control := requireRelease(t, DefaultEndpoint, DR3)
 
 	prov, err := New("")
 	if err != nil {
@@ -163,7 +163,7 @@ func TestGaiaResolvesTheSourcesSIMBADNames(t *testing.T) {
 // neighbor, carrying both identifiers: 61 Cyg A by HIP 104214, Barnard's
 // star by TYC 425-2502-1. alf Cen A, too bright for Gaia, has no counterpart.
 func TestGaiaResolvesHipparcosAndTychoIdentifiers(t *testing.T) {
-	control := requireArchive(t, DefaultEndpoint)
+	control := requireRelease(t, DefaultEndpoint, DR3)
 
 	prov, err := New("")
 	if err != nil {

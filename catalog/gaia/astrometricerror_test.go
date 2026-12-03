@@ -23,7 +23,7 @@ const barnardRow = "source_id,ra,dec,pmra,pmdec,parallax,ra_error,dec_error,pmra
 func TestParseReadsTheAstrometricErrors(t *testing.T) {
 	t.Parallel()
 
-	targets, _, err := parseResult(strings.NewReader(barnardRow))
+	targets, _, err := parseResult(strings.NewReader(barnardRow), DR3)
 	testutil.AssertNoError(t, err)
 
 	if len(targets) != 1 {
@@ -61,7 +61,7 @@ func TestParseReadsTheAstrometricErrors(t *testing.T) {
 func TestARowIsKnownByItsDesignation(t *testing.T) {
 	t.Parallel()
 
-	targets, _, err := parseResult(strings.NewReader(barnardRow))
+	targets, _, err := parseResult(strings.NewReader(barnardRow), DR3)
 	testutil.AssertNoError(t, err)
 
 	simbad := resolve.IdentityKeys(resolve.Target{ID: "NAME Barnard's star", Aliases: []string{"Gaia DR3 4472832130942575872"}})

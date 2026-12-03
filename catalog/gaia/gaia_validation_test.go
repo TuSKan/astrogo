@@ -4,6 +4,7 @@ package gaia
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -14,118 +15,166 @@ import (
 	"github.com/TuSKan/astrogo/remote"
 )
 
-// The two archives return the same DR3.
+// The archives return the same release.
 //
 // # Why ESA is still registered
 //
-// [DefaultEndpoint] is Gaia@AIP, on measured speed and availability. That
-// choice is only defensible if the two archives actually agree, because a
-// faster service returning different sources is not a mirror, it is a second
-// catalog wearing the same name. DR3 is a fixed data release — neither
-// archive can be more current than the other — so any disagreement here is a
-// service defect rather than an update, and worth failing over.
+// [DefaultEndpoint] is Gaia@AIP, on measured speed and availability, and each
+// archive's endpoint has the other two as mirrors. That is only defensible if
+// they actually agree, because a faster service returning different sources is
+// not a mirror, it is a second catalog wearing the same name. A data release
+// is fixed — no archive can be more current than another — so any
+// disagreement here is a service defect rather than an update, and worth
+// failing over.
 //
-// This is what ESA is for in this package now: not the path a caller takes,
-// but the independent answer the default is checked against.
+// Each host is asked on its own: ESA's endpoint is pinned to it with SetURL,
+// which clears the mirrors, so an archive that is down cannot be answered for
+// by another and compared with itself. DR4 is compared across ESA's endpoint
+// and its mirrors as registered, so a mirror added there is checked here. DR3
+// is compared between ESA and Gaia@AIP, the two that still serve it: ARI
+// Heidelberg has served DR4 alone since DR4 came out, and asking it for DR3
+// would only skip. A host that is down is skipped; the others are still
+// compared.
 func TestArchivesAgree(t *testing.T) {
-	// One control for each archive, asked only about that archive's error.
-	controls := map[remote.EndpointID]func() error{
-		remote.GaiaAIP: requireArchive(t, remote.GaiaAIP),
-		remote.GaiaTAP: requireArchive(t, remote.GaiaTAP),
+	esa, _ := remote.Lookup(remote.GaiaTAP)
+	aip, _ := remote.Lookup(remote.GaiaAIP)
+
+	if !slices.Contains(esa.Mirrors, aip.URL) {
+		t.Fatalf("ESA's endpoint has mirrors %v, not Gaia@AIP's %s; this test compares the two",
+			esa.Mirrors, aip.URL)
 	}
 
+	for _, c := range []struct {
+		release Release
+		hosts   []string
+	}{
+		{DR3, []string{esa.URL, aip.URL}},
+		{DR4, append([]string{esa.URL}, esa.Mirrors...)},
+	} {
+		t.Run(c.release.String(), func(t *testing.T) {
+			archivesAgree(t, c.release, c.hosts)
+		})
+	}
+}
+
+// archivesAgree requires the archives at hosts to return the same sources of
+// release r in one field.
+func archivesAgree(t *testing.T, r Release, hosts []string) {
+	t.Helper()
+
 	// The north galactic pole, and a field sized against the cap rather than
-	// picked round. The provider's query is TOP N with no ORDER BY, so a
-	// result that reaches the limit is an arbitrary subset and two services
-	// may choose different ones — a difference in truncation rather than in
-	// data, which would make this test compare noise. This field holds about
-	// 340 sources against a limit of 2000, measured, so neither archive is
-	// near truncating; a much smaller one returned two, which agrees trivially
-	// and would go on agreeing however wrong an archive became.
+	// picked round. A result that reaches the limit is cut at the limit, and a
+	// comparison would then test where each service cut. This field holds
+	// about 340 DR3 sources against a limit of 2000, measured, so no archive
+	// is near truncating; a much smaller one returned two, which agrees
+	// trivially and would go on agreeing however wrong an archive became.
 	req := resolve.ConeRequest{
 		Center: coord.NewICRS(angle.Deg(192.859), angle.Deg(27.128)),
 		Radius: angle.Deg(0.2),
 		Limit:  2000,
 	}
 
-	got := make(map[remote.EndpointID]map[string]coord.ICRS, 2)
+	got := make(map[string]map[string]coord.ICRS, len(hosts))
 
-	for _, id := range []remote.EndpointID{remote.GaiaAIP, remote.GaiaTAP} {
-		p, err := New(id)
-		if err != nil {
-			t.Fatalf("New(%s): %v", id, err)
-		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-
-		found := make(map[string]coord.ICRS)
-
-		var iterErr error
-
-		p.ConeSearch(ctx, req)(func(tar resolve.Target, err error) bool {
-			if err != nil {
-				iterErr = err
-
-				return false
-			}
-
-			found[tar.ID] = tar.Coord
-
-			return true
+	for _, host := range hosts {
+		t.Run(host, func(t *testing.T) {
+			got[host] = coneFrom(t, host, r, req)
 		})
-
-		cancel()
-
-		if iterErr != nil {
-			// A front end that accepts the connection and then stops
-			// answering is downtime, not wrong data. ESA's did this
-			// routinely, which is most of why it is no longer the default.
-			// So is one that answers with its own timeout: ESA's has also
-			// replied to every query with a 408 and "Job timeout/aborted"
-			// (#595). The shared classifier knows both, and every other
-			// outage this repository has met.
-			//
-			// An archive that answers with its own error page is the same
-			// condition wearing different clothes: a 200 carrying HTML, which
-			// used to surface here as "XML syntax error ... unexpected end
-			// element </div>" and fail the build over somebody else's outage.
-			// So is one refusing every request with a 4xx, as Gaia@AIP
-			// answered every query with a 405 on 2026-11-23 (#1252). The
-			// classifier takes both for a fault of ours, and the control,
-			// a query that cannot be wrong, tells them apart from one.
-			testutil.SkipOnDegradedService(t, iterErr, controls[id])
-
-			t.Fatalf("%s: cone search: %v", id, iterErr)
-		}
-
-		if len(found) >= req.Limit {
-			t.Skipf("%s returned %d sources, at or above the %d cap; a truncated result is "+
-				"an arbitrary subset and cannot be compared as a set", id, len(found), req.Limit)
-		}
-
-		t.Logf("%s: %d sources", id, len(found))
-
-		got[id] = found
 	}
 
-	aip, esa := got[remote.GaiaAIP], got[remote.GaiaTAP]
+	// The first host that answered is the reference, ESA's when it did.
+	var ref string
 
-	if len(aip) == 0 {
-		t.Fatal("both archives returned nothing; this field should not be empty")
+	for _, host := range hosts {
+		if _, ok := got[host]; ok && ref == "" {
+			ref = host
+		}
 	}
+
+	if len(got) < 2 {
+		t.Skipf("%d of the %d archives answered; nothing to compare", len(got), len(hosts))
+	}
+
+	if len(got[ref]) == 0 {
+		t.Fatalf("%s returned nothing; this field should not be empty", ref)
+	}
+
+	for _, host := range hosts {
+		if theirs, ok := got[host]; ok && host != ref {
+			compareArchives(t, r, ref, got[ref], host, theirs)
+		}
+	}
+}
+
+// coneFrom runs req for release r against the one archive at host, its
+// mirrors cleared, and returns the sources by ID. It skips when the archive
+// is down: a front end
+// that accepts the connection and then stops answering, as ESA's did
+// routinely, one answering with its own timeout, as ESA's replied to every
+// query with a 408 and "Job timeout/aborted" (#595), one answering with its
+// own error page, a 200 carrying HTML, and one refusing every request with a
+// 4xx, as Gaia@AIP answered every query with a 405 on 2026-11-23 (#1252). The
+// shared classifier knows the first two, and the control, a query that cannot
+// be wrong, tells the others apart from a fault of ours.
+func coneFrom(t *testing.T, host string, r Release, req resolve.ConeRequest) map[string]coord.ICRS {
+	t.Helper()
+
+	scope := remote.Capture(remote.GaiaTAP)
+	t.Cleanup(scope.Restore)
+
+	if err := remote.SetURL(remote.GaiaTAP, host); err != nil {
+		t.Fatalf("SetURL(%s): %v", host, err)
+	}
+
+	control := requireRelease(t, remote.GaiaTAP, r)
+
+	p, err := New(remote.GaiaTAP, WithRelease(r))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	found := make(map[string]coord.ICRS)
+
+	for tar, err := range p.ConeSearch(ctx, req) {
+		if err != nil {
+			testutil.SkipOnDegradedService(t, err, control)
+
+			t.Fatalf("cone search: %v", err)
+		}
+
+		found[tar.ID] = tar.Coord
+	}
+
+	if len(found) >= req.Limit {
+		t.Skipf("%d sources, at or above the %d cap; a truncated result cannot be compared as a set",
+			len(found), req.Limit)
+	}
+
+	t.Logf("%d sources", len(found))
+
+	return found
+}
+
+// compareArchives requires the archive at host to return the sources of
+// release r that ref returned, at the same positions.
+func compareArchives(t *testing.T, r Release, ref string, refs map[string]coord.ICRS, host string, theirs map[string]coord.ICRS) {
+	t.Helper()
 
 	// Set equality first, because a missing source is the difference that
 	// matters most: a caller gets no second chance at a source that was never
 	// returned, whereas a shifted position is at least visible.
-	for id := range aip {
-		if _, ok := esa[id]; !ok {
-			t.Errorf("Gaia DR3 %s is in AIP's answer and not ESA's", id)
+	for id := range refs {
+		if _, ok := theirs[id]; !ok {
+			t.Errorf("Gaia %s %s is in %s's answer and not %s's", r, id, ref, host)
 		}
 	}
 
-	for id := range esa {
-		if _, ok := aip[id]; !ok {
-			t.Errorf("Gaia DR3 %s is in ESA's answer and not AIP's", id)
+	for id := range theirs {
+		if _, ok := refs[id]; !ok {
+			t.Errorf("Gaia %s %s is in %s's answer and not %s's", r, id, host, ref)
 		}
 	}
 
@@ -139,8 +188,8 @@ func TestArchivesAgree(t *testing.T) {
 
 	var worstID string
 
-	for id, a := range aip {
-		e, ok := esa[id]
+	for id, a := range refs {
+		e, ok := theirs[id]
 		if !ok {
 			continue
 		}
@@ -153,9 +202,9 @@ func TestArchivesAgree(t *testing.T) {
 	}
 
 	if worst > tolMas {
-		t.Errorf("Gaia DR3 %s sits %.3f mas apart between the archives, over the %.1f mas "+
-			"they should agree to — both read the same stored position", worstID, worst, tolMas)
+		t.Errorf("Gaia %s %s sits %.3f mas apart between %s and %s, over the %.1f mas "+
+			"they should agree to — both read the same stored position", r, worstID, worst, ref, host, tolMas)
 	}
 
-	t.Logf("%d sources in both, worst positional difference %.4f mas", len(aip), worst)
+	t.Logf("%s and %s: %d sources, worst positional difference %.4f mas", ref, host, len(refs), worst)
 }

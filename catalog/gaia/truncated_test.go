@@ -127,20 +127,15 @@ func TestConeSearchKeepsACompleteAnswer(t *testing.T) {
 	}
 }
 
-// Each archive is asked for the format it answers with a TABLEDATA VOTable,
-// the serialization whose status the reader can see.
-func TestConeSearchAsksEachArchiveForAVOTableItCanRead(t *testing.T) {
-	for _, tt := range []struct {
-		endpoint remote.EndpointID
-		want     string
-	}{
-		{remote.GaiaTAP, "votable_plain"},
-		{remote.GaiaAIP, "csv"},
-	} {
-		t.Run(string(tt.endpoint), func(t *testing.T) {
-			format, _ := serveArchive(t, tt.endpoint, coneVOTable("OK"))
+// Every archive is asked for "votable", the one name all of them and their
+// mirrors accept, so a request can go unchanged to a mirror and the answer
+// keeps the QUERY_STATUS that says whether it was cut.
+func TestConeSearchAsksEveryArchiveForAVOTable(t *testing.T) {
+	for _, endpoint := range []remote.EndpointID{remote.GaiaTAP, remote.GaiaAIP} {
+		t.Run(string(endpoint), func(t *testing.T) {
+			format, _ := serveArchive(t, endpoint, coneVOTable("OK"))
 
-			p, err := New(tt.endpoint)
+			p, err := New(endpoint)
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
@@ -149,8 +144,8 @@ func TestConeSearchAsksEachArchiveForAVOTableItCanRead(t *testing.T) {
 				t.Fatalf("ConeSearch: %v", err)
 			}
 
-			if *format != tt.want {
-				t.Errorf("FORMAT = %q, want %q", *format, tt.want)
+			if *format != "votable" {
+				t.Errorf("FORMAT = %q, want \"votable\"", *format)
 			}
 		})
 	}
@@ -158,7 +153,7 @@ func TestConeSearchAsksEachArchiveForAVOTableItCanRead(t *testing.T) {
 
 // A CSV answer cannot say it was cut, and is never taken to have been.
 func TestParseResultNeverCallsACSVTruncated(t *testing.T) {
-	targets, truncated, err := parseResult(strings.NewReader("source_id,ra,dec\n1,10.1,40.1\n"))
+	targets, truncated, err := parseResult(strings.NewReader("source_id,ra,dec\n1,10.1,40.1\n"), DR3)
 	if err != nil || truncated || len(targets) != 1 {
 		t.Errorf("parseResult = %d targets, truncated %v, error %v; want 1, false, nil", len(targets), truncated, err)
 	}

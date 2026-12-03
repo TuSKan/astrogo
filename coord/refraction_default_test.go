@@ -10,6 +10,7 @@ import (
 	"github.com/TuSKan/astrogo/atmosphere"
 	"github.com/TuSKan/astrogo/coord"
 	"github.com/TuSKan/astrogo/epoch"
+	"github.com/TuSKan/astrogo/unit"
 	"github.com/TuSKan/astrogo/vector"
 )
 
@@ -300,9 +301,9 @@ func TestContextRefusesAirThatIsNot(t *testing.T) {
 		name  string
 		spoil func(*atmosphere.Refraction)
 	}{
-		{"NaN temperature", func(r *atmosphere.Refraction) { r.Temperature = math.NaN() }},
-		{"NaN pressure", func(r *atmosphere.Refraction) { r.Pressure = math.NaN() }},
-		{"infinite pressure", func(r *atmosphere.Refraction) { r.Pressure = math.Inf(1) }},
+		{"NaN temperature", func(r *atmosphere.Refraction) { r.Temperature = unit.TemperatureC(math.NaN()) }},
+		{"NaN pressure", func(r *atmosphere.Refraction) { r.Pressure = unit.PressureHPa(math.NaN()) }},
+		{"infinite pressure", func(r *atmosphere.Refraction) { r.Pressure = unit.PressureHPa(math.Inf(1)) }},
 		{"NaN wavelength", func(r *atmosphere.Refraction) { r.Wavelength = math.NaN() }},
 	} {
 		air := good

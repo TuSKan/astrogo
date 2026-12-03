@@ -169,6 +169,23 @@ func NewClient(timeout time.Duration, opts ...Option) *Client {
 	}
 }
 
+// WithoutAuth returns a client that sends what c sends, through the same
+// connections and with the same timeout, retries and pacing interval, but with
+// no Authorization header: for a host other than the one c's token was issued
+// for. Closing either client closes the idle connections they share.
+func (c *Client) WithoutAuth() *Client {
+	return &Client{
+		hc:             c.hc,
+		transport:      c.transport,
+		userAgent:      c.userAgent,
+		retries:        c.retries,
+		idempotentPost: c.idempotentPost,
+		retryPolicy:    c.retryPolicy,
+		timeout:        c.timeout,
+		minInterval:    c.minInterval,
+	}
+}
+
 // newTransport is a transport of this client's own, configured as
 // net/http's default one, so Close can release its connections without
 // touching anyone else's.

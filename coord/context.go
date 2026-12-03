@@ -142,7 +142,7 @@ func NewContext(t epoch.Time, site *Geodetic, atm atmosphere.Refraction) (*Conte
 
 	// The effective wavelength: a zero reached SOFA as 0.1 µm, its clamp, and
 	// doubled the refraction (#904).
-	ctx.refa, ctx.refb = gofaext.Refco(p, atm.Temperature, atm.Humidity, atm.EffectiveWavelength())
+	ctx.refa, ctx.refb = gofaext.Refco(float64(p), float64(atm.Temperature), atm.Humidity, atm.EffectiveWavelength())
 
 	ctx.build(t)
 
@@ -718,7 +718,7 @@ func (ctx *Context) refract(alt angle.Angle) angle.Angle {
 		return alt + ctx.atm.Model.RefractFromTrue(alt, ctx.atm)
 	case ctx.atm.Pressure > 0:
 		return alt + angle.Rad(refraction.FromTrue(alt.Radians(), ctx.astrom.Refa, ctx.astrom.Refb,
-			ctx.atm.Pressure, ctx.atm.Temperature, ctx.atm.Wavelength))
+			float64(ctx.atm.Pressure), float64(ctx.atm.Temperature), ctx.atm.Wavelength))
 	default:
 		return alt
 	}
@@ -790,7 +790,7 @@ func (ctx *Context) unrefract(alt angle.Angle) angle.Angle {
 		return alt - ctx.atm.Model.RefractFromApparent(alt, ctx.atm)
 	case ctx.atm.Pressure > 0:
 		return alt - angle.Rad(refraction.FromApparent(alt.Radians(), ctx.astrom.Refa, ctx.astrom.Refb,
-			ctx.atm.Pressure, ctx.atm.Temperature, ctx.atm.Wavelength))
+			float64(ctx.atm.Pressure), float64(ctx.atm.Temperature), ctx.atm.Wavelength))
 	default:
 		return alt
 	}

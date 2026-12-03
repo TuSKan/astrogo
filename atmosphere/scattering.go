@@ -84,7 +84,7 @@ const (
 )
 
 // RayleighOpticalDepth returns the vertical molecular optical depth at
-// wavelength lambda for a site at pressure pressureHPa: Bodhaine et al.
+// wavelength lambda for a site at the given surface pressure: Bodhaine et al.
 // (1999) Eq. 30, for dry air with 360 ppm CO2 at sea level and 45°
 // latitude, scaled by the site's pressure,
 //
@@ -109,13 +109,13 @@ const (
 // that steepens the law in the blue is a 1% correction there and shrinks as
 // λ^-2. Below 250 nm it refuses with [ErrWavelength]; the fit's
 // denominator vanishes near 117 nm.
-func RayleighOpticalDepth(lambda unit.WavelengthNM, pressureHPa float64) (unit.OpticalDepth, error) {
+func RayleighOpticalDepth(lambda unit.WavelengthNM, pressure unit.PressureHPa) (unit.OpticalDepth, error) {
 	if !positiveFinite(float64(lambda)) || lambda < rayleighMinNM {
 		return 0, fmt.Errorf("%w: got %g nm, want %d nm or more", ErrWavelength, float64(lambda), rayleighMinNM)
 	}
 
-	if !positiveFinite(pressureHPa) {
-		return 0, fmt.Errorf("%w: got %g hPa", ErrPressure, pressureHPa)
+	if !positiveFinite(float64(pressure)) {
+		return 0, fmt.Errorf("%w: got %g hPa", ErrPressure, float64(pressure))
 	}
 
 	scale := 1.0
@@ -127,7 +127,7 @@ func RayleighOpticalDepth(lambda unit.WavelengthNM, pressureHPa float64) (unit.O
 	l2 := (float64(lambda) / 1000) * (float64(lambda) / 1000)
 	seaLevel := 0.0021520 * (1.0455996 - 341.29061/l2 - 0.90230850*l2) / (1 + 0.0027059889/l2 - 85.968563*l2)
 
-	return unit.OpticalDepth(pressureHPa / StandardPressureHPa * seaLevel * scale), nil
+	return unit.OpticalDepth(float64(pressure) / StandardPressureHPa * seaLevel * scale), nil
 }
 
 // RayleighPhaseFunction returns the normalized molecular scattering phase

@@ -107,7 +107,7 @@ func TestKinematicStarIsSOFAsAtco13(t *testing.T) {
 						utc1, utc2, dut1Seconds,
 						site.Lon().Radians(), site.Lat().Radians(), site.Height().Meters(),
 						angle.Arcsec(xpArcsec).Radians(), angle.Arcsec(ypArcsec).Radians(),
-						0, atm.Temperature, atm.Humidity, atm.Wavelength,
+						0, float64(atm.Temperature), atm.Humidity, atm.Wavelength,
 					)
 					if status < 0 {
 						t.Fatalf("%s @ %s: Atco13 status %d", st.name, s.name, status)

@@ -9,13 +9,14 @@ import (
 	"github.com/TuSKan/astrogo/coord"
 	eph "github.com/TuSKan/astrogo/ephemeris"
 	"github.com/TuSKan/astrogo/skybrightness"
+	"github.com/TuSKan/astrogo/unit"
 )
 
 // sceneWithPressure builds two scenes that differ only in surface conditions.
 //
 // Same epoch, same site. What changes is the refraction the transform context
 // is built with, and the optical depth the extinction uses.
-func sceneWithPressure(t *testing.T, loc *coord.Geodetic, hPa, kelvin float64) *skybrightness.Scene {
+func sceneWithPressure(t *testing.T, loc *coord.Geodetic, hPa unit.PressureHPa, kelvin unit.TemperatureK) *skybrightness.Scene {
 	t.Helper()
 
 	atm, err := atmosphere.NewBuilder().

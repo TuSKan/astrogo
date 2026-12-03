@@ -24,55 +24,84 @@ import (
 	"github.com/TuSKan/astrogo/remote"
 )
 
-// Provider implements resolve.Provider and resolve.ConeSearcher
-// explicitly pointing at Gaia DR3 to extract astrometric parameters.
+// Provider implements resolve.Provider and resolve.ConeSearcher over one
+// Gaia data release, [DR3] unless [WithRelease] names another.
 type Provider struct {
 	client   *remote.Client
 	cache    resolve.Cache
 	endpoint remote.EndpointID
+	release  Release
 }
 
 // DefaultEndpoint is the archive a provider talks to when the caller names
 // none.
 //
 // Gaia@AIP rather than ESA's own archive, on measured behavior rather than
-// preference. Both serve the same DR3 tables - the data release is fixed, so
-// there is no question of one being more current - and on the same schema
-// query AIP answers in about three seconds against ESA's ten. ESA has also
-// been unreachable for a whole working day while AIP answered throughout, and
-// this package's own network test carries a helper whose comment records that
-// ESA "routinely accepts the connection and then never answers".
+// preference. Both serve the same tables of each release - a published
+// release is fixed, so there is no question of one being more current - and
+// on the same schema query AIP answers in about three seconds against ESA's
+// ten. ESA has also been unreachable for a whole working day while AIP
+// answered throughout, and this package's own network test carries a helper
+// whose comment records that ESA "routinely accepts the connection and then
+// never answers".
 //
 // A default is a decision made on behalf of callers who have not thought about
 // it, so it should be the endpoint most likely to answer. ESA stays registered
 // and selectable, and is what the cross-archive validation compares against;
 // see TestArchivesAgree.
+//
+// Each archive's endpoint has the other two as mirrors, asked in turn when it
+// is not serving: Gaia@AIP falls back to ESA and then ARI Heidelberg, and ESA
+// to Gaia@AIP and then ARI. Each is asked the same request. ESA and Gaia@AIP
+// serve DR3, and ARI does not: it answers a DR3 query as an unknown table,
+// an answer that ends the fallback, so it is asked last.
 const DefaultEndpoint = remote.GaiaAIP
 
-// New creates a Gaia DR3 catalog provider against one archive.
+// New creates a Gaia catalog provider against one archive, reading [DR3]
+// unless [WithRelease] names another release.
 //
-// The zero endpoint selects [DefaultEndpoint]. Naming one explicitly is how a
-// caller reaches a specific archive - ESA's, for instance, when the point is
-// to compare the two rather than to get an answer.
-func New(endpoint remote.EndpointID) (*Provider, error) {
+// The zero endpoint selects [DefaultEndpoint]. Naming one picks the archive
+// asked first; its mirrors answer when it is not serving. A caller who needs
+// one archive's own answer, to compare two of them, pins it with
+// [remote.SetURL], which clears the endpoint's mirrors.
+//
+// A release this package does not read is refused with
+// [resolve.ErrUnsupported].
+func New(endpoint remote.EndpointID, opts ...Option) (*Provider, error) {
 	if endpoint == "" {
 		endpoint = DefaultEndpoint
 	}
 
-	client := remote.Default()
-
-	return &Provider{
-		client:   client,
+	p := &Provider{
+		client:   remote.Default(),
 		cache:    resolve.NewMapCache(),
 		endpoint: endpoint,
-	}, nil
+	}
+
+	for _, opt := range opts {
+		opt(p)
+	}
+
+	if !p.release.known() {
+		return nil, fmt.Errorf("gaia: %w: %v", resolve.ErrUnsupported, p.release)
+	}
+
+	return p, nil
 }
 
 // Endpoint reports which archive this provider queries.
 func (p *Provider) Endpoint() remote.EndpointID { return p.endpoint }
 
-// Name returns the provider identifier.
-func (p *Provider) Name() string { return "gaia" }
+// Name returns the provider identifier: "gaia" reading [DR3] and "gaiadr4"
+// reading [DR4], so a catalog resolver holding both tells their records apart
+// and ranks them.
+func (p *Provider) Name() string {
+	if p.release == DR4 {
+		return "gaiadr4"
+	}
+
+	return "gaia"
+}
 
 // Capabilities returns the set of supported resolution operations.
 func (p *Provider) Capabilities() []resolve.Capability {
@@ -91,27 +120,34 @@ func (p *Provider) Search(_ context.Context, _ string) ([]resolve.Target, error)
 	return nil, fmt.Errorf("%w: gaia resolves positions, not names", resolve.ErrUnsupported)
 }
 
-// gaiaDR3Epoch is Gaia DR3's reference epoch, J2016.0: JD 2451545.0 + 16 x
-// 365.25 = 2457389.0. It was JD 2457388.5, midnight on 2016 January 1, half a
-// day early (#611). Gaia's epoch is in TCB; TT is 20 s from it, which no
-// proper motion notices.
-var gaiaDR3Epoch = epoch.FromJD(2457389.0, epoch.TT)
-
-// ConeSearch performs a spatial cone search via the Gaia DR3 TAP service.
+// ConeSearch performs a spatial cone search in the provider's release, over
+// the archive's TAP service.
 //
 // It returns the req.Limit sources nearest the center, nearest first, or the
 // 100 nearest when req.Limit is not set. Without the ordering a TAP service
 // returns the first rows it reaches, so a cone holding more sources than the
 // limit would come back as an arbitrary subset of it, as likely from the edge
 // as from the center.
+//
+// Reading [DR4], the answer holds DR4's full solutions for the very bright
+// stars, which gaia_source leaves out. ESA solved them apart, from the
+// observations Gaia made of them in a mode of their own, and published them
+// in bright_source_astrometry without photometry. A source that ESA matched
+// to such a star takes the star's astrometry in place of its own. It keeps
+// its own V, and carries the star's designation as an alias. A star with
+// no such source in the cone is a target of its own, with no V, where its
+// position lies inside the cone. The table's position-only solutions are
+// not read, nor is its row for α Cru B, which places B at A's position.
 func (p *Provider) ConeSearch(ctx context.Context, req resolve.ConeRequest) resolve.SeqIterator[resolve.Target] {
 	limit := req.Limit
 	if limit <= 0 {
 		limit = 100
 	}
 
-	// Gaia's positions are at J2016.0, so a moving center is sought there.
-	center, err := coord.PropagateEpoch(req.Center, gaiaDR3Epoch)
+	// Gaia's positions are at the release's reference epoch, J2016.0 for DR3
+	// and J2017.5 for DR4, so a moving center is sought there. DR3's was
+	// once JD 2457388.5, midnight on 2016 January 1, half a day early (#611).
+	center, err := coord.PropagateEpoch(req.Center, p.release.refEpoch())
 	if err != nil {
 		return func(yield func(resolve.Target, error) bool) {
 			yield(resolve.Target{}, fmt.Errorf("gaia: cone center: %w", err))
@@ -135,27 +171,40 @@ func (p *Provider) ConeSearch(ctx context.Context, req resolve.ConeRequest) reso
 
 	// Ordered by an alias rather than by the DISTANCE expression itself, which
 	// ADQL 2.0 does not allow in ORDER BY.
-	adql := fmt.Sprintf(`SELECT TOP %d %s, DISTANCE(POINT('ICRS', g.ra, g.dec), POINT('ICRS', %s, %s)) AS dist FROM %s WHERE 1=CONTAINS(POINT('ICRS', g.ra, g.dec), CIRCLE('ICRS', %s, %s, %s)) ORDER BY dist ASC`, limit, columns, ra, dec, sources, ra, dec, radius)
+	adql := fmt.Sprintf(`SELECT TOP %d %s, DISTANCE(POINT('ICRS', g.ra, g.dec), POINT('ICRS', %s, %s)) AS dist FROM %s WHERE 1=CONTAINS(POINT('ICRS', g.ra, g.dec), CIRCLE('ICRS', %s, %s, %s)) ORDER BY dist ASC`, limit, p.release.columns(), ra, dec, p.release.sources(), ra, dec, radius)
 
-	// The archive is part of the key. Two providers over one cache would
-	// otherwise serve each other's answers, and the whole point of holding
-	// both is to be able to tell them apart.
-	return p.query(ctx, adql, fmt.Sprintf("gaia:cone:%s:%s:%s:%s:%d", p.endpoint, ra, dec, radius, limit), limit)
+	// The archive and the release are part of the key. Two providers over
+	// one cache would otherwise serve each other's answers, and the whole
+	// point of holding both is to be able to tell them apart.
+	answer := p.query(ctx, adql, fmt.Sprintf("gaia:%v:cone:%s:%s:%s:%s:%d", p.release, p.endpoint, ra, dec, radius, limit), limit)
+	if p.release != DR4 {
+		return answer
+	}
+
+	return nearest(p.brightened(ctx, answer, inCone(center, req.Radius)), center, limit)
 }
 
-// ResolveIdentifiers returns the Gaia DR3 sources ids name, as other
-// catalogs cross-identify them: SIMBAD lists Barnard's star as "Gaia DR3
-// 4472832130942575872", "HIP 87937" and "TYC 425-2502-1". A Gaia DR3 source
-// ID names its source; a Hipparcos-2 or Tycho-2 identifier names the source
-// Gaia's own cross-match gives as its best neighbor. An identifier in another
-// naming scheme or release names none of them, and when ids hold none of
-// these, no query is made.
+// ResolveIdentifiers returns the sources of the provider's release that ids
+// name, as other catalogs cross-identify them: SIMBAD lists Barnard's star
+// as "Gaia DR3 4472832130942575872", "HIP 87937" and "TYC 425-2502-1". A
+// source ID of the provider's own release names its source.
 //
-// Each scheme ids hold is asked in a query of its own, and a source two of
-// them name is returned once: asked in one query, the schemes would have the
-// archive scan every source rather than look each identifier up.
+// Reading [DR3], a Hipparcos-2 or Tycho-2 identifier names the source Gaia's
+// own cross-match gives as its best neighbor. Reading [DR4], a DR3 source ID
+// names each DR4 source ESA's DR3 cross-match calls its probable match, which
+// carries the DR3 designation as an alias; DR4 cross-matches neither
+// Hipparcos-2 nor Tycho-2, so neither names a DR4 source. A DR4 source takes
+// a very bright star's solution as [Provider.ConeSearch] describes, and a
+// DR4 source ID names such a star by its own ID, or by the source ESA
+// matched it to.
+//
+// An identifier in another naming scheme or release names none of them, and
+// when ids hold none of these, no query is made. Each scheme ids hold is
+// asked in a query of its own, and a source two of them name is returned
+// once: asked in one query, the schemes would have the archive scan every
+// source rather than look each identifier up.
 func (p *Provider) ResolveIdentifiers(ctx context.Context, ids []resolve.Identifier) resolve.SeqIterator[resolve.Target] {
-	var dr3, hip, tyc []string
+	var own, dr3, hip, tyc []string
 
 	add := func(list *[]string, v string) {
 		if !slices.Contains(*list, v) {
@@ -167,24 +216,38 @@ func (p *Provider) ResolveIdentifiers(ctx context.Context, ids []resolve.Identif
 	// query.
 	for _, id := range ids {
 		switch {
-		case id.Namespace == "gaia" && id.Release == "DR3" && isNumber(id.Value):
+		case id.Namespace == "gaia" && id.Release == p.release.String() && isNumber(id.Value):
+			add(&own, id.Value)
+		case p.release == DR4 && id.Namespace == "gaia" && id.Release == DR3.String() && isNumber(id.Value):
 			add(&dr3, id.Value)
-		case id.Namespace == "hip" && isNumber(id.Value):
+		case p.release == DR3 && id.Namespace == "hip" && isNumber(id.Value):
 			add(&hip, id.Value)
-		case id.Namespace == "tyc" && tychoID.MatchString(id.Value):
+		case p.release == DR3 && id.Namespace == "tyc" && tychoID.MatchString(id.Value):
 			add(&tyc, "'"+id.Value+"'")
 		}
 	}
 
 	var queries []resolve.SeqIterator[resolve.Target]
 
+	from, columns := p.release.sources(), p.release.columns()
+
 	for _, c := range []struct {
-		list   []string
-		column string
+		list           []string
+		from, selected string
+		column         string
 	}{
-		{dr3, "g.source_id"},
-		{hip, "hip.original_ext_source_id"},
-		{tyc, "tyc.original_ext_source_id"},
+		{own, from, columns, "g.source_id"},
+		// Every DR4 source near the DR3 one, each in a row of its own with
+		// ESA's verdict on the pair, which targetFromRow reads. The verdict
+		// is not filtered here: it is a boolean at ESA and a short at ARI,
+		// and no one comparison in ADQL reads both.
+		{
+			dr3, from + " JOIN gaiadr4.dr3_neighbourhood AS n ON n.source_id = g.source_id",
+			columns + ", n.dr3_source_id AS dr3_source_id, n.probable_match AS dr3_probable_match",
+			"n.dr3_source_id",
+		},
+		{hip, from, columns, "hip.original_ext_source_id"},
+		{tyc, from, columns, "tyc.original_ext_source_id"},
 	} {
 		if len(c.list) == 0 {
 			continue
@@ -192,11 +255,23 @@ func (p *Provider) ResolveIdentifiers(ctx context.Context, ids []resolve.Identif
 
 		slices.Sort(c.list)
 		in := strings.Join(c.list, ", ")
-		adql := fmt.Sprintf(`SELECT %s FROM %s WHERE %s IN (%s)`, columns, sources, c.column, in)
-		queries = append(queries, p.query(ctx, adql, fmt.Sprintf("gaia:ids:%s:%s:%s", p.endpoint, c.column, in), len(c.list)))
+		adql := fmt.Sprintf(`SELECT %s FROM %s WHERE %s IN (%s)`, c.selected, c.from, c.column, in)
+		queries = append(queries, p.query(ctx, adql, fmt.Sprintf("gaia:%v:ids:%s:%s:%s", p.release, p.endpoint, c.column, in), len(c.list)))
 	}
 
-	return distinctSources(queries)
+	sources := distinctSources(queries)
+	if p.release != DR4 || len(queries) == 0 {
+		return sources
+	}
+
+	asked := make(map[string]bool, len(own))
+	for _, v := range own {
+		asked["Gaia "+p.release.String()+" "+v] = true
+	}
+
+	return p.brightened(ctx, sources, func(b resolve.Target) bool {
+		return asked[b.Designation] || slices.ContainsFunc(b.Aliases, func(a string) bool { return asked[a] })
+	})
 }
 
 // distinctSources yields what each of queries yields, in turn, each source
@@ -245,27 +320,6 @@ func isNumber(s string) bool {
 	return err == nil
 }
 
-// sources is what every query of this provider reads: Gaia DR3's sources,
-// each joined to its Hipparcos-2 and its Tycho-2 counterpart in Gaia's own
-// best-neighbor cross-matches, where it has one. Both archives serve both
-// tables under these names.
-const sources = "gaiadr3.gaia_source AS g" +
-	" LEFT OUTER JOIN gaiadr3.hipparcos2_best_neighbour AS hip ON hip.source_id = g.source_id" +
-	" LEFT OUTER JOIN gaiadr3.tycho2tdsc_merge_best_neighbour AS tyc ON tyc.source_id = g.source_id"
-
-// columns are what every query of this provider selects, each named as
-// targetFromRow reads it: the source ID, the position, proper motion and
-// parallax, their errors and correlations, the photometry V is derived from,
-// and the Hipparcos-2 and Tycho-2 counterparts with their cross-match flags.
-const columns = "g.source_id AS source_id, g.ra AS ra, g.dec AS dec, " +
-	"g.pmra AS pmra, g.pmdec AS pmdec, g.parallax AS parallax, " +
-	"g.ra_error AS ra_error, g.dec_error AS dec_error, g.pmra_error AS pmra_error, g.pmdec_error AS pmdec_error, " +
-	"g.ra_dec_corr AS ra_dec_corr, g.ra_pmra_corr AS ra_pmra_corr, g.ra_pmdec_corr AS ra_pmdec_corr, " +
-	"g.dec_pmra_corr AS dec_pmra_corr, g.dec_pmdec_corr AS dec_pmdec_corr, g.pmra_pmdec_corr AS pmra_pmdec_corr, " +
-	"g.phot_g_mean_mag AS phot_g_mean_mag, g.bp_rp AS bp_rp, " +
-	"hip.original_ext_source_id AS hip_id, hip.xm_flag AS hip_xm_flag, " +
-	"tyc.original_ext_source_id AS tyc_id, tyc.xm_flag AS tyc_xm_flag"
-
 // query runs adql against the archive and yields its sources, keeping the
 // answer under cacheKey unless the archive cut it. A cut answer, short of
 // the limit rows asked for, ends with resolve.ErrTruncated.
@@ -277,7 +331,7 @@ func (p *Provider) query(ctx context.Context, adql, cacheKey string, limit int) 
 	v := url.Values{}
 	v.Set("REQUEST", "doQuery")
 	v.Set("LANG", "ADQL")
-	v.Set("FORMAT", responseFormat(p.endpoint))
+	v.Set("FORMAT", responseFormat)
 	v.Set("QUERY", adql)
 
 	return func(yield func(resolve.Target, error) bool) {
@@ -288,7 +342,7 @@ func (p *Provider) query(ctx context.Context, adql, cacheKey string, limit int) 
 		}
 		defer func() { _ = body.Close() }()
 
-		targets, truncated, err := parseResult(body)
+		targets, truncated, err := parseResult(body, p.release)
 		if err != nil {
 			yield(resolve.Target{}, err)
 			return
@@ -316,23 +370,19 @@ func (p *Provider) query(ctx context.Context, adql, cacheKey string, limit int) 
 	}
 }
 
-// responseFormat is the FORMAT this provider asks its archive for.
+// responseFormat is the FORMAT this provider asks every archive for:
+// "votable", the one name ESA, Gaia@AIP and ARI Heidelberg all accept, so the
+// request an endpoint is sent can go unchanged to its mirrors. Gaia@AIP
+// refuses every name that carries a serialization, and ESA writes TABLEDATA
+// only for "votable_plain", which the other two refuse.
 //
-// A VOTable, because its QUERY_STATUS is the only way an archive says it cut
-// an answer, and CSV has nowhere to put it. ESA's synchronous endpoint caps
-// an answer at 50,000 rows and, asked for TOP 60000 as CSV, sends exactly
-// 50,000 and nothing else (measured 2026-10-14; #786). ESA writes TABLEDATA,
-// which the VOTable reader decodes, only for "votable_plain": "votable" and
-// the IVOA media type with serialization=TABLEDATA both come back as BINARY2.
-// Gaia@AIP refuses "votable_plain" and every TABLEDATA name, and answers a
-// TABLEDATA VOTable to "csv", so it is left asking for that.
-func responseFormat(endpoint remote.EndpointID) string {
-	if endpoint == remote.GaiaTAP {
-		return "votable_plain"
-	}
-
-	return "csv"
-}
+// A VOTable rather than CSV, because its QUERY_STATUS is the only way an
+// archive says it cut an answer, and CSV has nowhere to put it. ESA's
+// synchronous endpoint caps an answer at 50,000 rows and, asked for TOP 60000
+// as CSV, sends exactly 50,000 and nothing else (measured 2026-10-14; #786).
+// Each archive answers in a serialization of its own, ESA in BINARY2, Gaia@AIP
+// in TABLEDATA and ARI in BINARY, and the VOTable reader reads all three.
+const responseFormat = "votable"
 
 // parseResult decodes whichever serialization the archive actually sent.
 //
@@ -348,8 +398,9 @@ func responseFormat(endpoint remote.EndpointID) string {
 // a column name, so the first non-space byte separates them without ambiguity.
 //
 // truncated reports a VOTable whose QUERY_STATUS says the archive cut it. A
-// CSV cannot say so, and is never reported truncated.
-func parseResult(body io.Reader) (targets []resolve.Target, truncated bool, err error) {
+// CSV cannot say so, and is never reported truncated. Its rows are read as
+// release r's.
+func parseResult(body io.Reader, r Release) (targets []resolve.Target, truncated bool, err error) {
 	buf := bufio.NewReader(body)
 
 	for {
@@ -373,12 +424,12 @@ func parseResult(body io.Reader) (targets []resolve.Target, truncated bool, err 
 		}
 
 		if b[0] == '<' {
-			targets, truncated, err := parseVOTable(buf)
+			targets, truncated, err := parseVOTable(buf, r)
 
 			return mergeRows(targets), truncated, err
 		}
 
-		targets, err := parseCSV(buf)
+		targets, err := parseCSV(buf, r)
 
 		return mergeRows(targets), false, err
 	}
@@ -388,7 +439,8 @@ func parseResult(body io.Reader) (targets []resolve.Target, truncated bool, err 
 // one for each pairing of its counterparts when the cross-match joins give it
 // more than one. A source that two Hipparcos-2 objects, or two Tycho-2 ones,
 // both name as their best neighbor is neither's alone, so it keeps neither
-// identifier.
+// identifier, and a DR4 source that is the probable match of two DR3 sources
+// keeps neither DR3 designation.
 func mergeRows(rows []resolve.Target) []resolve.Target {
 	index := make(map[string]int, len(rows))
 	out := make([]resolve.Target, 0, len(rows))
@@ -411,8 +463,8 @@ func mergeRows(rows []resolve.Target) []resolve.Target {
 	return out
 }
 
-// unambiguous is aliases with each repeat dropped, and with no "HIP " or
-// "TYC " alias at all where two different ones remain.
+// unambiguous is aliases with each repeat dropped, and with no "HIP ", "TYC "
+// or "Gaia " alias at all where two different ones remain.
 func unambiguous(aliases []string) []string {
 	var out []string
 
@@ -433,13 +485,13 @@ func unambiguous(aliases []string) []string {
 	return slices.DeleteFunc(out, func(a string) bool {
 		scheme, _, _ := strings.Cut(a, " ")
 
-		return (scheme == "HIP" || scheme == "TYC") && count[scheme] > 1
+		return (scheme == "HIP" || scheme == "TYC" || scheme == "Gaia") && count[scheme] > 1
 	})
 }
 
-// parseVOTable turns a VOTable result into targets, and reports whether the
-// archive said it cut them.
-func parseVOTable(body io.Reader) (targets []resolve.Target, truncated bool, err error) {
+// parseVOTable turns a VOTable result into release r's targets, and reports
+// whether the archive said it cut them.
+func parseVOTable(body io.Reader, r Release) (targets []resolve.Target, truncated bool, err error) {
 	table, err := votable.Read(body)
 	if err != nil {
 		// A web page is the archive being down, not a malformed result, and
@@ -460,7 +512,7 @@ func parseVOTable(body io.Reader) (targets []resolve.Target, truncated bool, err
 	targets = make([]resolve.Target, 0, len(table.Rows))
 
 	for _, row := range table.Rows {
-		if t, ok := targetFromRow(row, col); ok {
+		if t, ok := targetFromRow(row, col, r); ok {
 			targets = append(targets, t)
 		}
 	}
@@ -468,8 +520,8 @@ func parseVOTable(body io.Reader) (targets []resolve.Target, truncated bool, err
 	return targets, table.Truncated, nil
 }
 
-// parseCSV turns a CSV result into targets.
-func parseCSV(body io.Reader) ([]resolve.Target, error) {
+// parseCSV turns a CSV result into release r's targets.
+func parseCSV(body io.Reader, r Release) ([]resolve.Target, error) {
 	reader := csv.NewReader(body)
 
 	header, err := reader.Read()
@@ -498,7 +550,7 @@ func parseCSV(body io.Reader) ([]resolve.Target, error) {
 			return nil, fmt.Errorf("gaia: read CSV: %w", err)
 		}
 
-		if t, ok := targetFromRow(row, col); ok {
+		if t, ok := targetFromRow(row, col, r); ok {
 			targets = append(targets, t)
 		}
 	}
@@ -519,7 +571,7 @@ func parseCSV(body io.Reader) ([]resolve.Target, error) {
 // zero from a map, so the previous form read column zero as though it were the
 // one asked for, and a short row indexed past its end; both are reachable from
 // a service that returns fewer columns than the query named.
-func targetFromRow(row []string, col map[string]int) (resolve.Target, bool) {
+func targetFromRow(row []string, col map[string]int, r Release) (resolve.Target, bool) {
 	cell := func(name string) (string, bool) {
 		i, ok := col[name]
 		if !ok || i >= len(row) {
@@ -545,6 +597,20 @@ func targetFromRow(row []string, col map[string]int) (resolve.Target, bool) {
 		return resolve.Target{}, false
 	}
 
+	// A row of ESA's DR3 cross-match pairs the source with a DR3 one, and is
+	// kept only where ESA calls the pair a probable match: in every other row
+	// the DR3 source is a neighbor, not the same object.
+	var dr3Alias string
+
+	if match, paired := cell("dr3_probable_match"); paired {
+		dr3, _ := cell("dr3_source_id")
+		if !probable(match) || !isNumber(dr3) {
+			return resolve.Target{}, false
+		}
+
+		dr3Alias = "Gaia DR3 " + dr3
+	}
+
 	raDeg, okRA := number("ra")
 	decDeg, okDec := number("dec")
 
@@ -558,16 +624,19 @@ func targetFromRow(row []string, col map[string]int) (resolve.Target, bool) {
 	// The designation is Gaia's own, as its designation column spells it,
 	// and the identity key every other catalog's cross-identification of
 	// the source carries: SIMBAD lists Barnard's star as "Gaia DR3
-	// 4472832130942575872". A bare source ID is in no naming scheme.
+	// 4472832130942575872". A bare source ID is in no naming scheme, and the
+	// same number can name different sources in two releases.
+	designation := "Gaia " + r.String() + " " + id
+
 	t := resolve.Target{
 		ID:          id,
-		Name:        "Gaia DR3 " + id,
-		Designation: "Gaia DR3 " + id,
+		Name:        designation,
+		Designation: designation,
 		Kind:        resolve.KindStar,
 		Coord:       coord.NewICRS(angle.Deg(raDeg), angle.Deg(decDeg)),
 		HasCoord:    true,
-		Epoch:       gaiaDR3Epoch,
-		Catalog:     "Gaia DR3",
+		Epoch:       rowEpoch(r, number),
+		Catalog:     "Gaia " + r.String(),
 	}
 
 	if v, ok := number("pmra"); ok {
@@ -584,6 +653,24 @@ func targetFromRow(row []string, col map[string]int) (resolve.Target, bool) {
 
 	t.AstrometricError = astrometricError(number)
 
+	// DR4 names the solution its astrometry comes from. A binary-star one
+	// places the source at its epoch only, and a caller has to be told.
+	if origin, ok := cell("astrometry_origin"); ok && origin != "" && !linearOrigins[origin] {
+		t.AstrometryModel = origin
+	}
+
+	if dr3Alias != "" {
+		t.Aliases = append(t.Aliases, dr3Alias)
+	}
+
+	// A bright-star solution names the source ESA matched the star to, and
+	// 0 where it matched none.
+	if m, ok := cell("matched_source_id"); ok {
+		if n, err := strconv.ParseUint(m, 10, 64); err == nil && n != 0 {
+			t.Aliases = append(t.Aliases, "Gaia "+r.String()+" "+strconv.FormatUint(n, 10))
+		}
+	}
+
 	// Gaia's own cross-match names the source's Hipparcos-2 and Tycho-2
 	// counterparts, an identity key each that SIMBAD's cross-identifications
 	// carry too.
@@ -595,34 +682,63 @@ func targetFromRow(row []string, col map[string]int) (resolve.Target, bool) {
 		t.Aliases = append(t.Aliases, "TYC "+id)
 	}
 
-	// Johnson V from Gaia G and the BP−RP color.
-	gMag, okG := number("phot_g_mean_mag")
-	if !okG {
-		return t, true
+	if v, ok := johnsonV(r, number); ok {
+		t.VMag, t.HasVMag = v, true
 	}
-
-	if bpRp, okC := number("bp_rp"); okC {
-		// Outside the colors Riello et al. (2021) fitted the relation over,
-		// the cubic extrapolates — several magnitudes adrift by BP−RP = 7 —
-		// and an L dwarf or a carbon star is reported with no V rather than
-		// with an invented one. This used to inline its own copy of the
-		// cubic and apply it at any color (#530).
-		v, ok := magnitude.GaiaGToJohnsonV(gMag, bpRp)
-		if !ok {
-			return t, true
-		}
-
-		t.VMag = v
-		t.HasVMag = true
-
-		return t, true
-	}
-
-	// No color — G stands in for V, within about 0.3 mag for most stars.
-	t.VMag = gMag
-	t.HasVMag = true
 
 	return t, true
+}
+
+// probable reads ESA's verdict on a DR3 cross-match pair, as an archive
+// writes the boolean: "true" in CSV, "T" in a binary VOTable, and 1 where
+// the archive declares it a short, as ARI does.
+func probable(s string) bool {
+	return strings.EqualFold(s, "true") || strings.EqualFold(s, "t") || s == "1"
+}
+
+// rowEpoch is when a row's astrometry holds: its own ref_epoch, a Julian
+// year in TCB, or the release's reference epoch where the row has none. A
+// year outside 2014 to 2026, the years Gaia observed in with one to spare,
+// is no solution's reference epoch, and is not believed.
+func rowEpoch(r Release, number func(string) (float64, bool)) epoch.Time {
+	if y, ok := number("ref_epoch"); ok && y >= 2014 && y <= 2026 {
+		return julianEpoch(y)
+	}
+
+	return r.refEpoch()
+}
+
+// johnsonV is a row's Johnson V by its release's own relation: from G and
+// BP−RP for DR3 (Riello et al. 2021), and from RP and BP−RP for DR4, whose
+// passbands and calibration are new. A row with no color has its G stand in,
+// within about 0.3 mag for most stars.
+//
+// Outside the colors a relation was fitted over its polynomial extrapolates,
+// several magnitudes adrift by BP−RP = 7, so an L dwarf or a carbon star has
+// no V rather than an invented one. This used to inline its own copy of the
+// DR3 cubic and apply it at any color (#530).
+func johnsonV(r Release, number func(string) (float64, bool)) (float64, bool) {
+	g, okG := number("phot_g_mean_mag")
+
+	bpRp, okC := number("bp_rp")
+	if !okC {
+		return g, okG
+	}
+
+	if r == DR4 {
+		rp, okRP := number("phot_rp_mean_mag")
+		if !okRP {
+			return g, okG
+		}
+
+		return magnitude.GaiaDR4ToJohnsonV(rp, bpRp)
+	}
+
+	if !okG {
+		return 0, false
+	}
+
+	return magnitude.GaiaGToJohnsonV(g, bpRp)
 }
 
 // astrometricError reads a row's position and proper-motion errors, in mas
