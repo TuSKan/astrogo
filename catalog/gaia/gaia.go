@@ -51,9 +51,10 @@ type Provider struct {
 // see TestArchivesAgree.
 //
 // Each archive's endpoint has the other two as mirrors, asked in turn when it
-// is not serving: Gaia@AIP falls back to ARI Heidelberg and then ESA, and ESA
-// to Gaia@AIP and then ARI. All three serve the same DR3 tables under the same
-// names, and are asked the same request.
+// is not serving: Gaia@AIP falls back to ESA and then ARI Heidelberg, and ESA
+// to Gaia@AIP and then ARI. Each is asked the same request. ESA and Gaia@AIP
+// serve DR3, and ARI does not: it answers a DR3 query as an unknown table,
+// an answer that ends the fallback, so it is asked last.
 const DefaultEndpoint = remote.GaiaAIP
 
 // New creates a Gaia catalog provider against one archive, reading [DR3]
@@ -91,8 +92,16 @@ func New(endpoint remote.EndpointID, opts ...Option) (*Provider, error) {
 // Endpoint reports which archive this provider queries.
 func (p *Provider) Endpoint() remote.EndpointID { return p.endpoint }
 
-// Name returns the provider identifier.
-func (p *Provider) Name() string { return "gaia" }
+// Name returns the provider identifier: "gaia" reading [DR3] and "gaiadr4"
+// reading [DR4], so a catalog resolver holding both tells their records apart
+// and ranks them.
+func (p *Provider) Name() string {
+	if p.release == DR4 {
+		return "gaiadr4"
+	}
+
+	return "gaia"
+}
 
 // Capabilities returns the set of supported resolution operations.
 func (p *Provider) Capabilities() []resolve.Capability {
