@@ -128,6 +128,16 @@ func (p *Provider) Search(_ context.Context, _ string) ([]resolve.Target, error)
 // returns the first rows it reaches, so a cone holding more sources than the
 // limit would come back as an arbitrary subset of it, as likely from the edge
 // as from the center.
+//
+// Reading [DR4], the answer holds DR4's full solutions for the very bright
+// stars, which gaia_source leaves out. ESA solved them apart, from the
+// observations Gaia made of them in a mode of their own, and published them
+// in bright_source_astrometry without photometry. A source that ESA matched
+// to such a star takes the star's astrometry in place of its own. It keeps
+// its own V, and carries the star's designation as an alias. A star with
+// no such source in the cone is a target of its own, with no V, where its
+// position lies inside the cone. The table's position-only solutions are
+// not read, nor is its row for α Cru B, which places B at A's position.
 func (p *Provider) ConeSearch(ctx context.Context, req resolve.ConeRequest) resolve.SeqIterator[resolve.Target] {
 	limit := req.Limit
 	if limit <= 0 {
@@ -166,7 +176,12 @@ func (p *Provider) ConeSearch(ctx context.Context, req resolve.ConeRequest) reso
 	// The archive and the release are part of the key. Two providers over
 	// one cache would otherwise serve each other's answers, and the whole
 	// point of holding both is to be able to tell them apart.
-	return p.query(ctx, adql, fmt.Sprintf("gaia:%v:cone:%s:%s:%s:%s:%d", p.release, p.endpoint, ra, dec, radius, limit), limit)
+	answer := p.query(ctx, adql, fmt.Sprintf("gaia:%v:cone:%s:%s:%s:%s:%d", p.release, p.endpoint, ra, dec, radius, limit), limit)
+	if p.release != DR4 {
+		return answer
+	}
+
+	return nearest(p.brightened(ctx, answer, inCone(center, req.Radius)), center, limit)
 }
 
 // ResolveIdentifiers returns the sources of the provider's release that ids
@@ -178,7 +193,10 @@ func (p *Provider) ConeSearch(ctx context.Context, req resolve.ConeRequest) reso
 // own cross-match gives as its best neighbor. Reading [DR4], a DR3 source ID
 // names each DR4 source ESA's DR3 cross-match calls its probable match, which
 // carries the DR3 designation as an alias; DR4 cross-matches neither
-// Hipparcos-2 nor Tycho-2, so neither names a DR4 source.
+// Hipparcos-2 nor Tycho-2, so neither names a DR4 source. A DR4 source takes
+// a very bright star's solution as [Provider.ConeSearch] describes, and a
+// DR4 source ID names such a star by its own ID, or by the source ESA
+// matched it to.
 //
 // An identifier in another naming scheme or release names none of them, and
 // when ids hold none of these, no query is made. Each scheme ids hold is
@@ -241,7 +259,19 @@ func (p *Provider) ResolveIdentifiers(ctx context.Context, ids []resolve.Identif
 		queries = append(queries, p.query(ctx, adql, fmt.Sprintf("gaia:%v:ids:%s:%s:%s", p.release, p.endpoint, c.column, in), len(c.list)))
 	}
 
-	return distinctSources(queries)
+	sources := distinctSources(queries)
+	if p.release != DR4 || len(queries) == 0 {
+		return sources
+	}
+
+	asked := make(map[string]bool, len(own))
+	for _, v := range own {
+		asked["Gaia "+p.release.String()+" "+v] = true
+	}
+
+	return p.brightened(ctx, sources, func(b resolve.Target) bool {
+		return asked[b.Designation] || slices.ContainsFunc(b.Aliases, func(a string) bool { return asked[a] })
+	})
 }
 
 // distinctSources yields what each of queries yields, in turn, each source
@@ -631,6 +661,14 @@ func targetFromRow(row []string, col map[string]int, r Release) (resolve.Target,
 
 	if dr3Alias != "" {
 		t.Aliases = append(t.Aliases, dr3Alias)
+	}
+
+	// A bright-star solution names the source ESA matched the star to, and
+	// 0 where it matched none.
+	if m, ok := cell("matched_source_id"); ok {
+		if n, err := strconv.ParseUint(m, 10, 64); err == nil && n != 0 {
+			t.Aliases = append(t.Aliases, "Gaia "+r.String()+" "+strconv.FormatUint(n, 10))
+		}
 	}
 
 	// Gaia's own cross-match names the source's Hipparcos-2 and Tycho-2
