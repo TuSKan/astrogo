@@ -350,5 +350,45 @@ func TestGetFileComparesSizesWithoutARecordedETag(t *testing.T) {
 	}
 }
 
+// TestEachTestStartsWithNoSilentHost: what the default client remembers about
+// a host that gave no answer is forgotten when a test begins and when it ends.
+// A test server that never answered was remembered for the cooldown, and a
+// later test whose server the system gave the same port had its requests
+// refused unasked: the source-errs case above failed in CI, its server asked
+// 0 times.
+func TestEachTestStartsWithNoSilentHost(t *testing.T) {
+	const host = "http://127.0.0.1:1"
+
+	remember := func() {
+		c := Default()
+
+		c.noAnswerMu.Lock()
+		defer c.noAnswerMu.Unlock()
+
+		c.noAnswer[host] = noAnswer{at: time.Now(), err: errEarlier}
+	}
+
+	t.Run("left by a test that cleans nothing", func(*testing.T) { remember() })
+
+	t.Run("forgotten when a test begins", func(t *testing.T) {
+		cleanRemoteState(t)
+
+		if err := Default().answering(host); err != nil {
+			t.Errorf("a host an earlier test left silent is refused: %v", err)
+		}
+	})
+
+	t.Run("left by a test that cleans up", func(t *testing.T) {
+		cleanRemoteState(t)
+		remember()
+	})
+
+	t.Run("forgotten when that test ended", func(t *testing.T) {
+		if err := Default().answering(host); err != nil {
+			t.Errorf("a host the previous test left silent is refused: %v", err)
+		}
+	})
+}
+
 // errRefusedHere is the reason this file's refusing policy gives.
 var errRefusedHere = errors.New("refused by this test's policy")
