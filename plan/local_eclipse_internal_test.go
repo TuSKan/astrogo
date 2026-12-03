@@ -584,3 +584,17 @@ func TestLocalSolarEclipseReturnsLateErrors(t *testing.T) {
 		t.Errorf("failing the last of %d calls: err %v, want errLocalTest as the Sun's highest", *counting.calls, err)
 	}
 }
+
+// TestLocalSolarEclipseRefusesANonFiniteEclipse: the site's context is built
+// at the eclipse's instant, and a non-finite one is refused there.
+func TestLocalSolarEclipseRefusesANonFiniteEclipse(t *testing.T) {
+	t.Parallel()
+
+	site := mustLocalSite(t, "Dallas", 32.78, -96.8, 150)
+	e := EclipseEvent{Time: epoch.FromJD(math.NaN(), epoch.UTC)}
+
+	_, _, err := localSolarEclipse(e, site, eph.Default())
+	if !errors.Is(err, coord.ErrNotFinite) || !strings.HasPrefix(err.Error(), "the site's context: ") {
+		t.Errorf("eclipse at JD NaN: err %v, want coord.ErrNotFinite as the site's context", err)
+	}
+}
