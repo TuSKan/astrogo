@@ -209,6 +209,65 @@ func AcquireLock(ctx context.Context, fsys fs.FS, cacheKey string, staleAfter ti
 	}
 }
 
+// TryLock takes the lock [AcquireLock] takes on cacheKey, but only when no live
+// holder has it: ok is false, with a nil error, when one does, and nothing
+// waits. A lock object that is there but cannot be looked at is an error. A lock older than 30 minutes, the longest any AcquireLock caller
+// honors one, is a crashed holder's and is taken over. Call release exactly
+// once when ok is true.
+//
+// It is for work that must not overlap a download of cacheKey and has no
+// reason to wait for one, such as removing what the download would write.
+//
+// Only the lock object excludes, not AcquireLock's in-process layer, which is
+// keyed by cacheKey alone: through it a download of the same key into another
+// filesystem would refuse this one. Nothing is lost, since that layer exists to
+// make waiting cancellable and TryLock does not wait. An AcquireLock caller
+// in this process that reaches the lock object after TryLock waits for it, as
+// it waits for another process.
+func TryLock(ctx context.Context, fsys fs.FS, cacheKey string) (release func(), ok bool, err error) {
+	lockKey := cacheKey + ".lock"
+
+	xfs, isExcl := WithContext(ctx, fsys).(CreateExclFS)
+	if !isExcl {
+		return nil, false, fmt.Errorf("remote: lock %s: %w", lockKey, ErrNoExclusiveCreate)
+	}
+
+	// Twice at most: once, and once more after a lock that was stale, or was
+	// released between the two calls, is gone.
+	for range 2 {
+		w, cerr := xfs.CreateExcl(lockKey)
+
+		switch {
+		case cerr == nil:
+			if closeErr := w.Close(); closeErr != nil {
+				return nil, false, fmt.Errorf("remote: create lock %s: %w", lockKey, closeErr)
+			}
+
+			return func() { _ = Remove(context.WithoutCancel(ctx), fsys, lockKey) }, true, nil
+
+		case !errors.Is(cerr, fs.ErrExist):
+			return nil, false, fmt.Errorf("remote: create lock %s: %w", lockKey, cerr)
+		}
+
+		info, serr := fs.Stat(WithContext(ctx, fsys), lockKey)
+		if errors.Is(serr, fs.ErrNotExist) {
+			continue
+		}
+
+		if serr != nil {
+			return nil, false, fmt.Errorf("remote: stat lock %s: %w", lockKey, serr)
+		}
+
+		if time.Since(info.ModTime()) <= staleLockAge {
+			break
+		}
+
+		_ = Remove(ctx, fsys, lockKey)
+	}
+
+	return nil, false, nil
+}
+
 // PartialKey names the in-progress body for cacheKey.
 func PartialKey(cacheKey string) string { return cacheKey + ".part" }
 
@@ -522,4 +581,68 @@ func IsStagingName(name string) bool {
 	}
 
 	return false
+}
+
+// StagingOwner returns the cache key a bookkeeping object ([IsStagingName])
+// belongs to, and any other name unchanged. Every suffix this package appends
+// comes off: the lock, the partial and resumed bodies, the recorded ETag, and
+// the local backend's write staging, "<name>.astrogo-<pid>-<seq>.part", so
+// "k.part.etag" and "k.part.astrogo-12-3.part" both belong to "k".
+func StagingOwner(name string) string {
+	if !IsStagingName(name) {
+		return name
+	}
+
+	dir, base := path.Split(name)
+	owner := strings.TrimSuffix(trimWriteStaging(base), SourceETagSuffix)
+
+	for _, suffix := range []string{".lock", ".part", ".resume"} {
+		if trimmed, ok := strings.CutSuffix(owner, suffix); ok {
+			owner = trimmed
+
+			break
+		}
+	}
+
+	if owner == "" {
+		return name
+	}
+
+	return dir + owner
+}
+
+// trimWriteStaging removes the suffix [stagingName] appends, when base ends
+// with one.
+func trimWriteStaging(base string) string {
+	rest, ok := strings.CutSuffix(base, ".part")
+	if !ok {
+		return base
+	}
+
+	i := strings.LastIndex(rest, ".astrogo-")
+	if i <= 0 {
+		return base
+	}
+
+	pid, seq, ok := strings.Cut(rest[i+len(".astrogo-"):], "-")
+	if !ok || !allDigits(pid) || !allDigits(seq) {
+		return base
+	}
+
+	return rest[:i]
+}
+
+// allDigits reports whether s is a non-empty run of ASCII digits.
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+
+	return true
 }
