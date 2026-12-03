@@ -14,6 +14,11 @@ on:
   # No path filters: every PR must report the check the ruleset requires.
   pull_request:
     branches: [main]
+    # edited for a pull request moved onto main: when a stacked PR's parent
+    # merges, GitHub retargets it without a push, and with no run here it
+    # has no result for the ruleset and cannot merge. Any other edit, a
+    # title or a body, skips the job below.
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
   schedule:
@@ -26,7 +31,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: codeql-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  # An edit that leaves the base alone gets a group of its own, so the run
+  # it starts, which does nothing, cannot cancel an analysis in progress.
+  group: codeql-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}${{ github.event.action == 'edited' && github.event.changes.base == null && format('-edit-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -34,6 +41,8 @@ jobs:
     # Keep these names: they match default setup's, which the ruleset and
     # the alert history were built against.
     name: Analyze (${{ matrix.language }})
+    # Every event but an edit that left the base alone.
+    if: github.event.action != 'edited' || github.event.changes.base != null
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
