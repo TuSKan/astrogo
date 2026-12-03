@@ -319,7 +319,7 @@ func compareWithUSNO(t *testing.T, prov eph.Provider) usnoResiduals {
 
 		w := plan.Window{Start: maxUTC.Add(unit.Hours(-6)), End: maxUTC.Add(unit.Hours(6))}
 
-		got, err := plan.LocalSolarEclipses(w, site, prov)
+		got, err := plan.LocalSolarEclipses(site, w, prov)
 		if err != nil {
 			t.Fatalf("%s: %v", row.label, err)
 		}
@@ -521,7 +521,7 @@ func TestLocalSolarEclipsesNoneWhereUSNOSeesNone(t *testing.T) {
 
 	day := epoch.Date(2024, time.April, 8, 0, 0, 0, 0, time.UTC)
 
-	got, err := plan.LocalSolarEclipses(plan.Window{Start: day, End: day.Add(unit.Days(1))}, sydney, nil)
+	got, err := plan.LocalSolarEclipses(sydney, plan.Window{Start: day, End: day.Add(unit.Days(1))}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -553,7 +553,7 @@ func TestLocalSolarEclipsesLeavesOutEclipsesTheSiteMisses(t *testing.T) {
 		t.Fatalf("SolarEclipses in 2026: %d, want 2", len(global))
 	}
 
-	got, err := plan.LocalSolarEclipses(year, burgos, nil)
+	got, err := plan.LocalSolarEclipses(burgos, year, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -586,7 +586,7 @@ func TestLocalSolarEclipsesKeepsTheMaximumInTheWindow(t *testing.T) {
 
 	day := epoch.Date(2024, time.April, 8, 0, 0, 0, 0, time.UTC)
 
-	all, err := plan.LocalSolarEclipses(plan.Window{Start: day, End: day.Add(unit.Days(1))}, dallas, nil)
+	all, err := plan.LocalSolarEclipses(dallas, plan.Window{Start: day, End: day.Add(unit.Days(1))}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -609,7 +609,7 @@ func TestLocalSolarEclipsesKeepsTheMaximumInTheWindow(t *testing.T) {
 		{"ending at the maximum", plan.Window{Start: day, End: e.Maximum.Time}, 1},
 		{"starting at the maximum", plan.Window{Start: e.Maximum.Time, End: day.Add(unit.Days(1))}, 1},
 	} {
-		got, err := plan.LocalSolarEclipses(c.w, dallas, nil)
+		got, err := plan.LocalSolarEclipses(dallas, c.w, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
@@ -628,7 +628,7 @@ func TestLocalSolarEclipsesNilSiteAndProvider(t *testing.T) {
 	day := epoch.Date(2024, time.April, 8, 0, 0, 0, 0, time.UTC)
 	w := plan.Window{Start: day, End: day.Add(unit.Days(1))}
 
-	if _, err := plan.LocalSolarEclipses(w, nil, nil); !errors.Is(err, plan.ErrNilSite) {
+	if _, err := plan.LocalSolarEclipses(nil, w, nil); !errors.Is(err, plan.ErrNilSite) {
 		t.Errorf("nil site: err %v, want ErrNilSite", err)
 	}
 
@@ -637,12 +637,12 @@ func TestLocalSolarEclipsesNilSiteAndProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	byNil, err := plan.LocalSolarEclipses(w, dallas, nil)
+	byNil, err := plan.LocalSolarEclipses(dallas, w, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	byDefault, err := plan.LocalSolarEclipses(w, dallas, eph.Default())
+	byDefault, err := plan.LocalSolarEclipses(dallas, w, eph.Default())
 	if err != nil {
 		t.Fatal(err)
 	}

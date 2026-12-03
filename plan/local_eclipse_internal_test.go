@@ -314,7 +314,7 @@ func TestLocalSolarEclipseLeavesOutOneBelowTheHorizon(t *testing.T) {
 
 	day := Window{Start: epoch.Date(2021, time.June, 10, 0, 0, 0, 0, time.UTC), End: epoch.Date(2021, time.June, 11, 0, 0, 0, 0, time.UTC)}
 
-	got, err := LocalSolarEclipses(day, site, nil)
+	got, err := LocalSolarEclipses(site, day, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +333,7 @@ func TestLocalSolarEclipsesWrapsEachStage(t *testing.T) {
 	site := mustLocalSite(t, "Dallas", 32.78, -96.8, 150)
 	day := Window{Start: epoch.Date(2024, time.April, 8, 0, 0, 0, 0, time.UTC), End: epoch.Date(2024, time.April, 9, 0, 0, 0, 0, time.UTC)}
 
-	all, err := LocalSolarEclipses(day, site, nil)
+	all, err := LocalSolarEclipses(site, day, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +363,7 @@ func TestLocalSolarEclipsesWrapsEachStage(t *testing.T) {
 		prov := c.prov
 		prov.Provider = eph.Default()
 
-		_, err := LocalSolarEclipses(day, site, prov)
+		_, err := LocalSolarEclipses(site, day, prov)
 		if !errors.Is(err, errLocalTest) {
 			t.Errorf("failing %s: err %v, want errLocalTest", c.name, err)
 
@@ -416,7 +416,7 @@ func TestLocalContactPointsLieOnBothLimbs(t *testing.T) {
 		site := mustLocalSite(t, c.name, c.lat, c.lon, c.h)
 		start := epoch.Date(c.year, c.month, c.day, 0, 0, 0, 0, time.UTC)
 
-		got, err := LocalSolarEclipses(Window{Start: start, End: start.Add(unit.Days(1))}, site, nil)
+		got, err := LocalSolarEclipses(site, Window{Start: start, End: start.Add(unit.Days(1))}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -540,7 +540,7 @@ func TestLocalSolarEclipseReturnsLateErrors(t *testing.T) {
 	dallas := mustLocalSite(t, "Dallas", 32.78, -96.8, 150)
 	day := Window{Start: epoch.Date(2024, time.April, 8, 0, 0, 0, 0, time.UTC), End: epoch.Date(2024, time.April, 9, 0, 0, 0, 0, time.UTC)}
 
-	all, err := LocalSolarEclipses(day, dallas, nil)
+	all, err := LocalSolarEclipses(dallas, day, nil)
 	if err != nil || len(all) != 1 {
 		t.Fatalf("Dallas on 2024-04-08: %d eclipses, %v", len(all), err)
 	}

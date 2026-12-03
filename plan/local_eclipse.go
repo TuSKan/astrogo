@@ -103,7 +103,7 @@ var localEclipseSolver = Solver{Tolerance: unit.Seconds(0.001), MaxIter: 100}
 // 0.2722810, its mean radius less the depth of its limb valleys, for
 // totality and annularity. The Moon's limb is taken as smooth, which its
 // mountains and valleys make real contacts differ from by a second or two.
-func LocalSolarEclipses(w Window, site *Site, prov eph.Provider) ([]LocalSolarEclipse, error) {
+func LocalSolarEclipses(site *Site, w Window, prov eph.Provider) ([]LocalSolarEclipse, error) {
 	if site == nil {
 		return nil, ErrNilSite
 	}
