@@ -30,9 +30,25 @@ func cleanRemoteState(t *testing.T) {
 	t.Cleanup(func() {
 		SetDataDir("")
 		Reset()
+		forgetSilentHosts()
 	})
 
+	forgetSilentHosts()
 	SetDataDir(testutil.FileURL(t, t.TempDir()))
+}
+
+// forgetSilentHosts clears what the default client remembers about hosts that
+// gave no answer, which Reset leaves alone. The memory is keyed by host and
+// port, and a test server that never answers is remembered for the cooldown,
+// so a later test whose server the system gave the same port was refused
+// without its server being asked.
+func forgetSilentHosts() {
+	c := Default()
+
+	c.noAnswerMu.Lock()
+	defer c.noAnswerMu.Unlock()
+
+	clear(c.noAnswer)
 }
 
 // writeFakeSource is fakeSource (see resume_test.go) minus the return
