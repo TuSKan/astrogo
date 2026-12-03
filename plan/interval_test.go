@@ -80,6 +80,9 @@ func intervalSearches(t *testing.T) map[string]func(start, end epoch.Time) error
 		"MoonPhases":    func(s, e epoch.Time) error { return errOf(plan.MoonPhases(plan.Window{Start: s, End: e}, prov)) },
 		"LunarEclipses": func(s, e epoch.Time) error { return errOf(plan.LunarEclipses(plan.Window{Start: s, End: e}, prov)) },
 		"SolarEclipses": func(s, e epoch.Time) error { return errOf(plan.SolarEclipses(plan.Window{Start: s, End: e}, prov)) },
+		"LocalSolarEclipses": func(s, e epoch.Time) error {
+			return errOf(plan.LocalSolarEclipses(plan.Window{Start: s, End: e}, site, prov))
+		},
 		"RankObservable": func(s, e epoch.Time) error {
 			return errOf(planner.RankObservable([]plan.Observable{star}, plan.Window{Start: s, End: e}))
 		},
