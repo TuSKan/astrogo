@@ -2,8 +2,10 @@ package coord
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/TuSKan/astrogo/constants"
+	"github.com/TuSKan/astrogo/epoch"
 	"github.com/TuSKan/astrogo/internal/gofaext"
 	"github.com/TuSKan/astrogo/unit"
 	"github.com/TuSKan/astrogo/vector"
@@ -37,9 +39,11 @@ import (
 // comparing against another implementation's correction).
 //
 // This is the projection alone and is deliberately still classical: no
-// relativity enters here. [Context.ObserverFrameShift] carries the observer's
-// own clock, and [Context.BarycentricRadialVelocity] composes the two, which
-// is the function to reach for unless the raw projection is what is wanted.
+// relativity enters here, and target is the fixed direction it gives, at its
+// catalog epoch for a star with kinematics. [Context.ObserverFrameShift]
+// carries the observer's own clock, and [Context.BarycentricRadialVelocity]
+// composes the two with what the target's motion adds, which is the function
+// to reach for unless the raw projection is what is wanted.
 func (ctx *Context) BarycentricRVCorrection(target ICRS) unit.Velocity {
 	return unit.KmPerSec(ctx.BarycentricVelocity().Dot(target.ToUnitVector()))
 }
@@ -60,11 +64,11 @@ var lightSpeedKmPerSec = constants.SI2019.SpeedOfLight.Value / 1000.0
 //	rvBarycentric = rvObserved + corr + rvObserved·corr/c
 //
 // The third term is what adding drops. It is not a refinement: at a
-// correction of 30 km/s it reaches 4.66 m/s — the size of every
-// relativistic term this package documents itself as omitting, combined —
-// once the target's own velocity passes 46.6 km/s, and 30 m/s for a halo
-// star at 300 km/s. For the Sun-like targets most catalogs hold it is
-// well under a meter per second, which is why it can sit unnoticed.
+// correction of 30 km/s it reaches 4.66 m/s — the size of the observer's
+// three relativistic terms combined — once the target's own velocity passes
+// 46.6 km/s, and 30 m/s for a halo star at 300 km/s. For the Sun-like
+// targets most catalogs hold it is well under a meter per second, which is
+// why it can sit unnoticed.
 //
 // It sat unnoticed here. [Context.BarycentricRVCorrection]'s own doc
 // comment gave the additive form as the way to use it, and the 175-case
@@ -74,25 +78,58 @@ var lightSpeedKmPerSec = constants.SI2019.SpeedOfLight.Value / 1000.0
 // composes the shifts at ±300 km/s as well. Astropy documents the same
 // three-term formula for the same reason.
 //
-// The correction itself is unchanged and still classical: this fixes how
-// it composes, not what it contains. See [Context.BarycentricRVCorrection]
-// for the terms that remain unimplemented.
+// # What the correction contains
+//
+// It is Wright & Eastman's (2014) Eq. 28, the correction their algorithm
+// computes to 1 cm/s, with every term the target's data allows:
+//
+//   - The observer's velocity on the line of sight, as
+//     [Context.BarycentricRVCorrection] projects it.
+//   - The observer's clock, [Context.ObserverFrameShift].
+//   - The Shapiro delay: the Sun's gravity slows the light by an amount that
+//     changes as Earth moves around it. Under 4 mm/s for a target more than
+//     18° from the Sun, so for anything observed at night, and growing as a
+//     target nears the Sun.
+//
+// A target with kinematics ([NewICRSWithKinematics]) adds what depends on
+// where the star is and how it moves:
+//
+//   - The line of sight is to where the star is now, moved by its proper
+//     motion since the catalog epoch, and seen from the observer rather than
+//     the barycenter, so its parallax turns it too. The time since the epoch
+//     is taken when the light reaches the barycenter, up to 499 s from when
+//     it reaches the observer. For Barnard's star with a J2000.0 entry,
+//     observed in 2026, the proper motion alone moves the projection by up
+//     to 19 m/s.
+//   - The radial velocity is referred to the star's direction at its catalog
+//     epoch, which is the convention of Wright & Eastman, barycorrpy and
+//     TEMPO. Over time, a star's constant space velocity turns toward the
+//     line of sight, or away from it. This secular acceleration is taken
+//     out, so a star moving uniformly reads constant over decades. It
+//     reaches 4.5 m/s per year for Barnard's star.
+//   - Their light-travel term, Eq. 18, which comes with the secular
+//     acceleration: 4.5 cm/s for Barnard's star over those 27 years, and
+//     under half a millimeter per second for τ Ceti over the same span.
+//
+// The star's distance comes from its parallax. A star with no positive
+// parallax has no distance, so its proper motion turns the line of sight
+// and nothing else is applied: its secular acceleration and light-travel
+// term are left out.
+//
+// A star's own orbital motion, a planet's reflex or a binary's, cannot be
+// corrected for, since it is what a radial velocity measures. It enters
+// Wright & Eastman's formula only through terms under 1 cm/s.
 func (ctx *Context) BarycentricRadialVelocity(target ICRS, rvObserved unit.Velocity) (unit.Velocity, error) {
-	corr := ctx.BarycentricRVCorrection(target).KmPerSec()
-	observed := rvObserved.KmPerSec()
-
-	shift, err := ctx.ObserverFrameShift()
+	zB, err := ctx.barycentricShift(target)
 	if err != nil {
 		return 0, err
 	}
 
-	// Three shifts compose, so the result is c[(1+z1)(1+z2)(1+z3) - 1] with
-	// z = rv/c. Expanded rather than written as that product, because both
-	// velocities are ~1e-4 c and the bracket would cancel fifteen digits
-	// against 1 before c multiplied the residue back up.
-	classical := observed + corr + observed*corr/lightSpeedKmPerSec
+	// The measured shift and the correction compose, (1+z) = (1+z_meas)(1+z_B),
+	// written out so the bracket never cancels against 1.
+	observed := rvObserved.KmPerSec()
 
-	return unit.KmPerSec(classical + shift*(lightSpeedKmPerSec+classical)), nil
+	return unit.KmPerSec(observed + zB*(lightSpeedKmPerSec+observed)), nil
 }
 
 // ObservedRadialVelocity returns the topocentric radial velocity an
@@ -103,25 +140,149 @@ func (ctx *Context) BarycentricRadialVelocity(target ICRS, rvObserved unit.Veloc
 // are already barycentric, so applying BarycentricRVCorrection to one
 // directly double-corrects by up to ~60 km/s peak-to-peak.
 //
-// Inverting rvBarycentric = rvObserved·(1 + corr/c) + corr:
+// With z_B the correction BarycentricRadialVelocity applies, inverting
+// (1 + rvBarycentric/c) = (1 + rvObserved/c)(1 + z_B):
 //
-//	rvObserved = (rvBarycentric - corr) / (1 + corr/c)
+//	rvObserved = (rvBarycentric - c·z_B) / (1 + z_B)
 //
 // which is exact rather than a series, so the round trip closes to
 // floating-point precision at any radial velocity.
+//
+// For a target with kinematics, rvBarycentric is referred to the star's
+// direction at its catalog epoch, as a catalog's radial velocity is. The
+// result therefore includes the secular acceleration since that epoch: the
+// change a constant space velocity makes in the radial velocity as the star
+// moves across the sky.
 func (ctx *Context) ObservedRadialVelocity(target ICRS, rvBarycentric unit.Velocity) (unit.Velocity, error) {
-	corr := ctx.BarycentricRVCorrection(target).KmPerSec()
+	zB, err := ctx.barycentricShift(target)
+	if err != nil {
+		return 0, err
+	}
 
+	return unit.KmPerSec((rvBarycentric.KmPerSec() - zB*lightSpeedKmPerSec) / (1 + zB)), nil
+}
+
+// barycentricShift is z_B, the redshift that refers a measured one to the
+// solar system barycenter, (1+z_true) = (1+z_meas)(1+z_B): Wright & Eastman's
+// (2014) Eq. 28,
+//
+//	1+z_B = (1+shift)(1+β⊕·ρ̂)(1+β_s·r̂₀)/(1+β_s·ρ̂) − z_LT − z_SD
+//
+// with shift the observer's clock, [Context.ObserverFrameShift], β⊕ the
+// observer's barycentric velocity and β_s the star's, in units of c.
+func (ctx *Context) barycentricShift(target ICRS) (float64, error) {
 	shift, err := ctx.ObserverFrameShift()
 	if err != nil {
 		return 0, err
 	}
 
-	// Undo the observer's own frame first, then the projection, in the
-	// reverse order BarycentricRadialVelocity applied them.
-	classical := (rvBarycentric.KmPerSec() - shift*lightSpeedKmPerSec) / (1 + shift)
+	rho, q, zLT := ctx.lineOfSight(target)
 
-	return unit.KmPerSec((classical - corr) / (1 + corr/lightSpeedKmPerSec)), nil
+	beta := vector.V3(ctx.astrom.V[0], ctx.astrom.V[1], ctx.astrom.V[2])
+	a := beta.Dot(rho)
+
+	// (1+a)(1+shift)(1+q) − 1 multiplied out: a is ~1e-4 and the others
+	// smaller, and the product written as such would cancel against the 1.
+	return a + shift + q + a*shift + a*q + shift*q + a*shift*q - zLT - ctx.shapiroShift(rho), nil
+}
+
+// lineOfSight returns ρ̂, the unit vector from the observer to where target
+// is now, and the two terms of Wright & Eastman's (2014) Eq. 28 that the
+// star's own motion contributes: q = (1+β_s·r̂₀)/(1+β_s·ρ̂) − 1, the ratio that
+// refers its radial velocity to its catalog direction r̂₀, and z_LT, their
+// Eq. 18.
+//
+// A target without kinematics is a fixed direction: ρ̂ is r̂₀ and both terms
+// are zero.
+func (ctx *Context) lineOfSight(target ICRS) (rho vector.Vec3, q, zLT float64) {
+	r0hat := target.ToUnitVector()
+	if !target.hasKinematics {
+		return r0hat, 0, 0
+	}
+
+	// The proper motion on the east and north unit vectors at r̂₀ (their Eqs.
+	// 14 to 17), in radians per Julian year. Written from the right ascension
+	// directly, which is ẑ×r̂₀/|ẑ×r̂₀| everywhere that is defined and stays
+	// defined at a pole.
+	ra, dec := target.ra.Radians(), target.dec.Radians()
+	sinRA, cosRA := math.Sincos(ra)
+	sinDec, cosDec := math.Sincos(dec)
+	east := vector.V3(-sinRA, cosRA, 0)
+	north := vector.V3(-sinDec*cosRA, -sinDec*sinRA, cosDec)
+	mu := east.MulScalar(target.pmRA.Radians()).Add(north.MulScalar(target.pmDec.Radians()))
+
+	from := target.epoch
+	if from.IsZero() {
+		from = epoch.J2000()
+	}
+
+	now1, now2 := ctx.t.TT().JDParts()
+	ep1, ep2 := from.TT().JDParts()
+
+	// The star's motion is propagated in astronomical units and Julian years.
+	auMeters := constants.IAU.AstronomicalUnit.Value
+	cAUPerYear := constants.SI2019.SpeedOfLight.Value * julianYearSeconds / auMeters
+	observer := vector.V3(ctx.astrom.Eb[0], ctx.astrom.Eb[1], ctx.astrom.Eb[2])
+
+	// Years since the epoch, when this light reaches the barycenter: later than
+	// it reaches the observer by the observer's offset toward the star, at
+	// most 499 s.
+	dt := ((now1-ep1)+(now2-ep2))/365.25 + observer.Dot(r0hat)/cAUPerYear
+
+	parallax := target.parallax.Radians()
+	if parallax <= 0 {
+		if mu.Norm() == 0 {
+			return r0hat, 0, 0
+		}
+
+		// No distance: the proper motion turns the direction, and the terms
+		// that need the star's distance or its velocity cannot be had.
+		return r0hat.Add(mu.MulScalar(dt)).Unit(), 0, 0
+	}
+
+	// Their Eqs. 12 and 13: the star's space velocity, in AU per Julian year,
+	// and where it is now.
+	r0 := 1 / parallax
+	vr := target.rv.KmPerSec() * 1000 * julianYearSeconds / auMeters
+	velocity := mu.MulScalar(r0).Add(r0hat.MulScalar(vr))
+	star := r0hat.MulScalar(r0).Add(velocity.MulScalar(dt))
+
+	rho = star.Sub(observer).Unit()
+
+	// β_s·r̂₀ − β_s·ρ̂ as one projection onto r̂₀ − ρ̂, which is small, so the
+	// difference is not left to cancel.
+	betaS := velocity.MulScalar(1 / cAUPerYear)
+	q = betaS.Dot(r0hat.Sub(rho)) / (1 + betaS.Dot(rho))
+
+	zLT = vr * r0 * mu.Dot(mu) * dt / (cAUPerYear * cAUPerYear)
+
+	return rho, q, zLT
+}
+
+// shapiroShift is z_SD, the Shapiro delay's redshift: the Sun's gravity
+// delays light passing it by −(2GM☉/c³)·ln(1 − r̂☉·ρ̂), r̂☉ the direction from
+// the observer to the Sun, and the delay changes as the observer moves.
+//
+// This is the derivative Wright & Eastman (2014) write as their Eq. 26,
+// evaluated with the Sun where it is rather than at the barycenter, as their
+// Eq. 27 approximates it.
+func (ctx *Context) shapiroShift(rho vector.Vec3) float64 {
+	fromSun := vector.V3(ctx.astrom.Eh[0], ctx.astrom.Eh[1], ctx.astrom.Eh[2])
+
+	cosine := fromSun.Dot(rho)
+	if 1+cosine == 0 {
+		// The line of sight through the Sun's center, where the derivative's
+		// numerator vanishes with its denominator.
+		return 0
+	}
+
+	c := constants.SI2019.SpeedOfLight.Value
+	schwarzschild := 2 * constants.Ephemeris.SunGravitationalParameter.Value / (c * c)
+
+	beta := vector.V3(ctx.astrom.V[0], ctx.astrom.V[1], ctx.astrom.V[2])
+	across := rho.Sub(fromSun.MulScalar(cosine))
+
+	return -schwarzschild / (ctx.astrom.Em * constants.IAU.AstronomicalUnit.Value) * beta.Dot(across) / (1 + cosine)
 }
 
 // HeliocentricRVCorrection is [Context.BarycentricRVCorrection], but
@@ -244,11 +405,9 @@ func (ctx *Context) TopocentricRadialVelocity(posAU, velAUPerDay vector.Vec3) un
 // which is why a classical projection served for so long. They matter for an
 // absolute velocity, and for agreeing with anyone else's absolute velocity.
 //
-// The terms omitted from even this are the ones that depend on the target
-// rather than the observer: the light-travel time to the barycenter, and the
-// target's own proper motion and parallax changing the line of sight over the
-// crossing. Those need the target's distance and epoch, which a bare ICRS
-// direction does not carry.
+// The terms that depend on the target rather than the observer, its proper
+// motion and parallax turning the line of sight, its own velocity and the
+// Shapiro delay, are [Context.BarycentricRadialVelocity]'s.
 func (ctx *Context) ObserverFrameShift() (float64, error) {
 	c := constants.SI2019.SpeedOfLight.Value // m/s
 

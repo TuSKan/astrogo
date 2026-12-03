@@ -7,8 +7,10 @@ import (
 
 	"github.com/TuSKan/astrogo/angle"
 	"github.com/TuSKan/astrogo/atmosphere"
+	"github.com/TuSKan/astrogo/constants"
 	"github.com/TuSKan/astrogo/coord"
 	"github.com/TuSKan/astrogo/epoch"
+	"github.com/TuSKan/astrogo/internal/gofaext"
 	"github.com/TuSKan/astrogo/internal/testutil"
 	"github.com/TuSKan/astrogo/unit"
 	"github.com/TuSKan/astrogo/vector"
@@ -27,6 +29,34 @@ func equatorSite(t *testing.T) *coord.Geodetic {
 }
 
 var noRefraction = atmosphere.Refraction{Pressure: 0}
+
+// shapiroRedshift is the Shapiro delay's redshift for target from ctx, the
+// rate of −(2GM☉/c³)·ln(1 + ĥ·ρ̂) as the observer moves: ĥ from SOFA's epv00
+// heliocentric Earth plus the observer's offset, rather than from the
+// Context's own astrometry.
+func shapiroRedshift(t *testing.T, ctx *coord.Context, target coord.ICRS) float64 {
+	t.Helper()
+
+	d1, d2 := ctx.Time().TDB().JDParts()
+
+	pvh, _, status := gofaext.Epv00(d1, d2)
+	if status < 0 {
+		t.Fatalf("Epv00: status %d", status)
+	}
+
+	fromSun := vector.V3(pvh[0][0], pvh[0][1], pvh[0][2]).Add(ctx.ObsVec())
+	h := fromSun.Unit()
+	rho := target.ToUnitVector()
+
+	const c = 299792458.0
+
+	beta := ctx.BarycentricVelocity().MulScalar(1e3 / c)
+	cosine := h.Dot(rho)
+	schwarzschild := 2 * constants.Ephemeris.SunGravitationalParameter.Value / (c * c)
+
+	return -schwarzschild / (fromSun.Norm() * constants.IAU.AstronomicalUnit.Value) *
+		beta.Dot(rho.Sub(h.MulScalar(cosine))) / (1 + cosine)
+}
 
 // TestBarycentricRVCorrection_BoundedByEarthPlusSiteSpeed checks
 // |correction| never exceeds Earth's orbital speed (~29.8 km/s) plus a
@@ -311,6 +341,10 @@ func TestObservedRadialVelocity_RoundTripsWithBarycentricRVCorrection(t *testing
 // three-term form the implementation uses — means a sign slip or a dropped
 // term in either expression fails the test.
 //
+// The Shapiro delay changes the light's arrival rate as the observer moves,
+// and enters as a term subtracted from the observer's factors,
+// (1+z) = (1+z1)[(1+z2)(1+z3) − z_SD]: under a millimeter per second here.
+//
 // The tolerance is 1e-9 km/s, a micrometer per second, and it is set by the
 // *reference* expression rather than by the code under test. Both velocities
 // are of order 1e-4 c, so the bracket (1+a)(1+b)-1 subtracts two numbers that
@@ -345,7 +379,7 @@ func TestBarycentricRadialVelocity_ComposesRedshiftsMultiplicatively(t *testing.
 			shift, serr := ctx.ObserverFrameShift()
 			testutil.AssertNoError(t, serr)
 
-			want := c * ((1+rvObserved/c)*(1+corr/c)*(1+shift) - 1)
+			want := c * ((1+rvObserved/c)*((1+corr/c)*(1+shift)-shapiroRedshift(t, ctx, target)) - 1)
 
 			got, err := ctx.BarycentricRadialVelocity(target, unit.KmPerSec(rvObserved))
 			testutil.AssertNoError(t, err)
@@ -411,7 +445,11 @@ func TestBarycentricRadialVelocity_ExceedsTheAdditiveFormByTheDocumentedAmount(t
 		classical := tc.rvObserved + corr + tc.rvObserved*corr/c
 		frameMPerS := shift * (c + classical) * 1e3
 
-		gapMPerS := (exact.KmPerSec()-additive)*1e3 - frameMPerS
+		// The Shapiro delay's term, under a millimeter per second here, comes
+		// out the same way.
+		shapiroMPerS := -shapiroRedshift(t, ctx, target) * (c + tc.rvObserved) * 1e3
+
+		gapMPerS := (exact.KmPerSec()-additive)*1e3 - frameMPerS - shapiroMPerS
 		wantMPerS := tc.rvObserved * corr / c * 1e3
 
 		t.Logf("rv %+7.1f km/s (%s): composition term %+8.2f m/s, frame shift %+.2f",

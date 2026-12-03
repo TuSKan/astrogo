@@ -135,7 +135,9 @@ func TestRVCorrectionAgainstHorizons(t *testing.T) {
 	cMS := constants.SI2019.SpeedOfLight.Value
 	cKmS := cMS / 1e3
 
-	var shiftWorst, composeWorst float64
+	var shiftWorst, composeWorst, shapiroLargest float64
+
+	var shapiroWhere string
 
 	shifts := make([]float64, 0, len(referenceSites)*len(referenceEpochs))
 
@@ -194,6 +196,11 @@ func TestRVCorrectionAgainstHorizons(t *testing.T) {
 				bary.Add(metrology.Sample{Error: gotBary - wantBary, Label: label, Context: context})
 				helio.Add(metrology.Sample{Error: gotHelio.KmPerSec() - aboutSun.Dot(toward), Label: label, Context: context})
 
+				wantShapiro := shapiroFromHorizons(negated(site.SunPosition[ei]), observer, toward, cKmS)
+				if math.Abs(wantShapiro)*cMS > shapiroLargest {
+					shapiroLargest, shapiroWhere = math.Abs(wantShapiro)*cMS, label+", "+e.Note
+				}
+
 				for _, rv := range []float64{0, 300, -300} {
 					got, err := ctx.BarycentricRadialVelocity(target, unit.KmPerSec(rv))
 					if err != nil {
@@ -203,7 +210,7 @@ func TestRVCorrectionAgainstHorizons(t *testing.T) {
 					// The projection's own error, carried through the
 					// composition, is coord.rv.barycentric's to measure.
 					carried := (gotBary - wantBary) * (1 + rv/cKmS) * (1 + wantShift)
-					want := composedShifts(rv, wantBary, wantShift, cKmS)
+					want := composedShifts(rv, wantBary, wantShift, cKmS) - wantShapiro*(cKmS+rv)
 
 					composeWorst = max(composeWorst, math.Abs(got.KmPerSec()-want-carried)*1e3)
 				}
@@ -219,6 +226,7 @@ func TestRVCorrectionAgainstHorizons(t *testing.T) {
 	t.Logf("observer frame shift, Horizons: p50 %.4f m/s (Wright & Eastman's three terms); "+
 		"astrogo at most %.2e m/s from it", metrology.Quantile(shifts, 0.5), shiftWorst)
 	t.Logf("composed at 0 and ±300 km/s, the projection's own error out: at most %.2e m/s", composeWorst)
+	t.Logf("Shapiro delay's term at most %.3f m/s, at %s", shapiroLargest, shapiroWhere)
 
 	if shiftWorst > rvShiftTolerance {
 		t.Errorf("ObserverFrameShift is %.2e m/s from Wright & Eastman's terms evaluated from Horizons, "+
@@ -262,6 +270,20 @@ func composedShifts(rv, corr, shift, c float64) float64 {
 	out, _ := p.Float64()
 
 	return out
+}
+
+// shapiroFromHorizons is the Shapiro delay's redshift from Horizons'
+// quantities: the time derivative of −(2GM☉/c³)·ln(1 + ĥ·ρ̂) as the observer
+// moves, with fromSun the observer's position from the Sun and observer its
+// barycentric velocity, both in km and km/s, and toward the line of sight.
+func shapiroFromHorizons(fromSun, observer, toward vector.Vec3, cKmS float64) float64 {
+	h := fromSun.Unit()
+	cosine := h.Dot(toward)
+
+	// The Schwarzschild radius in km, over the observer's solar distance.
+	schwarzschild := 2 * constants.Ephemeris.SunGravitationalParameter.Value / (cKmS * cKmS * 1e6) / 1e3
+
+	return -schwarzschild / fromSun.Norm() * observer.MulScalar(1/cKmS).Dot(toward.Sub(h.MulScalar(cosine))) / (1 + cosine)
 }
 
 // rvContract is astrogo's stated accuracy for the classical projection, 1 m/s.
