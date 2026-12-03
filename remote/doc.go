@@ -108,6 +108,12 @@
 // anywhere that takes an OS path, and no local-only fast path — a cache on
 // any scheme with a registered backend behaves identically.
 //
+// [CacheContents] lists what the cache holds, one [CachedObject] per key with
+// the bytes it takes and when it was written, and [EvictCached] removes one
+// key, so the next call that needs it fetches it again. An eviction never
+// waits for a download of the key in progress: it is refused with
+// [ErrCacheBusy].
+//
 // # Fetching
 //
 // [GetFile] is the one entry point for file content. It resolves the

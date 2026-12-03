@@ -75,4 +75,9 @@ var (
 	// ErrCacheNameRequired is returned by GetFile when both name and
 	// WithCacheName are empty, leaving no cache filename to resolve.
 	ErrCacheNameRequired = errors.New("remote: name or WithCacheName required")
+
+	// ErrCacheBusy is returned by EvictCached for a key a download is
+	// writing at that moment, in this process or another. Nothing is
+	// removed; the eviction can be asked again once the download ends.
+	ErrCacheBusy = errors.New("remote: a download of the key is in progress")
 )
