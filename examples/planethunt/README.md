@@ -1,6 +1,6 @@
 # PlanetHunt TESS and Kepler light-curve search
 
-This example is unrelated to [Planethunt](https://github.com/Kuberwastaken/planethunt), an independent transit-search project; the two share only a name, and a comparison between them is planned ([#1275](https://github.com/TuSKan/astrogo/issues/1275)). The search and the timing fit live in astrogo's `timeseries/bls` and `timeseries/transit` packages. This example adds the TESS and Kepler product handling, the trial grid and the reports.
+This example is unrelated to [Planethunt](https://github.com/Kuberwastaken/planethunt), an independent transit-search project; the two share only a name, and a comparison between them is under way ([#1275](https://github.com/TuSKan/astrogo/issues/1275)). The search and the timing fit live in astrogo's `timeseries/bls` and `timeseries/transit` packages. This example adds the TESS and Kepler product handling, the trial grid and the reports.
 
 Run the fixed version 1 search on a cached TESS SPOC light-curve FITS file. From the astrogo repository root:
 
@@ -39,7 +39,33 @@ The product Planethunt's manifest names, `hlsp_kbonus-bkg_kepler_kepler_kic-0056
 
 Below them, the listed peaks are mostly ratios of 13.77 days, which the report locates and labels as aliases. In the PSF search, 1/2 ranks second, then 1/5, 1/3, 1/7, 3/2 and 1/4 from fourth to eighth, with 2/5, 2/3 and 1/8 further down. The aperture search ranks the same ratios, 1/5 third, with 1/11 ninth and 1/10 fourteenth. Most other listed peaks fit those periods with longer boxes, which the drift rule keeps apart. The rest are periods from 0.53 to 0.73 days fitted with 6-hour boxes, no more than 106 ppm deep, and 10.43 days in both searches, with 10.38 days and its double, 20.77, in the aperture search.
 
-The aperture depth is shallower, as it is in Planethunt's measurements; [#1275](https://github.com/TuSKan/astrogo/issues/1275)'s part 5 compares the two pipelines' depths on held-out quarters. Searching both extractions takes 1,961 s on 16 threads of an i9-11980HK.
+The aperture depth is shallower, as it is in Planethunt's measurements; the next section measures both on held-out quarters. Searching both extractions takes 1,961 s on 16 threads of an i9-11980HK.
+
+## Measure held-out Kepler quarters
+
+The `holdout` command reproduces Planethunt's held-out measurement of a KBONUS-BKG light curve: it reserves quarters before any search, freezes an ephemeris, and measures every predicted transit in the reserved quarters. Without an ephemeris it freezes its own discovery search's; given a period in days, a midpoint in BTJD and a box duration in hours, it searches nothing. From the astrogo repository root:
+
+```sh
+go -C examples run ./planethunt holdout /absolute/path/to/hlsp_kbonus-bkg_kepler_kepler_kic-005689121_kepler_v1.0_lc.fits > holdout.json
+go -C examples run ./planethunt holdout /absolute/path/to/hlsp_kbonus-bkg_kepler_kepler_kic-005689121_kepler_v1.0_lc.fits 13.769413569662944 -2030.687110167298 2.137601300762142 > holdout-given.json
+```
+
+A quarter is usable when its PSF fraction is at least 0.5 and it has at least 300 accepted PSF rows. Of N usable quarters, the last max(2, ⌈N/4⌉) are held out. The discovery search runs on each extraction's other quarters, as `kepler` runs on all of them, and the PSF search's highest-ranked peak is frozen: its period, midpoint and box.
+
+The measurement uses each extraction's usable quarters, each divided by its own median flux and not detrended, with that extraction's own errors. Each predicted transit is fitted on its own in each quarter it falls in: a box at the frozen midpoint and duration, averaged over each exposure, plus an intercept and slope, over a window of half-width min(max(3D, 0.15 day), 0.23P) for duration D and period P. A transit is measured when its window holds at least 12 exposures, at least two overlapping the box, and at least four wholly a duration or more before the midpoint and four after. Each error is raised to the scatter of successive out-of-box differences divided by √2, and the depth's variance is multiplied by the fit's reduced χ² when that exceeds one. The events in held-out quarters are combined by inverse variance. The combined error is the larger of the formal one and a cluster-robust one that treats the events as independent.
+
+### KIC 5689121 held out
+
+The file's 13 quarters are all usable, so quarters 12, 14, 15 and 16 are held out, as Planethunt holds them out. At Planethunt's frozen ephemeris, 13.769413569662944 days from BTJD −2030.687110167298 with a 2.1376-hour box:
+
+| Extraction | Events | Depth (ppm) | White error | Cluster error |
+| :--- | ---: | ---: | ---: | ---: |
+| PSF | 22 | 1928.9 ± 158.7 | 129.5 | 158.7 |
+| Aperture | 22 | 1264.6 ± 216.4 | 101.8 | 216.4 |
+
+These agree with Planethunt's pilot for the PSF extraction, and with its independent audit, which uses the aperture's own errors, for the aperture extraction, within 2 × 10⁻¹³ relative. Every event's depth and error agrees within 3 × 10⁻¹² of the event's error. The pilot measured the aperture with the PSF errors and gives 1369 ± 198 ppm. Quarter 14 is the shallowest in both extractions: 1374 ± 253 ppm by PSF and 495 ± 149 ppm through the aperture, against 1923 to 2238 and 1693 to 2153 ppm in the other held-out quarters.
+
+The discovery search covers the nine discovery quarters, 966.8 days, with 363,094 periods, and ranks 13.769496 days with a 2-hour box first in both extractions. Its frozen midpoint is 5.9 minutes after Planethunt's and its period 0.000082 day longer, so the held-out boxes fall 14 to 18 minutes after Planethunt's. They measure the same 22 events, 6% shallower in both: 1815.8 ± 149.1 ppm by PSF and 1189.1 ± 202.9 ppm through the aperture. The searches and the measurement take 525 s on the same 16 threads, with the linear-time phase fold of [#1324](https://github.com/TuSKan/astrogo/pull/1324).
 
 ## Measure individual transit midpoints
 
