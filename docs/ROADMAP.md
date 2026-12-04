@@ -433,11 +433,14 @@ implementing `MeasuredRadialVelocity` (currently `*Star`).
       Earth's own, about 4.65 m/s together. Measured against Astropy's relativistic
       barycentric correction over the same 175 cases, the disagreement falls from
       **4.66 m/s to 0.5 mm/s**
-- [ ] The two target-dependent Wright & Eastman terms: light-travel time to the
-      barycenter, and the target's own proper motion and parallax changing the line
-      of sight over that crossing. Both need the target's distance and epoch, which
-      a bare `coord.ICRS` direction does not carry, so this is an API question
-      before it is a physics one
+- [x] The terms that depend on the target, the rest of Wright & Eastman's Eq. 28:
+      the star's proper motion and parallax turning the line of sight, the ratio that
+      refers its radial velocity to its catalog direction (taking out the secular
+      acceleration, as they, barycorrpy and TEMPO do), their light-travel term and
+      the Shapiro delay. `BarycentricRadialVelocity` and `ObservedRadialVelocity`
+      apply them when the `coord.ICRS` carries kinematics, which answered the API
+      question: nothing new to pass. Checked against their own Table 2, τ Ceti from
+      CTIO, to 1.7 mm/s
 
 ---
 
@@ -453,15 +456,15 @@ They are gathered here because they were scattered: two lived in
 [skybrightness.md](skybrightness.md) §16, and one had a checkbox under item 40.
 A limitation nobody can enumerate is a limitation nobody closes.
 
-- [ ] **A. Radial velocity — the two target-dependent Wright & Eastman terms.**
-      ← *mostly done*
-      The three observer-frame terms are implemented and the disagreement with
-      Astropy is now **0.5 mm/s**, down from 4.66. What remains is the two terms
-      that depend on the target rather than the observer: light-travel time to the
-      barycenter, and the target's own proper motion and parallax changing the line
-      of sight over that crossing. Both need a distance and an epoch that
-      `coord.ICRS` does not carry, so closing this is an API decision first.
-      Tracked in detail under item 40 above.
+- [x] **A. Radial velocity — the two target-dependent Wright & Eastman terms.**
+      ← *done*
+      The three observer-frame terms came first, and the disagreement with
+      Astropy fell from 4.66 m/s to 0.5 mm/s. The terms that depend on the target
+      followed: its proper motion and parallax turning the line of sight, the
+      ratio that refers its radial velocity to its catalog direction, the
+      light-travel term and the Shapiro delay, applied whenever a `coord.ICRS`
+      carries kinematics. Wright & Eastman's own τ Ceti values are matched to
+      1.7 mm/s. Tracked in detail under item 40 above.
 
 - [ ] **B. Cloud reaches only the artificial term.** `scene.Atmosphere.Clouds()`
       is read in exactly one place, so a deck changes artificial skyglow and

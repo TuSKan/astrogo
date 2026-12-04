@@ -123,7 +123,8 @@ func main() {
 		"over 175 cases the two agree within 3 mm/s, half a millimeter per",
 		"second typically.")
 	fmt.Println()
-	show.Note("Still omitted: light-travel time to the barycenter, and the target's",
-		"own proper motion over that crossing. Both need the target's distance",
-		"and epoch, which a bare ICRS direction does not carry.")
+	show.Note("A star built with coord.NewICRSWithKinematics gets the terms that",
+		"depend on where it is and how it moves: its proper motion and parallax",
+		"turn the line of sight, and its radial velocity is referred to its",
+		"direction at the catalog epoch, as Wright & Eastman (2014) do it.")
 }
