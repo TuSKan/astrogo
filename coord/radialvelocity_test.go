@@ -93,8 +93,7 @@ func TestBarycentricRVCorrection_BoundedByEarthPlusSiteSpeed(t *testing.T) {
 					day, corr, maxPlausibleKmS)
 			}
 
-			helioCorr, err := ctx.HeliocentricRVCorrection(target)
-			testutil.AssertNoError(t, err)
+			helioCorr := ctx.HeliocentricRVCorrection(target)
 
 			if math.Abs(helioCorr.KmPerSec()) > maxPlausibleKmS {
 				t.Errorf("day %d: |HeliocentricRVCorrection| = %v km/s, exceeds plausible bound %v",
@@ -271,8 +270,7 @@ func TestHeliocentricRVCorrection_DiffersFromBarycentric(t *testing.T) {
 
 	bary := ctx.BarycentricRVCorrection(target).KmPerSec()
 
-	helio, err := ctx.HeliocentricRVCorrection(target)
-	testutil.AssertNoError(t, err)
+	helio := ctx.HeliocentricRVCorrection(target)
 
 	if bary == helio.KmPerSec() {
 		t.Error("HeliocentricRVCorrection exactly equals BarycentricRVCorrection — the Sun's own barycentric motion isn't being applied")
@@ -316,13 +314,11 @@ func TestObservedRadialVelocity_RoundTripsWithBarycentricRVCorrection(t *testing
 		ctx := mustContext(t, tm, site, noRefraction)
 
 		for _, target := range targets {
-			rvObserved, err := ctx.ObservedRadialVelocity(target, unit.KmPerSec(rvBarycentric))
-			testutil.AssertNoError(t, err)
+			rvObserved := ctx.ObservedRadialVelocity(target, unit.KmPerSec(rvBarycentric))
 
 			// The two conversions are exact inverses, so this closes to
 			// floating point rather than to a series truncation.
-			roundTripped, err := ctx.BarycentricRadialVelocity(target, rvObserved)
-			testutil.AssertNoError(t, err)
+			roundTripped := ctx.BarycentricRadialVelocity(target, rvObserved)
 
 			testutil.AssertNear(t, "round-tripped barycentric RV", roundTripped.KmPerSec(), rvBarycentric, 1e-12)
 		}
@@ -376,13 +372,11 @@ func TestBarycentricRadialVelocity_ComposesRedshiftsMultiplicatively(t *testing.
 			// Three shifts now, not two: the observer's own clock rate is
 			// the third factor. Built here from the product, as the
 			// definition, while the implementation expands it.
-			shift, serr := ctx.ObserverFrameShift()
-			testutil.AssertNoError(t, serr)
+			shift := ctx.ObserverFrameShift()
 
 			want := c * ((1+rvObserved/c)*((1+corr/c)*(1+shift)-shapiroRedshift(t, ctx, target)) - 1)
 
-			got, err := ctx.BarycentricRadialVelocity(target, unit.KmPerSec(rvObserved))
-			testutil.AssertNoError(t, err)
+			got := ctx.BarycentricRadialVelocity(target, unit.KmPerSec(rvObserved))
 
 			testutil.AssertNear(t, "barycentric RV from the redshift product", got.KmPerSec(), want, 1e-9)
 		}
@@ -428,14 +422,12 @@ func TestBarycentricRadialVelocity_ExceedsTheAdditiveFormByTheDocumentedAmount(t
 	// does not scale with the target's velocity — so it is separated here
 	// rather than folded in, which keeps this test measuring the composition
 	// term it was written for.
-	shift, err := ctx.ObserverFrameShift()
-	testutil.AssertNoError(t, err)
+	shift := ctx.ObserverFrameShift()
 
 	for _, tc := range cases {
 		additive := tc.rvObserved + corr
 
-		exact, eerr := ctx.BarycentricRadialVelocity(target, unit.KmPerSec(tc.rvObserved))
-		testutil.AssertNoError(t, eerr)
+		exact := ctx.BarycentricRadialVelocity(target, unit.KmPerSec(tc.rvObserved))
 
 		// The frame shift acts on the whole classical value, not on c alone,
 		// so subtracting shift*c leaves shift*rv behind — 4.8 mm/s for the

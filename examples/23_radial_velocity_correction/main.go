@@ -80,24 +80,15 @@ func main() {
 
 		baryCorr := ctx.BarycentricRVCorrection(target)
 
-		helioCorr, err := ctx.HeliocentricRVCorrection(target)
-		if err != nil {
-			log.Fatalf("heliocentric correction: %v", err)
-		}
+		helioCorr := ctx.HeliocentricRVCorrection(target)
 
 		// What a spectrograph at the site reads on this date: the star's
 		// barycentric RV seen from the moving observatory.
-		measured, err := ctx.ObservedRadialVelocity(target, unit.KmPerSec(siriusPublishedV))
-		if err != nil {
-			log.Fatalf("observed radial velocity: %v", err)
-		}
+		measured := ctx.ObservedRadialVelocity(target, unit.KmPerSec(siriusPublishedV))
 
 		// And the correction back, by the exact composition the note below
 		// explains, not measured + baryCorr.
-		corrected, err := ctx.BarycentricRadialVelocity(target, measured)
-		if err != nil {
-			log.Fatalf("barycentric radial velocity: %v", err)
-		}
+		corrected := ctx.BarycentricRadialVelocity(target, measured)
 
 		// unit.Velocity holds m/s; KmPerSec is what the column says.
 		tab.Row(t.Format("2006-01-02"),

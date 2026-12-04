@@ -1,7 +1,6 @@
 package coord
 
 import (
-	"fmt"
 	"math"
 
 	"github.com/TuSKan/astrogo/constants"
@@ -119,17 +118,14 @@ var lightSpeedKmPerSec = constants.SI2019.SpeedOfLight.Value / 1000.0
 // A star's own orbital motion, a planet's reflex or a binary's, cannot be
 // corrected for, since it is what a radial velocity measures. It enters
 // Wright & Eastman's formula only through terms under 1 cm/s.
-func (ctx *Context) BarycentricRadialVelocity(target ICRS, rvObserved unit.Velocity) (unit.Velocity, error) {
-	zB, err := ctx.barycentricShift(target)
-	if err != nil {
-		return 0, err
-	}
+func (ctx *Context) BarycentricRadialVelocity(target ICRS, rvObserved unit.Velocity) unit.Velocity {
+	zB := ctx.barycentricShift(target)
 
 	// The measured shift and the correction compose, (1+z) = (1+z_meas)(1+z_B),
 	// written out so the bracket never cancels against 1.
 	observed := rvObserved.KmPerSec()
 
-	return unit.KmPerSec(observed + zB*(lightSpeedKmPerSec+observed)), nil
+	return unit.KmPerSec(observed + zB*(lightSpeedKmPerSec+observed))
 }
 
 // ObservedRadialVelocity returns the topocentric radial velocity an
@@ -153,13 +149,10 @@ func (ctx *Context) BarycentricRadialVelocity(target ICRS, rvObserved unit.Veloc
 // result therefore includes the secular acceleration since that epoch: the
 // change a constant space velocity makes in the radial velocity as the star
 // moves across the sky.
-func (ctx *Context) ObservedRadialVelocity(target ICRS, rvBarycentric unit.Velocity) (unit.Velocity, error) {
-	zB, err := ctx.barycentricShift(target)
-	if err != nil {
-		return 0, err
-	}
+func (ctx *Context) ObservedRadialVelocity(target ICRS, rvBarycentric unit.Velocity) unit.Velocity {
+	zB := ctx.barycentricShift(target)
 
-	return unit.KmPerSec((rvBarycentric.KmPerSec() - zB*lightSpeedKmPerSec) / (1 + zB)), nil
+	return unit.KmPerSec((rvBarycentric.KmPerSec() - zB*lightSpeedKmPerSec) / (1 + zB))
 }
 
 // barycentricShift is z_B, the redshift that refers a measured one to the
@@ -170,11 +163,8 @@ func (ctx *Context) ObservedRadialVelocity(target ICRS, rvBarycentric unit.Veloc
 //
 // with shift the observer's clock, [Context.ObserverFrameShift], β⊕ the
 // observer's barycentric velocity and β_s the star's, in units of c.
-func (ctx *Context) barycentricShift(target ICRS) (float64, error) {
-	shift, err := ctx.ObserverFrameShift()
-	if err != nil {
-		return 0, err
-	}
+func (ctx *Context) barycentricShift(target ICRS) float64 {
+	shift := ctx.ObserverFrameShift()
 
 	rho, q, zLT := ctx.lineOfSight(target)
 
@@ -183,7 +173,7 @@ func (ctx *Context) barycentricShift(target ICRS) (float64, error) {
 
 	// (1+a)(1+shift)(1+q) − 1 multiplied out: a is ~1e-4 and the others
 	// smaller, and the product written as such would cancel against the 1.
-	return a + shift + q + a*shift + a*q + shift*q + a*shift*q - zLT - ctx.shapiroShift(rho), nil
+	return a + shift + q + a*shift + a*q + shift*q + a*shift*q - zLT - ctx.shapiroShift(rho)
 }
 
 // lineOfSight returns ρ̂, the unit vector from the observer to where target
@@ -290,15 +280,14 @@ func (ctx *Context) shapiroShift(rho vector.Vec3) float64 {
 // system barycenter itself — the correction to ADD to a measured RV to
 // refer it to the Sun's rest frame:
 //
-//	rvHeliocentric = rvMeasured + corr  // corr, err := ctx.HeliocentricRVCorrection(target)
+//	rvHeliocentric = rvMeasured + corr  // corr := ctx.HeliocentricRVCorrection(target)
 //
 // This calls gofaext.Epv00 fresh on every invocation (not cached on
 // Context) — deliberately: Context.SetTime moves a Context to new instants
 // without rebuilding it, and a cached heliocentric-velocity field would go
 // silently stale across them. Epv00 is microseconds;
-// this is not a hot path. Returns ErrSofaEpv00Failed if the underlying
-// SOFA computation reports a failure status.
-func (ctx *Context) HeliocentricRVCorrection(target ICRS) (unit.Velocity, error) {
+// this is not a hot path.
+func (ctx *Context) HeliocentricRVCorrection(target ICRS) unit.Velocity {
 	tdb := ctx.t.TDB()
 	d1, d2 := tdb.JDParts()
 
@@ -306,10 +295,9 @@ func (ctx *Context) HeliocentricRVCorrection(target ICRS) (unit.Velocity, error)
 	// Sun's barycentric velocity follows from
 	// Sun_bary = Earth_bary - Earth_helio (both AU/day, ICRS-aligned) —
 	// there is no direct "Sun's barycentric velocity" SOFA routine.
-	pvh, pvb, status := gofaext.Epv00(d1, d2)
-	if status < 0 {
-		return 0, fmt.Errorf("%w: status %d", ErrSofaEpv00Failed, status)
-	}
+	// Epv00's status only warns that the date is outside 1900-2100, where it
+	// keeps answering, less accurately.
+	pvh, pvb, _ := gofaext.Epv00(d1, d2)
 
 	auPerDayToKmPerSec := constants.IAU.AstronomicalUnit.Value / 1000.0 / constants.Derived.JulianDaySeconds.Value
 
@@ -321,7 +309,7 @@ func (ctx *Context) HeliocentricRVCorrection(target ICRS) (unit.Velocity, error)
 
 	heliocentricObserverVel := ctx.BarycentricVelocity().Sub(sunBarycentricVel)
 
-	return unit.KmPerSec(heliocentricObserverVel.Dot(target.ToUnitVector())), nil
+	return unit.KmPerSec(heliocentricObserverVel.Dot(target.ToUnitVector()))
 }
 
 // TopocentricRadialVelocity returns the radial velocity an observer at ctx
@@ -408,7 +396,7 @@ func (ctx *Context) TopocentricRadialVelocity(posAU, velAUPerDay vector.Vec3) un
 // The terms that depend on the target rather than the observer, its proper
 // motion and parallax turning the line of sight, its own velocity and the
 // Shapiro delay, are [Context.BarycentricRadialVelocity]'s.
-func (ctx *Context) ObserverFrameShift() (float64, error) {
+func (ctx *Context) ObserverFrameShift() float64 {
 	c := constants.SI2019.SpeedOfLight.Value // m/s
 
 	// The observer's barycentric speed, which BarycentricVelocity already
@@ -418,10 +406,9 @@ func (ctx *Context) ObserverFrameShift() (float64, error) {
 	tdb := ctx.t.TDB()
 	d1, d2 := tdb.JDParts()
 
-	pvh, _, status := gofaext.Epv00(d1, d2)
-	if status < 0 {
-		return 0, fmt.Errorf("%w: status %d", ErrSofaEpv00Failed, status)
-	}
+	// Epv00's status only warns that the date is outside 1900-2100, where it
+	// keeps answering, less accurately.
+	pvh, _, _ := gofaext.Epv00(d1, d2)
 
 	auMeters := constants.IAU.AstronomicalUnit.Value
 
@@ -433,12 +420,12 @@ func (ctx *Context) ObserverFrameShift() (float64, error) {
 
 	geo := ctx.ObsVec().Norm() * auMeters
 	if geo == 0 || helio == 0 {
-		return 0, nil
+		return 0
 	}
 
 	secondOrderDoppler := v * v / (2 * c * c)
 	solarPotential := constants.Ephemeris.SunGravitationalParameter.Value / (helio * c * c)
 	earthPotential := constants.Ephemeris.EarthGravitationalParameter.Value / (geo * c * c)
 
-	return secondOrderDoppler + solarPotential + earthPotential, nil
+	return secondOrderDoppler + solarPotential + earthPotential
 }
