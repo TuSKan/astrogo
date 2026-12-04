@@ -13,7 +13,6 @@
 package bls
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -155,18 +154,17 @@ func Search(curve LightCurve, grid Grid) ([]Trial, error) {
 
 	n := len(data)
 	phases := make([]observation, n)
+	scratch := make([]observation, n)
 	bins := make([]int64, 2*n)
 	tree := make([]sums, 2*n)
 
 	trials := make([]Trial, len(grid.Periods))
 	for i, p := range grid.Periods {
 		for j, obs := range data {
-			phases[j] = observation{math.Mod(obs.time, p.Days()), obs.sums}
+			phases[j] = observation{fold(obs.time, p.Days()), obs.sums}
 		}
 
-		slices.SortStableFunc(phases, func(a, b observation) int { return cmp.Compare(a.time, b.time) })
-
-		for j, obs := range phases {
+		for j, obs := range sortPhases(phases, scratch) {
 			bins[j] = int64(math.Floor(obs.time / step))
 			bins[n+j] = int64(math.Floor((obs.time + p.Days()) / step))
 			tree[n+j] = obs.sums
@@ -189,6 +187,70 @@ func Search(curve LightCurve, grid Grid) ([]Trial, error) {
 
 	return trials, nil
 }
+
+// fold returns math.Mod(t, period), bit for bit, for finite t ≥ 0 and finite
+// period > 0. The remainder is representable, so t − q·period rounded once,
+// as math.FMA rounds, is exact when q is the true quotient. Below 2⁵² the
+// integer under t/period is a float64, so rounding t/period never falls below
+// it: q is the true quotient or one more, and then the remainder is negative.
+// math.Mod reduces by repeated scaling instead, one step per binary order of
+// t/period, and cost a fifth of a search.
+func fold(t, period float64) float64 {
+	q := math.Floor(t / period)
+	if q >= 1<<52 {
+		return math.Mod(t, period)
+	}
+
+	if r := math.FMA(-q, period, t); r >= 0 {
+		return r
+	}
+
+	return math.FMA(-(q - 1), period, t)
+}
+
+// sortPhases orders phases by time, keeping input order among equal times, and
+// returns whichever of phases and scratch holds the result. Folded times are
+// finite and non-negative, so their IEEE 754 bit patterns order as unsigned
+// integers, and a least-significant-digit radix sort on those bits is stable:
+// at most eight linear passes, skipping each byte every time shares.
+// slices.SortStableFunc costs O(n log² n) moves, and on light curves of tens
+// of thousands of exposures it dominated a search.
+func sortPhases(phases, scratch []observation) []observation {
+	var counts [8][256]int
+
+	for _, obs := range phases {
+		for d := range counts {
+			counts[d][digit(obs.time, d)]++
+		}
+	}
+
+	src, dst := phases, scratch
+
+	for d := range counts {
+		c := &counts[d]
+		if c[digit(src[0].time, d)] == len(src) {
+			continue
+		}
+
+		offset := 0
+		for b, count := range c {
+			c[b], offset = offset, offset+count
+		}
+
+		for _, obs := range src {
+			b := digit(obs.time, d)
+			dst[c[b]] = obs
+			c[b]++
+		}
+
+		src, dst = dst, src
+	}
+
+	return src
+}
+
+// digit returns byte d of x's bit pattern, counting from the least significant.
+func digit(x float64, d int) uint64 { return (math.Float64bits(x) >> (8 * d)) & 0xff }
 
 // sumRange sums disjoint subsets directly. Subtracting nearly equal cumulative
 // weights loses a low-weight baseline when a few exposures dominate a transit.
