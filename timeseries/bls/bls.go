@@ -1,7 +1,15 @@
-// Package bls searches a light curve for periodic box-shaped dips using weighted
-// Box Least Squares. Supply barycentric exposure midpoints relative to a shared
-// origin for transit work. The caller selects the exposures, removes trends,
-// chooses the trial grid, and interprets aliases and candidate periods.
+// Package bls searches a light curve for periodic box-shaped dips with the Box
+// Least Squares method of Kovács, Zucker & Mazeh (2002, A&A 391, 369),
+// weighting each measurement by its inverse variance. For transit work, pass
+// barycentric exposure midpoints relative to one origin. The caller selects
+// the exposures, removes trends, chooses the trial grid, and interprets
+// aliases and candidate periods.
+//
+// The power of a box is half the χ² it removes from a constant light curve
+// when the level outside it is taken as known, ½·W·δ², with W the summed
+// inverse variance inside the box and δ its depth: the objective Astropy's
+// BoxLeastSquares calls "likelihood". Each period and duration costs
+// O(N log N) for N measurements.
 package bls
 
 import (
@@ -43,7 +51,7 @@ type Trial struct {
 	MidpointOffset unit.Duration // In [0, Period), from the caller's time origin.
 	Depth          float64       // Out-of-box minus in-box weighted mean flux.
 	DepthSigma     float64       // One-sigma depth error, assuming independent measurement errors.
-	Power          float64       // Half the in-box inverse variance times depth squared.
+	Power          float64       // ½·W·Depth², W the summed inverse variance inside the box.
 }
 
 type sums struct{ weight, flux float64 }
@@ -89,11 +97,9 @@ func observations(curve LightCurve) ([]observation, float64, error) {
 		origin = min(origin, data[i].time)
 	}
 
+	// Finite: a finite unit.Duration in seconds is a finite span in days.
 	for i := range data {
 		data[i].time -= origin
-		if !finite(data[i].time) {
-			return nil, 0, fmt.Errorf("%w: unrepresentable observation span", ErrNumericRange)
-		}
 	}
 
 	return data, origin, nil

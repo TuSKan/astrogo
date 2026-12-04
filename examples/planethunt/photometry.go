@@ -26,9 +26,16 @@ type rejection struct {
 	Reason string
 }
 
+// product is one SPOC light curve. DataRelease and ProcessingVersion are the
+// primary header's DATA_REL and PROCVER: the archive's release notes are
+// keyed to them, including the reprocessing that corrected early sectors'
+// timestamps by up to 2 s, so a timing result is traceable to the product it came
+// from.
 type product struct {
 	File, SHA256              string
 	TIC, Sector, Rows         int
+	DataRelease               int
+	ProcessingVersion         string
 	ReferenceBJD, CadenceDays float64
 	Accepted                  []sample
 	Rejected                  []rejection
@@ -70,6 +77,16 @@ func readProduct(path string) (product, error) {
 	if p.Sector, err = primary.GetInt("SECTOR"); err != nil {
 		return p, fmt.Errorf("read SECTOR: %w", err)
 	}
+
+	if p.DataRelease, err = primary.GetInt("DATA_REL"); err != nil {
+		return p, fmt.Errorf("read DATA_REL: %w", err)
+	}
+
+	if p.ProcessingVersion, err = primary.GetString("PROCVER"); err != nil {
+		return p, fmt.Errorf("read PROCVER: %w", err)
+	}
+
+	p.ProcessingVersion = strings.TrimSpace(p.ProcessingVersion)
 
 	var lc *fits.BintableHDU
 
@@ -178,15 +195,19 @@ func readProduct(path string) (product, error) {
 		p.Accepted = append(p.Accepted, sample{Row: j + 1, Cadence: int(cad), TimeBTJD: t, Flux: f, Sigma: sig})
 	}
 
-	p.detrend()
-
 	return p, nil
 }
 
-// Use the same local trend for both the flux and its uncertainty. Read every
-// median from raw flux, so normalizing a row cannot change its neighbor's fit.
-func (p *product) detrend() {
-	rows := p.Accepted
+// detrend sorts the accepted rows by time, splits them into segments at gaps
+// longer than half a day, and divides each row's flux and error by the median
+// raw flux within ±0.5 day in its segment, then subtracts one from the flux.
+// Rows for which masked reports true still get normalized but are left out
+// of every median, so a known transit does not pull down the baseline around
+// it; nil masks nothing. A row whose window holds fewer than five unmasked
+// rows is rejected. Every median is read from raw flux, so normalizing one
+// row cannot change its neighbor's.
+func (p *product) detrend(masked func(btjd float64) bool) {
+	rows := slices.Clone(p.Accepted)
 	p.Accepted = nil
 
 	slices.SortStableFunc(rows, func(a, b sample) int {
@@ -223,14 +244,17 @@ func (p *product) detrend() {
 				hi++
 			}
 
-			if hi-lo < 5 {
-				p.Rejected = append(p.Rejected, rejection{row.Row, "fewer than five local samples"})
-				continue
+			scratch = scratch[:0]
+
+			for _, r := range rows[lo:hi] {
+				if masked == nil || !masked(r.TimeBTJD) {
+					scratch = append(scratch, r.Flux)
+				}
 			}
 
-			scratch = scratch[:0]
-			for _, r := range rows[lo:hi] {
-				scratch = append(scratch, r.Flux)
+			if len(scratch) < 5 {
+				p.Rejected = append(p.Rejected, rejection{row.Row, "fewer than five local samples"})
+				continue
 			}
 
 			slices.Sort(scratch)

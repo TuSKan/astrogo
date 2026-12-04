@@ -6,36 +6,119 @@ import (
 	"math"
 
 	"github.com/TuSKan/astrogo/epoch"
-
 	"github.com/TuSKan/astrogo/unit"
 )
 
-// ErrInput identifies unsupported or malformed photometry, geometry or search settings.
-var ErrInput = errors.New("transit: invalid input")
+// ErrInvalidInput marks a malformed geometry, exposure sequence or search
+// interval, or a fit whose result float64 cannot represent.
+var ErrInvalidInput = errors.New("transit: invalid input")
 
-// Exposure supplies a barycentric mid-exposure offset from the predicted
-// midpoint and the time span over which the flux was averaged.
+// Exposure is one flux measurement. Offset is its barycentric mid-exposure
+// time from the predicted midpoint, and Width the time over which the flux
+// was integrated, positive. Flux and its positive one-sigma error Sigma share
+// one linear unit.
 type Exposure struct {
 	Offset, Width unit.Duration
 	Flux, Sigma   float64
 }
 
-// Measurement describes an event. Offset and Sigma are usable only for Measured.
-// Coverage gives the fractions of preceding baseline, ingress, egress and
-// following baseline sampled within one outer half-duration of each edge.
-type Measurement struct {
-	Status                       string
-	Offset, Sigma                unit.Duration
-	Depth, DepthSigma, ChiSquare float64
-	Coverage                     [4]float64
-	Samples                      int
+// Status says whether [Template.Fit] measured a midpoint and, if it did not,
+// which acceptance rule withheld it. The zero Status accompanies an error.
+type Status uint8
+
+// The statuses [Template.Fit] reports, in the order it applies the rules.
+const (
+	// Measured means every rule passed. Only a Measured result carries a
+	// midpoint.
+	Measured Status = iota + 1
+
+	// InsufficientCoverage means fewer than eight exposures, or less than
+	// half of one of the four intervals [Coverage] reports sampled.
+	InsufficientCoverage
+
+	// NoDip means no trial midpoint on the grid fits a positive depth.
+	NoDip
+
+	// SearchBoundary means the best trial midpoint is at an end of the
+	// search interval, so the best fit may lie beyond it.
+	SearchBoundary
+
+	// AmbiguousMidpoint means another local optimum, more than one ingress
+	// duration from the best, fits within Δχ² = 9 of it.
+	AmbiguousMidpoint
+
+	// WeakDepth means the depth at the refined midpoint is less than five
+	// times its error, or its error is not finite because the exposures do
+	// not constrain the midpoint.
+	WeakDepth
+
+	// UnconstrainedInterval means the midpoint's 95% interval,
+	// Offset ± 1.96·Sigma, reaches an edge of the search interval.
+	UnconstrainedInterval
+)
+
+// String names the status in lower case, as "measured" or "weak depth".
+func (s Status) String() string {
+	switch s {
+	case Measured:
+		return "measured"
+	case InsufficientCoverage:
+		return "insufficient coverage"
+	case NoDip:
+		return "no dip"
+	case SearchBoundary:
+		return "search boundary"
+	case AmbiguousMidpoint:
+		return "ambiguous midpoint"
+	case WeakDepth:
+		return "weak depth"
+	case UnconstrainedInterval:
+		return "unconstrained interval"
+	default:
+		return fmt.Sprintf("Status(%d)", uint8(s))
+	}
 }
 
-// Measured identifies events with a supported minimum and adequate coverage.
-const Measured = "measured"
+// Coverage is the fraction of four intervals, centered on the fitted
+// midpoint, that the exposures' integration spans cover. With T14 the time
+// from first to fourth contact and τ the ingress duration, from first to
+// second contact, the intervals are:
+type Coverage struct {
+	PreBaseline  float64 // [−T14, −T14/2], the half duration before first contact
+	Ingress      float64 // [−T14/2, −T14/2 + τ]
+	Egress       float64 // [T14/2 − τ, T14/2]
+	PostBaseline float64 // [T14/2, T14], the half duration after fourth contact
+}
 
-// Midpoint applies a measured offset to the barycentric TDB seed used to
-// prepare the event. The returned instant can be passed to plan.TransitEphemeris.
+func (c Coverage) least() float64 { return min(c.PreBaseline, c.Ingress, c.Egress, c.PostBaseline) }
+
+// Measurement is the outcome of one [Template.Fit].
+type Measurement struct {
+	Status Status
+
+	// Offset is the fitted midpoint, on the exposures' time axis, and Sigma
+	// its one-sigma error. Both are zero unless Status is Measured.
+	Offset, Sigma unit.Duration
+
+	// Depth is the fitted instantaneous flux deficit at mid-transit, in the
+	// exposures' flux unit, and DepthSigma its one-sigma error. ChiSquare is
+	// the sum of squared residuals over Sigma². All three are zero unless
+	// Status is Measured.
+	Depth, DepthSigma, ChiSquare float64
+
+	// Coverage is measured about the refined midpoint. It is zero when Fit
+	// stopped before refining one: fewer than eight exposures, NoDip,
+	// SearchBoundary and AmbiguousMidpoint.
+	Coverage Coverage
+
+	// Samples is the number of exposures fitted.
+	Samples int
+}
+
+// Midpoint returns seed advanced by a Measured result's Offset, where seed is
+// the barycentric TDB instant the exposures' offsets were measured from. It
+// returns false for any other status, or a seed that is not a finite TDB
+// instant. The result can be passed to plan.TransitEphemeris.
 func (r Measurement) Midpoint(seed epoch.Time) (epoch.Time, bool) {
 	if r.Status != Measured || seed.Scale() != epoch.TDB || !finite(seed.JD()) {
 		return epoch.Time{}, false
@@ -59,7 +142,7 @@ func prepare(rows []Exposure) (data, error) {
 	for i, r := range rows {
 		if !finite(r.Offset.Seconds()) || !finite(r.Width.Seconds()) || !finite(r.Flux) || !finite(r.Sigma) || r.Width <= 0 || r.Sigma <= 0 ||
 			(i > 0 && r.Offset <= rows[i-1].Offset) {
-			return data{}, fmt.Errorf("%w: exposures require increasing finite offsets, finite flux and positive widths and errors", ErrInput)
+			return data{}, fmt.Errorf("%w: exposures require increasing finite offsets, finite flux and positive widths and errors", ErrInvalidInput)
 		}
 
 		d.noise = min(d.noise, r.Sigma)
@@ -91,7 +174,7 @@ func prepare(rows []Exposure) (data, error) {
 	}
 
 	if len(rows) > 1 && (!finite(d.xx) || d.xx <= 0 || !finite(xy)) {
-		return d, fmt.Errorf("%w: unrepresentable weighted baseline", ErrInput)
+		return d, fmt.Errorf("%w: unrepresentable weighted baseline", ErrInvalidInput)
 	}
 
 	if d.xx > 0 {
@@ -157,13 +240,52 @@ func covered(p []point, lo, hi float64) float64 {
 	return length / (hi - lo)
 }
 
-// Fit measures one event within ±halfSearch of the seed. Pass a sorted local
-// window containing both baselines. Timing errors include the profiled depth
-// and baseline and a 5, 10 and 20 minute block-residual variance estimate.
+// Fit measures the midpoint of one transit. rows are its exposures, in
+// strictly increasing Offset, spanning the event and a baseline on each side.
+// Each exposure's flux is modeled as
+//
+//	a + b·t − Depth·s(t − c)
+//
+// with s the template averaged over the exposure's Width. At every trial
+// midpoint c the intercept a, slope b and Depth are fitted by weighted least
+// squares, weights 1/Sigma², and the best c is the one that most reduces χ².
+// Trials span ±halfSearch on a grid no coarser than an eighth of the ingress
+// duration τ, and the best is refined to a millisecond between its neighbors.
+//
+// The rules a measurement must pass, in the order Fit applies them, are its
+// statuses: at least eight exposures; a positive depth at some trial; a best
+// trial inside the search interval; no rival optimum more than τ away within
+// Δχ² = 9; at least half of each interval [Coverage] lists sampled; a depth of
+// at least five times its error; and a 95% interval inside the search.
+//
+// Sigma is the largest of three estimates of the midpoint's variance. The
+// first is the fit's own, scaled by the reduced χ² when that exceeds one. The
+// second propagates the residuals' autocovariance, estimated from the
+// baseline exposures at lags up to the transit duration T14 and tapered
+// linearly to zero there, as Newey & West (1987, Econometrica 55, 703) taper
+// theirs.
+// The third sums each exposure's influence on the midpoint over consecutive
+// blocks of τ/2, τ and 2τ, each grid at two phases, and corrects each block
+// for the share of the residuals the fit absorbed there. Noise correlated
+// over times like τ, the time-averaging scale of Pont, Zucker & Queloz (2006,
+// MNRAS 373, 231), moves an ingress or an egress as a whole and so the
+// midpoint, and it is what the last two estimates measure. Noise correlated
+// over times shorter than an exposure is averaged within it and cannot be
+// measured from the exposures. Sigma is itself estimated: when the exposures
+// span only a few stretches of noise correlated over times like τ, its own
+// scatter gives the misses heavier tails than a normal distribution's, and a
+// longer baseline narrows them. The timeseries.transit.recovery suites in
+// docs/VALIDATION.md measure Sigma's coverage on injected transits.
+//
+// Fit returns an error wrapping [ErrInvalidInput] for a nil or zero Template;
+// a halfSearch that is not positive, or that would reach the neighboring
+// transits (halfSearch + T14/2 ≥ Period/2); a search needing more than 10000
+// trials; malformed exposures; or a result float64 cannot represent. It does
+// not modify the Template, so concurrent fits can share one.
 func (m *Template) Fit(rows []Exposure, halfSearch unit.Duration) (Measurement, error) {
 	h := halfSearch.Seconds()
 	if m == nil || len(m.value) == 0 || !finite(h) || h <= 0 || h+m.outer >= m.period/2 {
-		return Measurement{}, fmt.Errorf("%w: invalid template or midpoint search interval", ErrInput)
+		return Measurement{}, fmt.Errorf("%w: invalid template or midpoint search interval", ErrInvalidInput)
 	}
 
 	d, err := prepare(rows)
@@ -171,16 +293,17 @@ func (m *Template) Fit(rows []Exposure, halfSearch unit.Duration) (Measurement, 
 		return Measurement{}, err
 	}
 
-	result := Measurement{Samples: len(rows), Status: "insufficient coverage"}
+	result := Measurement{Samples: len(rows), Status: InsufficientCoverage}
 	if len(rows) < 8 {
 		return result, nil
 	}
 
+	tau := m.outer - m.inner
 	g := make([]float64, len(rows))
 	// Resolve ingress on the coarse grid before refining the best minimum.
-	steps := math.Ceil(2 * h / ((m.outer - m.inner) / 8))
-	if !finite(steps) || steps > 10000 {
-		return Measurement{}, fmt.Errorf("%w: midpoint search too wide for ingress resolution", ErrInput)
+	steps := math.Ceil(2 * h / (tau / 8))
+	if steps > 10000 {
+		return Measurement{}, fmt.Errorf("%w: midpoint search too wide for ingress resolution", ErrInvalidInput)
 	}
 
 	n := max(8, int(steps))
@@ -196,18 +319,19 @@ func (m *Template) Fit(rows []Exposure, halfSearch unit.Duration) (Measurement, 
 	}
 
 	if scores[best] <= 0 {
-		result.Status = "no dip"
+		result.Status = NoDip
 		return result, nil
 	}
 
 	if best == 0 || best == n {
-		result.Status = "search boundary"
+		result.Status = SearchBoundary
 		return result, nil
 	}
 
+	// Scores are χ² reductions in units of the smallest Sigma squared.
 	for i := 1; i < n; i++ {
-		if math.Abs(float64(i-best)*step) > m.outer-m.inner && scores[i] >= scores[i-1] && scores[i] >= scores[i+1] && scores[best]-scores[i] < 9*d.noise*d.noise {
-			result.Status = "ambiguous midpoint"
+		if math.Abs(float64(i-best)*step) > tau && scores[i] >= scores[i-1] && scores[i] >= scores[i+1] && scores[best]-scores[i] < 9*d.noise*d.noise {
+			result.Status = AmbiguousMidpoint
 			return result, nil
 		}
 	}
@@ -227,22 +351,23 @@ func (m *Template) Fit(rows []Exposure, halfSearch unit.Duration) (Measurement, 
 
 	c := (lo + hi) / 2
 
-	result.Coverage = [4]float64{covered(d.p, c-2*m.outer, c-m.outer), covered(d.p, c-m.outer, c-m.inner), covered(d.p, c+m.inner, c+m.outer), covered(d.p, c+m.outer, c+2*m.outer)}
-	for _, v := range result.Coverage {
-		if v < .5 {
-			return result, nil
-		}
+	result.Coverage = Coverage{
+		PreBaseline:  covered(d.p, c-2*m.outer, c-m.outer),
+		Ingress:      covered(d.p, c-m.outer, c-m.inner),
+		Egress:       covered(d.p, c+m.inner, c+m.outer),
+		PostBaseline: covered(d.p, c+m.outer, c+2*m.outer),
 	}
-
-	_, depth, norm := d.profile(m, c, g)
-	if norm <= 0 || depth <= 0 {
-		result.Status = "no dip"
+	if result.Coverage.least() < .5 {
 		return result, nil
 	}
 
+	// The refined midpoint lies between grid neighbors of a positive score, so
+	// its depth is positive; were it not, WeakDepth below would catch it.
+	_, depth, norm := d.profile(m, c, g)
+
 	derivative := make([]float64, len(g))
 
-	delta := min(.25, (m.outer-m.inner)/1000)
+	delta := min(.25, tau/1000)
 	for i, p := range d.p {
 		derivative[i] = depth * (m.average(p.t-c+delta, p.width) - m.average(p.t-c-delta, p.width)) / (2 * delta)
 	}
@@ -266,48 +391,48 @@ func (m *Template) Fit(rows []Exposure, halfSearch unit.Duration) (Measurement, 
 		influence[i] = p.w * slope * residual
 	}
 
-	if !(info > 0) || !finite(info) {
-		result.Status = "unresolved midpoint"
-		return result, nil
-	}
-
+	// The weights are scaled so the smallest Sigma has weight one, which makes
+	// d.noise² the unit of chi.
 	scale := max(d.noise*d.noise, chi/float64(len(rows)-4))
 
 	depthSigma := math.Sqrt(scale * (1/norm + cross/norm*(cross/norm)/info))
 	if !finite(depthSigma) || depth < 5*depthSigma {
-		result.Status = "weak depth"
+		result.Status = WeakDepth
 		return result, nil
 	}
 
 	variance := max(scale/info, d.stationaryVariance(c, m.outer, depth, info, g, derivative))
 
-	for _, block := range []float64{300, 600, 1200} {
+	// Each block's summed influence is divided by one less the block's share
+	// of the timing information, the bias reduction of Bell & McCaffrey (2002,
+	// Survey Methodology 28, 169). The fit shrinks the residuals of a block
+	// that holds a share h of the information by 1 − h in expectation, and the
+	// blocks holding ingress and egress hold nearly all of it: uncorrected,
+	// they would read half the variance even of white noise. No block is
+	// longer than first to third contact, so ingress and egress never share
+	// one.
+	for _, block := range []float64{tau / 2, tau, min(2*tau, m.outer+m.inner)} {
 		for _, phase := range []float64{0, .5} {
-			last := -1.
-			blocks := 0
-			sum, sq := 0., 0.
+			last, sum, share, total := math.Floor(phase), 0., 0., 0.
 
 			for i, p := range d.p {
-				id := math.Floor((p.t-d.p[0].t)/block + phase)
-				if id != last {
-					sq += sum * sum
-					sum = 0
-					last = id
-					blocks++
+				if id := math.Floor((p.t-d.p[0].t)/block + phase); id != last {
+					total += sum * sum / (1 - share)
+					sum, share, last = 0, 0, id
 				}
 
-				sum += influence[i] / info
+				sum += influence[i]
+				share += p.w * derivative[i] * derivative[i] / info
 			}
 
-			if blocks > 1 {
-				variance = max(variance, (sq+sum*sum)*float64(blocks)/float64(blocks-1))
-			}
+			total += sum * sum / (1 - share)
+			variance = max(variance, total/(info*info))
 		}
 	}
 
 	sigma := math.Sqrt(variance)
-	if !finite(sigma) || sigma <= 0 || math.Abs(c)+1.96*sigma >= h {
-		result.Status = "unconstrained interval"
+	if !finite(sigma) || math.Abs(c)+1.96*sigma >= h {
+		result.Status = UnconstrainedInterval
 		return result, nil
 	}
 
@@ -319,7 +444,7 @@ func (m *Template) Fit(rows []Exposure, halfSearch unit.Duration) (Measurement, 
 
 	result.ChiSquare = chi / (d.noise * d.noise)
 	if !finite(result.ChiSquare) {
-		return Measurement{}, fmt.Errorf("%w: unrepresentable chi square", ErrInput)
+		return Measurement{}, fmt.Errorf("%w: unrepresentable chi square", ErrInvalidInput)
 	}
 
 	return result, nil

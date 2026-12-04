@@ -2,7 +2,9 @@ package bls_test
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
+	"math/rand/v2"
 	"os"
 	"testing"
 
@@ -19,6 +21,14 @@ func days(values ...float64) []unit.Duration {
 	return out
 }
 
+// testdata/bls_reference.json is Astropy 8.0.3's BoxLeastSquares on a
+// synthetic light curve: method "fast", objective "likelihood", oversample 10,
+// so its phase grid is a tenth of the shortest duration, as Search's is. The
+// file records the inputs row by row and Astropy's best box at each of four
+// periods. Depth, its error and power must agree to rounding; the midpoint to
+// one bin of the shared grid, since the two place their grids from different
+// origins. TestSearchMatchesExhaustiveBoxes holds every field to a direct
+// evaluation of Search's own documented conventions.
 func TestAstropyReference(t *testing.T) {
 	var ref struct {
 		Astropy, Method, Objective string
@@ -144,84 +154,183 @@ func TestOrderingAndUnsupportedTrials(t *testing.T) {
 }
 
 func TestInvalidInputs(t *testing.T) {
-	tests := map[string]func(*bls.LightCurve, *bls.Grid){
-		"length":           func(c *bls.LightCurve, _ *bls.Grid) { c.Flux = nil },
-		"uncertainty":      func(c *bls.LightCurve, _ *bls.Grid) { c.FluxSigma[0] = 0 },
-		"time":             func(c *bls.LightCurve, _ *bls.Grid) { c.TimeOffsets[0] = unit.Days(math.NaN()) },
-		"flux":             func(c *bls.LightCurve, _ *bls.Grid) { c.Flux[0] = math.Inf(1) },
-		"empty grid":       func(_ *bls.LightCurve, g *bls.Grid) { g.Periods = nil },
-		"long duration":    func(_ *bls.LightCurve, g *bls.Grid) { g.Durations = days(1) },
-		"nonpositive grid": func(_ *bls.LightCurve, g *bls.Grid) { g.Periods = days(-1) },
-		"precision":        func(_ *bls.LightCurve, g *bls.Grid) { g.Durations = days(1e-25) },
+	tests := map[string]struct {
+		change func(*bls.LightCurve, *bls.Grid)
+		want   error
+	}{
+		"length": {func(c *bls.LightCurve, _ *bls.Grid) { c.Flux = nil }, bls.ErrInvalidInput},
+		"one sample": {func(c *bls.LightCurve, _ *bls.Grid) {
+			c.TimeOffsets, c.Flux, c.FluxSigma = c.TimeOffsets[:1], c.Flux[:1], c.FluxSigma[:1]
+		}, bls.ErrInvalidInput},
+		"uncertainty":      {func(c *bls.LightCurve, _ *bls.Grid) { c.FluxSigma[0] = 0 }, bls.ErrInvalidInput},
+		"time":             {func(c *bls.LightCurve, _ *bls.Grid) { c.TimeOffsets[0] = unit.Days(math.NaN()) }, bls.ErrInvalidInput},
+		"flux":             {func(c *bls.LightCurve, _ *bls.Grid) { c.Flux[0] = math.Inf(1) }, bls.ErrInvalidInput},
+		"empty grid":       {func(_ *bls.LightCurve, g *bls.Grid) { g.Periods = nil }, bls.ErrInvalidInput},
+		"long duration":    {func(_ *bls.LightCurve, g *bls.Grid) { g.Durations = days(1) }, bls.ErrInvalidInput},
+		"nonpositive grid": {func(_ *bls.LightCurve, g *bls.Grid) { g.Periods = days(-1) }, bls.ErrInvalidInput},
+		"precision":        {func(_ *bls.LightCurve, g *bls.Grid) { g.Durations = days(1e-25) }, bls.ErrNumericRange},
+		// 1/σ² overflows, or underflows to a weight of zero.
+		"infinite weight": {func(c *bls.LightCurve, _ *bls.Grid) { c.FluxSigma[1] = 1e-200 }, bls.ErrNumericRange},
+		"zero weight":     {func(c *bls.LightCurve, _ *bls.Grid) { c.FluxSigma[1] = 1e200 }, bls.ErrNumericRange},
+		"weighted flux":   {func(c *bls.LightCurve, _ *bls.Grid) { c.Flux[1], c.FluxSigma[1] = 1e300, 1e-10 }, bls.ErrNumericRange},
+		// A depth whose square overflows the power.
+		"power": {func(c *bls.LightCurve, _ *bls.Grid) { c.Flux[0] = 1e160 }, bls.ErrNumericRange},
 	}
-	for name, change := range tests {
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			c := bls.LightCurve{TimeOffsets: days(0, .5), Flux: []float64{1, 0}, FluxSigma: []float64{1, 1}}
 			g := bls.Grid{Periods: days(1), Durations: days(.1)}
-			change(&c, &g)
+			test.change(&c, &g)
 
-			if trials, err := bls.Search(c, g); err == nil || trials != nil {
-				t.Fatalf("got trials %v, error %v", trials, err)
+			if trials, err := bls.Search(c, g); !errors.Is(err, test.want) || trials != nil {
+				t.Fatalf("got trials %v, error %v; want %v", trials, err, test.want)
 			}
 		})
 	}
 }
 
-// Compare the optimized circular search to explicit sample-by-sample fits.
-// The period is deliberately a nonintegral number of phase bins.
-func TestDirectSearch(t *testing.T) {
-	const (
-		period = 1.077
-		step   = .0125
-	)
-
-	curve := bls.LightCurve{}
-
-	for i := range 37 {
-		time := float64((i*31)%97)/17.0 - .25
-		curve.TimeOffsets = append(curve.TimeOffsets, unit.Days(time))
-		curve.Flux = append(curve.Flux, 1+.01*math.Sin(float64(i)))
-		curve.FluxSigma = append(curve.FluxSigma, .005*float64(i%4+1))
+// exhaustive evaluates every box Search documents, one sample at a time: a
+// phase grid of a tenth the shortest duration anchored at the earliest
+// sample, each duration rounded to whole bins, windows wrapping across phase
+// zero, and ties broken toward the shorter width and then the earlier
+// midpoint. It shares no code with Search, whose sweep skips the boxes that
+// add or drop no sample and sums with a segment tree.
+func exhaustive(c bls.LightCurve, g bls.Grid) []bls.Trial {
+	origin := math.Inf(1)
+	for _, t := range c.TimeOffsets {
+		origin = min(origin, t.Days())
 	}
 
-	got, err := bls.Search(curve, bls.Grid{Periods: days(period), Durations: days(.125, .25)})
+	step := math.Inf(1)
+	for _, d := range g.Durations {
+		step = min(step, d.Days()/10)
+	}
+
+	trials := make([]bls.Trial, len(g.Periods))
+
+	for i, period := range g.Periods {
+		p := period.Days()
+		best := bls.Trial{Period: period}
+
+		for _, d := range g.Durations {
+			width := int64(math.Round(d.Days() / step))
+
+			duration := float64(width) * step
+			if duration >= p {
+				continue
+			}
+
+			wrap := func(x float64) float64 {
+				x = math.Mod(x, p)
+				if x < 0 {
+					x += p
+				}
+
+				return x
+			}
+			mid0 := wrap(wrap(origin) + duration/2)
+
+			for k := range int64(math.Ceil(p / step)) {
+				var wIn, yIn, wOut, yOut float64
+
+				for j, t := range c.TimeOffsets {
+					phase := math.Mod(t.Days()-origin, p)
+					first, second := int64(math.Floor(phase/step)), int64(math.Floor((phase+p)/step))
+					w := 1 / (c.FluxSigma[j] * c.FluxSigma[j])
+
+					if (first >= k && first < k+width) || (second >= k && second < k+width) {
+						wIn += w
+						yIn += w * c.Flux[j]
+					} else {
+						wOut += w
+						yOut += w * c.Flux[j]
+					}
+				}
+
+				if wIn == 0 || wOut == 0 {
+					continue
+				}
+
+				depth := yOut/wOut - yIn/wIn
+				if depth <= 0 {
+					continue
+				}
+
+				power := .5 * wIn * depth * depth
+
+				mid := wrap(float64(k)*step + mid0)
+				if mid >= p {
+					mid = 0
+				}
+
+				dur, at := unit.Days(duration), unit.Days(mid)
+				if !best.Valid || power > best.Power || (power == best.Power && (dur < best.Duration || (dur == best.Duration && at < best.MidpointOffset))) {
+					best = bls.Trial{Period: period, Valid: true, Duration: dur, MidpointOffset: at, Depth: depth,
+						DepthSigma: math.Hypot(1/math.Sqrt(wIn), 1/math.Sqrt(wOut)), Power: power}
+				}
+			}
+		}
+
+		trials[i] = best
+	}
+
+	return trials
+}
+
+// A month of irregular, heteroscedastic photometry with a mid-sector gap and a
+// 3.7-day transit, searched over periods that are no whole number of bins.
+func TestSearchMatchesExhaustiveBoxes(t *testing.T) {
+	t.Parallel()
+
+	rng := rand.New(rand.NewPCG(1275, 1321))
+
+	var c bls.LightCurve
+
+	for len(c.Flux) < 300 {
+		day := 27 * rng.Float64()
+		if day > 13 && day < 14.5 {
+			continue
+		}
+
+		sigma := .001 + .002*rng.Float64()
+		flux := 1 + sigma*rng.NormFloat64()
+
+		if phase := math.Mod(day-1.3, 3.7); phase >= 0 && phase < .15 {
+			flux -= .004
+		}
+
+		c.TimeOffsets = append(c.TimeOffsets, unit.Days(day-5))
+		c.Flux = append(c.Flux, flux)
+		c.FluxSigma = append(c.FluxSigma, sigma)
+	}
+
+	g := bls.Grid{Durations: days(.05, .1, .15, .2)}
+	for i := range 60 {
+		g.Periods = append(g.Periods, unit.Days(1.003+.1517*float64(i)))
+	}
+
+	g.Periods = append(g.Periods, unit.Days(3.7))
+
+	got, err := bls.Search(c, g)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	best := 0.0
+	want := exhaustive(c, g)
+	for i := range want {
+		a, b := got[i], want[i]
 
-	for _, width := range []float64{.125, .25} {
-		for k := 0; float64(k)*step < period; k++ {
-			var wi, wo, yi, yo float64
-
-			for j, tj := range curve.TimeOffsets {
-				phase := math.Mod(tj.Days()+.25, period) - float64(k)*step
-				if phase < 0 {
-					phase += period
-				}
-
-				w := 1 / (curve.FluxSigma[j] * curve.FluxSigma[j])
-				if phase < width {
-					wi += w
-					yi += w * curve.Flux[j]
-				} else {
-					wo += w
-					yo += w * curve.Flux[j]
-				}
-			}
-
-			if wi > 0 && wo > 0 {
-				depth := yo/wo - yi/wi
-				if depth > 0 {
-					best = max(best, 0.5*wi*depth*depth)
-				}
-			}
+		near := func(x, y float64) bool { return math.Abs(x-y) <= 1e-9*math.Abs(y) }
+		if a.Period != b.Period || a.Valid != b.Valid || a.Duration != b.Duration || a.MidpointOffset != b.MidpointOffset ||
+			!near(a.Depth, b.Depth) || !near(a.DepthSigma, b.DepthSigma) || !near(a.Power, b.Power) {
+			t.Errorf("period %v: Search %+v, exhaustive %+v", g.Periods[i], a, b)
 		}
 	}
 
-	if !got[0].Valid || math.Abs(got[0].Power-best) > 1e-10 {
-		t.Fatalf("optimized power %g, direct %g", got[0].Power, best)
+	for _, trial := range got[:len(got)-1] {
+		if injected := got[len(got)-1]; trial.Power >= injected.Power || injected.Duration != unit.Hours(3.6) {
+			t.Errorf("the injected 3.7 d, 0.15 d transit, %+v, does not outrank %+v", injected, trial)
+		}
 	}
 }
 

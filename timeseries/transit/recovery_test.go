@@ -56,7 +56,7 @@ func TestFitRecoversMidpointWithCorrelatedNoise(t *testing.T) {
 
 	// Cut the event at conjunction. Ingress alone cannot establish the midpoint.
 	partial, err := template.Fit(clean[:len(clean)/2], unit.Minutes(20))
-	if err != nil || partial.Status != "insufficient coverage" || partial.Sigma != 0 {
+	if err != nil || partial.Status != InsufficientCoverage || partial.Sigma != 0 {
 		t.Fatalf("partial transit returned %+v, error %v", partial, err)
 	}
 }

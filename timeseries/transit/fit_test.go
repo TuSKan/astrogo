@@ -1,91 +1,250 @@
 package transit
 
 import (
+	"errors"
 	"math"
+	"sync"
 	"testing"
 
 	"github.com/TuSKan/astrogo/epoch"
 	"github.com/TuSKan/astrogo/unit"
 )
 
-func TestPhysicalReference(t *testing.T) {
-	m, err := NewTemplate(Geometry{Period: unit.Days(1.3382312041933788), RadiusRatio: .15201, ScaledSemimajorAxis: 5.451, Impact: 5.451 * math.Cos(89.06*math.Pi/180), U1: .382, U2: .210})
+// wasp4 is WASP-4 b's template: first to fourth contact 7814 s, ingress
+// 1048 s.
+func wasp4(t *testing.T) *Template {
+	t.Helper()
+
+	m, err := NewTemplate(modelCases()[0].g)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Independent Cartesian chord integration, normalized to central depth.
-	for _, v := range []struct{ time, short, long float64 }{
-		{0, .9999994205, .9999791376}, {2000, .9143160694, .9142542573},
-		{3000, .6593124854, .6585817754}, {3400, .2971942037, .2975411252},
-		{3700, .0742044045, .0751021296}, {3900, .000503349, .0027354903}, {4100, 0, 0},
-	} {
-		if math.Abs(m.average(v.time, 20)-v.short) > 3e-5 || math.Abs(m.average(-v.time, 120)-v.long) > 3e-5 {
-			t.Fatalf("exposure integral at %g seconds: %.10f %.10f, expected %.10f %.10f", v.time, m.average(v.time, 20), m.average(-v.time, 120), v.short, v.long)
+
+	return m
+}
+
+// lightCurve samples a transit centered at shift seconds, on a sloping
+// baseline, every 120 s over ±5 h, each exposure 120 s long. noise, if not
+// nil, adds to each exposure's flux.
+func lightCurve(m *Template, shift, depth, sigma float64, noise func(off float64) float64) []Exposure {
+	const cadence, half = 120., 18000.
+
+	var rows []Exposure
+
+	for off := -half; off <= half; off += cadence {
+		flux := 1 + 1e-7*off - depth*m.average(off-shift, cadence)
+		if noise != nil {
+			flux += noise(off)
+		}
+
+		rows = append(rows, Exposure{Offset: unit.Seconds(off), Width: unit.Seconds(cadence), Flux: flux, Sigma: sigma})
+	}
+
+	return rows
+}
+
+func TestFitRecoversNoiselessMidpoint(t *testing.T) {
+	t.Parallel()
+
+	m := wasp4(t)
+
+	got, err := m.Fit(lightCurve(m, 83, .025, .001, nil), unit.Minutes(45))
+	if err != nil || got.Status != Measured {
+		t.Fatalf("Fit returned %+v, %v", got, err)
+	}
+
+	if math.Abs(got.Offset.Seconds()-83) > 1e-3 || math.Abs(got.Depth-.025) > 1e-9 || !(got.Sigma > 0) || got.ChiSquare > 1e-6 {
+		t.Errorf("midpoint %v ± %v, depth %g, χ² %g; want 83 s and 0.025", got.Offset, got.Sigma, got.Depth, got.ChiSquare)
+	}
+
+	if got.Coverage != (Coverage{1, 1, 1, 1}) || got.Samples != 301 {
+		t.Errorf("coverage %+v from %d exposures, want full coverage from 301", got.Coverage, got.Samples)
+	}
+}
+
+// Each status Fit reports, from a light curve built to fail exactly that
+// rule and pass the ones applied before it.
+func TestFitStatuses(t *testing.T) {
+	t.Parallel()
+
+	m := wasp4(t)
+	outer := m.Duration().Seconds() / 2
+	search := unit.Minutes(45)
+
+	tooFew := lightCurve(m, 0, .025, .001, nil)[140:147]
+
+	// More than half of the post-transit baseline missing.
+	var gap []Exposure
+
+	for _, r := range lightCurve(m, 0, .025, .001, nil) {
+		if off := r.Offset.Seconds(); off < outer+600 || off > 2*outer {
+			gap = append(gap, r)
 		}
 	}
+
+	// Two transits farther apart than one lasts, both inside a ±2.5 h search.
+	double := lightCurve(m, -6000, .02, .001, nil)
+	for i, r := range lightCurve(m, 6000, .02, .001, nil) {
+		double[i].Flux += r.Flux - 1 - 1e-7*r.Offset.Seconds()
+	}
+
+	for _, c := range []struct {
+		name   string
+		rows   []Exposure
+		search unit.Duration
+		want   Status
+	}{
+		{"seven exposures", tooFew, search, InsufficientCoverage},
+		{"post-transit gap", gap, search, InsufficientCoverage},
+		{"brightening", lightCurve(m, 0, -.01, .001, nil), search, NoDip},
+		{"transit beyond the search", lightCurve(m, 3000, .025, .001, nil), search, SearchBoundary},
+		{"two dips 3.3 hours apart", double, unit.Hours(2.5), AmbiguousMidpoint},
+		{"depth below five sigma", lightCurve(m, 0, .001, .01, nil), search, WeakDepth},
+		// A 49 s error at 40 s from center, in a ±60 s search.
+		{"interval past the search", lightCurve(m, 40, .025, .005, nil), unit.Seconds(60), UnconstrainedInterval},
+	} {
+		got, err := m.Fit(c.rows, c.search)
+		if err != nil || got.Status != c.want {
+			t.Errorf("%s: got %v (%+v), error %v; want %v", c.name, got.Status, got, err, c.want)
+			continue
+		}
+
+		if got.Offset != 0 || got.Sigma != 0 || got.Depth != 0 || got.DepthSigma != 0 || got.ChiSquare != 0 || got.Samples != len(c.rows) {
+			t.Errorf("%s: an unmeasured result carries a measurement: %+v", c.name, got)
+		}
+
+		if c.name == "post-transit gap" && !(got.Coverage.PostBaseline < .5 && got.Coverage.PreBaseline == 1 && got.Coverage.Ingress == 1 && got.Coverage.Egress == 1) {
+			t.Errorf("%s: coverage %+v, want only the post-transit baseline short", c.name, got.Coverage)
+		}
+	}
+}
+
+func TestFitRejectsInvalidInput(t *testing.T) {
+	t.Parallel()
+
+	m := wasp4(t)
+	valid := lightCurve(m, 0, .025, .001, nil)
+
+	edit := func(change func([]Exposure)) []Exposure {
+		rows := append([]Exposure(nil), valid...)
+		change(rows)
+
+		return rows
+	}
+
+	// A planet whose 30-day orbit allows a ±14-day search, with a 2.3-minute
+	// ingress that would need 140,000 trials to resolve.
+	long, err := NewTemplate(Geometry{Period: unit.Days(30), RadiusRatio: .005, ScaledSemimajorAxis: 30, Impact: 0, U1: .4, U2: .2})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range []struct {
+		name   string
+		m      *Template
+		rows   []Exposure
+		search unit.Duration
+	}{
+		{"nil template", nil, valid, unit.Minutes(45)},
+		{"zero template", &Template{}, valid, unit.Minutes(45)},
+		{"zero search", m, valid, 0},
+		{"NaN search", m, valid, unit.Seconds(math.NaN())},
+		{"search reaching the next transit", m, valid, unit.Hours(16)},
+		{"search too fine to grid", long, valid, unit.Days(14)},
+		{"unsorted", m, edit(func(r []Exposure) { r[5].Offset, r[6].Offset = r[6].Offset, r[5].Offset }), unit.Minutes(45)},
+		{"repeated offset", m, edit(func(r []Exposure) { r[6].Offset = r[5].Offset }), unit.Minutes(45)},
+		{"NaN flux", m, edit(func(r []Exposure) { r[3].Flux = math.NaN() }), unit.Minutes(45)},
+		{"zero width", m, edit(func(r []Exposure) { r[3].Width = 0 }), unit.Minutes(45)},
+		{"zero sigma", m, edit(func(r []Exposure) { r[3].Sigma = 0 }), unit.Minutes(45)},
+		{"infinite sigma", m, edit(func(r []Exposure) { r[3].Sigma = math.Inf(1) }), unit.Minutes(45)},
+		// Offsets whose squares overflow.
+		{"unrepresentable baseline", m, []Exposure{
+			{Offset: unit.Seconds(-1e200), Width: unit.Seconds(1), Flux: 1, Sigma: 1},
+			{Offset: unit.Seconds(1e200), Width: unit.Seconds(1), Flux: 1, Sigma: 1},
+		}, unit.Minutes(45)},
+		// Errors whose squares underflow, so χ² cannot be expressed in them.
+		{"unrepresentable chi square", m, edit(func(r []Exposure) {
+			for i := range r {
+				r[i].Sigma = 1e-200
+				r[i].Flux += 1e-4 * math.Sin(float64(i))
+			}
+		}), unit.Minutes(45)},
+	} {
+		got, err := c.m.Fit(c.rows, c.search)
+		if !errors.Is(err, ErrInvalidInput) || got != (Measurement{}) {
+			t.Errorf("%s: got %+v, %v; want ErrInvalidInput", c.name, got, err)
+		}
+	}
+}
+
+func TestStatusString(t *testing.T) {
+	t.Parallel()
+
+	for s, want := range map[Status]string{
+		0:                         "Status(0)",
+		Measured:                  "measured",
+		InsufficientCoverage:      "insufficient coverage",
+		NoDip:                     "no dip",
+		SearchBoundary:            "search boundary",
+		AmbiguousMidpoint:         "ambiguous midpoint",
+		WeakDepth:                 "weak depth",
+		UnconstrainedInterval:     "unconstrained interval",
+		UnconstrainedInterval + 1: "Status(8)",
+	} {
+		if got := s.String(); got != want {
+			t.Errorf("Status %d: %q, want %q", uint8(s), got, want)
+		}
+	}
+}
+
+func TestMidpointKeepsTDBSubsecondPrecision(t *testing.T) {
+	t.Parallel()
 
 	seed := epoch.FromJDParts(2457000, 1355.125, epoch.TDB)
 	result := Measurement{Status: Measured, Offset: unit.Seconds(.125)}
 
-	actual, ok := result.Midpoint(seed)
-	if !ok || math.Abs(actual.Sub(seed).Seconds()-.125) > 1e-7 {
-		t.Fatal("lost subsecond barycentric precision")
+	got, ok := result.Midpoint(seed)
+	if !ok || math.Abs(got.Sub(seed).Seconds()-.125) > 1e-7 {
+		t.Fatalf("midpoint %v, %v: lost sub-second barycentric precision", got, ok)
 	}
 
 	if _, ok = result.Midpoint(seed.UTC()); ok {
-		t.Fatal("accepted UTC seed")
+		t.Error("accepted a UTC seed")
+	}
+
+	if _, ok = (Measurement{Status: WeakDepth}).Midpoint(seed); ok {
+		t.Error("an unmeasured result gave a midpoint")
+	}
+
+	if _, ok = result.Midpoint(epoch.FromJDParts(math.Inf(1), 0, epoch.TDB)); ok {
+		t.Error("accepted an infinite seed")
 	}
 }
 
-func TestUniformDiscAndExposureAverage(t *testing.T) {
-	g := Geometry{Period: unit.Days(1.34), RadiusRatio: .15, ScaledSemimajorAxis: 5.45, Impact: 0}
+// One Template serves concurrent fits; run under -race.
+func TestConcurrentFitsShareATemplate(t *testing.T) {
+	t.Parallel()
 
-	m, err := NewTemplate(g)
+	m := wasp4(t)
+	rows := lightCurve(m, 83, .025, .001, func(off float64) float64 { return 5e-4 * math.Sin(off/97) })
+
+	want, err := m.Fit(rows, unit.Minutes(45))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if v := m.average(0, 120); math.Abs(v-1) > 1e-9 {
-		t.Fatalf("flat central depth %g", v)
+	var wg sync.WaitGroup
+
+	results := make([]Measurement, 8)
+	for i := range results {
+		wg.Go(func() { results[i], _ = m.Fit(rows, unit.Minutes(45)) })
 	}
 
-	if v := m.average(m.outer+61, 120); v != 0 {
-		t.Fatalf("out of transit %g", v)
-	}
+	wg.Wait()
 
-	k := g.RadiusRatio
-	for _, z := range []float64{.4, .91, 1., 1.13} {
-		want := math.Pi * k * k
-		if z > 1-k {
-			p := math.Acos((z*z + k*k - 1) / (2 * z * k))
-			s := math.Acos((z*z + 1 - k*k) / (2 * z))
-			want = k*k*p + s - .5*math.Sqrt((-z+k+1)*(z+k-1)*(z-k+1)*(z+k+1))
+	for i, got := range results {
+		if got != want {
+			t.Errorf("fit %d: %+v, want %+v", i, got, want)
 		}
-
-		if diff := math.Abs(blocked(z, g) - want); diff > 2e-6 {
-			t.Fatalf("z=%g, overlap error %g", z, diff)
-		}
-	}
-
-	if _, err = m.Fit([]Exposure{{Sigma: 0}}, unit.Minutes(10)); err == nil {
-		t.Fatal("accepted invalid exposure")
-	}
-
-	if _, err = m.Fit(nil, unit.Days(1)); err == nil {
-		t.Fatal("accepted adjacent transit in search")
-	}
-
-	if _, err = NewTemplate(Geometry{}); err == nil {
-		t.Fatal("accepted zero geometry")
-	}
-
-	var rows []Exposure
-	for i := -160; i <= 160; i++ {
-		rows = append(rows, Exposure{Offset: unit.Seconds(float64(i) * 120), Width: unit.Seconds(120), Flux: 1, Sigma: .001})
-	}
-
-	v, err := m.Fit(rows, unit.Minutes(45))
-	if err != nil || v.Status == Measured {
-		t.Fatalf("flat light curve: %+v %v", v, err)
 	}
 }

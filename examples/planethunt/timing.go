@@ -35,17 +35,24 @@ type eventTiming struct {
 	SeedBTJD                                            float64
 	Status                                              string
 	Samples                                             int
-	Coverage                                            [4]float64
+	Coverage                                            transit.Coverage
 	MidBTJD, SigmaSeconds, Depth, DepthSigma, ChiSquare *float64
 	Half68Seconds, Half95Seconds                        *float64
 }
 
 type timingReport struct {
 	Method, File, ProductSHA256, ConfigSHA256, TimeSystem string
-	Sector, AcceptedRows, RejectedRows                    int
+	Sector, DataRelease, AcceptedRows, RejectedRows       int
+	ProcessingVersion                                     string
 	CadenceSeconds                                        float64
 	Config                                                timingConfig
 	Events                                                []eventTiming
+}
+
+// transitMask reports the times within half of a predicted midpoint, on a
+// linear ephemeris, so detrending leaves the transits out of its medians.
+func transitMask(epochBTJD, periodDays, half float64) func(float64) bool {
+	return func(btjd float64) bool { return math.Abs(math.Remainder(btjd-epochBTJD, periodDays)) < half }
 }
 
 func timeProduct(p product, cfg timingConfig) (timingReport, error) {
@@ -67,8 +74,12 @@ func timeProduct(p product, cfg timingConfig) (timingReport, error) {
 		return timingReport{}, fmt.Errorf("%w: window must allow transit, search and local baselines", errTiming)
 	}
 
-	r := timingReport{Method: "circular-quadratic-ld-v1", File: p.File, ProductSHA256: p.SHA256, TimeSystem: "BJD_TDB - 2457000",
-		Sector: p.Sector, Config: cfg, CadenceSeconds: unit.Days(p.CadenceDays).Seconds(), AcceptedRows: len(p.Accepted), RejectedRows: len(p.Rejected), Events: []eventTiming{}}
+	// The transit can sit anywhere in the search, so mask that much more.
+	p.detrend(transitMask(cfg.EpochBTJD, cfg.PeriodDays, (search + model.Duration()/2).Days()))
+
+	r := timingReport{Method: "circular-quadratic-ld-v2", File: p.File, ProductSHA256: p.SHA256, TimeSystem: "BJD_TDB - 2457000",
+		Sector: p.Sector, DataRelease: p.DataRelease, ProcessingVersion: p.ProcessingVersion, Config: cfg,
+		CadenceSeconds: unit.Days(p.CadenceDays).Seconds(), AcceptedRows: len(p.Accepted), RejectedRows: len(p.Rejected), Events: []eventTiming{}}
 
 	var cal *intervalCalibration
 
@@ -124,7 +135,7 @@ func timeProduct(p product, cfg timingConfig) (timingReport, error) {
 			return r, fmt.Errorf("cycle %d: %w", k, err)
 		}
 
-		e.Status = m.Status
+		e.Status = m.Status.String()
 
 		e.Coverage = m.Coverage
 		if m.Status == transit.Measured {

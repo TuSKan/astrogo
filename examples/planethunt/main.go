@@ -22,6 +22,9 @@ func run(path string) (report, error) {
 		return report{}, err
 	}
 
+	// A discovery search knows no ephemeris, so it masks nothing.
+	p.detrend(nil)
+
 	cfg, ranked, err := search(p.Accepted)
 	if err != nil {
 		return report{}, err

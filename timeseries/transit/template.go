@@ -1,5 +1,18 @@
 // Package transit measures individual transit midpoints on barycentric
-// photometry using a fixed, exposure-averaged circular transit model.
+// photometry with a fixed, exposure-averaged model of a circular transit.
+//
+// The model is the flux a planet blocks as it crosses a limb-darkened star,
+// the quantity Mandel & Agol (2002, ApJ 580, L171) give in closed form,
+// integrated here numerically over the occulted annuli. It is averaged over
+// each exposure's integration time, which Kipping (2010, MNRAS 408, 1758)
+// shows a transit sampled at long cadence requires. Contact times follow Winn
+// (2010, "Transits and Occultations", Eq. 14) for a circular orbit.
+//
+// [Template.Fit] fits one event at a time, with its own midpoint, depth and
+// local linear baseline, so a sequence of fits measures transit-timing
+// variations rather than assuming a linear ephemeris. The geometry and limb
+// darkening are held fixed, and every error Fit reports is conditional on
+// them.
 package transit
 
 import (
@@ -9,14 +22,36 @@ import (
 	"github.com/TuSKan/astrogo/unit"
 )
 
-// Geometry specifies a non-grazing circular transit and quadratic limb darkening.
-// Radii and the projected impact parameter are in stellar radii.
+// Geometry is a circular, non-grazing transit with quadratic limb darkening.
+// Lengths are in stellar radii.
 type Geometry struct {
-	Period                                           unit.Duration
-	RadiusRatio, ScaledSemimajorAxis, Impact, U1, U2 float64
+	// Period is the orbital period, positive.
+	Period unit.Duration
+
+	// RadiusRatio is the planet's radius over the star's, in (0, 1).
+	RadiusRatio float64
+
+	// ScaledSemimajorAxis is the orbital radius, greater than 1 + RadiusRatio.
+	ScaledSemimajorAxis float64
+
+	// Impact is the sky-projected separation of the two centers at
+	// conjunction, ScaledSemimajorAxis times the cosine of the inclination,
+	// in [0, 1 − RadiusRatio): the planet's disk lies wholly inside the
+	// star's at mid-transit.
+	Impact float64
+
+	// U1 and U2 are the quadratic limb-darkening coefficients: the surface
+	// brightness relative to the disk center is 1 − U1·(1 − μ) − U2·(1 − μ)²,
+	// where μ is the cosine of the angle from disk center. They must keep it
+	// positive and non-increasing toward the limb, the conditions Kipping
+	// (2013, MNRAS 435, 2152) states as U1 ≥ 0, U1 + 2·U2 ≥ 0 and
+	// U1 + U2 ≤ 1. Zero for both is a uniform disk.
+	U1, U2 float64
 }
 
-// Template is immutable and can be used concurrently. A zero Template is invalid.
+// Template is a transit shape tabulated from a [Geometry] and normalized to
+// one at mid-transit. It is immutable and safe for concurrent use. Only
+// [NewTemplate] makes a usable one.
 type Template struct {
 	period, outer, inner, step float64
 	value, area                []float64
@@ -24,23 +59,28 @@ type Template struct {
 
 func finite(x float64) bool { return !math.IsNaN(x) && !math.IsInf(x, 0) }
 
-// NewTemplate builds an integral of the instantaneous normalized transit shape.
-// It supports positive, radially non-increasing quadratic surface brightness.
+// NewTemplate tabulates g's instantaneous transit shape at 4097 instants from
+// mid-transit to fourth contact, with its running integral, from which
+// [Template.Fit] averages the shape over any exposure. It returns an error
+// wrapping [ErrInvalidInput] for a geometry outside the ranges [Geometry]
+// documents, or one whose ingress that table cannot resolve.
 func NewTemplate(g Geometry) (*Template, error) {
 	p, k, a, b := g.Period.Seconds(), g.RadiusRatio, g.ScaledSemimajorAxis, g.Impact
 	if !finite(p) || !finite(k) || !finite(a) || !finite(b) || !finite(g.U1) || !finite(g.U2) ||
 		p <= 0 || k <= 0 || k >= 1 || b < 0 || b >= 1-k || a <= 1+k || g.U1 < 0 || g.U1+2*g.U2 < 0 || g.U1+g.U2 > 1 {
-		return nil, fmt.Errorf("%w: invalid circular non-grazing transit geometry or limb darkening", ErrInput)
+		return nil, fmt.Errorf("%w: invalid circular non-grazing transit geometry or limb darkening", ErrInvalidInput)
 	}
 
+	// Winn (2010) Eq. 14, halved: the time from conjunction to the contact at
+	// which the centers are r apart, with b = a·cos i.
 	contact := func(r float64) float64 { return p / (2 * math.Pi) * math.Asin(math.Sqrt((r-b)*(r+b)/((a-b)*(a+b)))) }
 	outer, inner := contact(1+k), contact(1-k)
 
 	const intervals = 4096
 
 	step := outer / intervals
-	if !finite(outer) || step <= 0 || !(inner > 0 && outer-inner > 4*step) {
-		return nil, fmt.Errorf("%w: unresolved transit contacts", ErrInput)
+	if !(inner > 0 && outer-inner > 4*step) {
+		return nil, fmt.Errorf("%w: unresolved transit contacts", ErrInvalidInput)
 	}
 
 	m := &Template{period: p, outer: outer, inner: inner, step: step, value: make([]float64, intervals+1), area: make([]float64, intervals+1)}
@@ -50,11 +90,9 @@ func NewTemplate(g Geometry) (*Template, error) {
 		m.value[i] = blocked(z, g)
 	}
 
+	// Positive: the geometry puts the planet inside the star at conjunction,
+	// and the limb-darkening limits keep the brightness positive there.
 	peak := m.value[0]
-	if !(peak > 0) || !finite(peak) {
-		return nil, fmt.Errorf("%w: unrepresentable transit depth", ErrInput)
-	}
-
 	for i := range m.value {
 		m.value[i] /= peak
 		if i > 0 {
@@ -65,7 +103,10 @@ func NewTemplate(g Geometry) (*Template, error) {
 	return m, nil
 }
 
-// Integrate intensity over full and partial stellar annuli occulted by the planet.
+// blocked is the flux the planet blocks with the centers z apart, in units of
+// the disk-center brightness times the stellar radius squared: the brightness
+// integrated over the stellar annuli the planet covers wholly, in closed form,
+// and over those it covers partly, by Simpson's rule.
 func blocked(z float64, g Geometry) float64 {
 	k := g.RadiusRatio
 	if z >= 1+k {
@@ -113,8 +154,33 @@ func blocked(z float64, g Geometry) float64 {
 	return full + partial*(hi-lo)*math.Pi/(3*n)
 }
 
-// Duration is the interval between first and fourth contact.
+// Duration is the time from first to fourth contact.
 func (m *Template) Duration() unit.Duration { return unit.Seconds(2 * m.outer) }
+
+// Shape is the fraction of the mid-transit depth that an exposure records
+// when it is width long and centered offset from mid-transit: the shape
+// averaged over the exposure, the s(t − c) of [Template.Fit]'s model. A zero
+// width gives the instantaneous shape, interpolated linearly in the table. A
+// negative or non-finite argument returns NaN.
+func (m *Template) Shape(offset, width unit.Duration) float64 {
+	t, w := offset.Seconds(), width.Seconds()
+	if !finite(t) || !finite(w) || w < 0 {
+		return math.NaN()
+	}
+
+	if w > 0 {
+		return m.average(t, w)
+	}
+
+	a := math.Abs(t)
+	if a >= m.outer {
+		return 0
+	}
+
+	i := min(int(a/m.step), len(m.value)-2)
+
+	return m.value[i] + (m.value[i+1]-m.value[i])*(a/m.step-float64(i))
+}
 
 func (m *Template) primitive(t float64) float64 {
 	a := math.Abs(t)

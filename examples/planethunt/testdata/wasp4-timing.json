@@ -12,13 +12,13 @@
   "Calibration": [
     {
       "CadenceSeconds": 20,
-      "Factor68": 1.15,
-      "Factor95": 2.74
+      "Factor68": 1.1,
+      "Factor95": 2.62
     },
     {
       "CadenceSeconds": 120,
-      "Factor68": 1.23,
-      "Factor95": 2.5
+      "Factor68": 1.1,
+      "Factor95": 2.4
     }
   ]
 }

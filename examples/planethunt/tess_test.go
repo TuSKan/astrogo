@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -44,7 +45,9 @@ func testProduct(t *testing.T, scale string) string {
 	return writeSPOC(t, scale, .01, rows)
 }
 
-func writeSPOC(t *testing.T, scale string, cadenceDays float64, rows [][5]float64) string {
+// writeSPOC writes a SPOC-shaped light curve, leaving out the primary header
+// keywords omit names.
+func writeSPOC(t *testing.T, scale string, cadenceDays float64, rows [][5]float64, omit ...string) string {
 	t.Helper()
 
 	card := func(k, v string) string { return fmt.Sprintf("%-80s", fmt.Sprintf("%-8s= %s", k, v)) }
@@ -52,7 +55,17 @@ func writeSPOC(t *testing.T, scale string, cadenceDays float64, rows [][5]float6
 		h := cards + fmt.Sprintf("%-80s", "END")
 		return h + strings.Repeat(" ", (2880-len(h)%2880)%2880)
 	}
-	primary := header(card("SIMPLE", "T") + card("BITPIX", "8") + card("NAXIS", "0") + card("EXTEND", "T") + card("TELESCOP", "'TESS'") + card("TICID", "123") + card("SECTOR", "2"))
+
+	var cards strings.Builder
+
+	for _, kv := range [][2]string{{"SIMPLE", "T"}, {"BITPIX", "8"}, {"NAXIS", "0"}, {"EXTEND", "T"}, {"TELESCOP", "'TESS'"},
+		{"TICID", "123"}, {"SECTOR", "2"}, {"DATA_REL", "5"}, {"PROCVER", "'spoc-3.3.37-20181207'"}} {
+		if !slices.Contains(omit, kv[0]) {
+			cards.WriteString(card(kv[0], kv[1]))
+		}
+	}
+
+	primary := header(cards.String())
 
 	h := card("XTENSION", "'BINTABLE'") + card("BITPIX", "8") + card("NAXIS", "2") + card("NAXIS1", "40") + card("NAXIS2", strconv.Itoa(len(rows))) + card("PCOUNT", "0") + card("GCOUNT", "1") + card("TFIELDS", "5") + card("EXTNAME", "'LIGHTCURVE'") + card("TIMEPIXR", ".5") + card("TIMESYS", "'"+scale+"'") + card("TIMEREF", "'SOLARSYSTEM'") + card("TIMEUNIT", "'d'") + card("BJDREFI", "2457000") + card("BJDREFF", "0") + card("TIMEDEL", fmt.Sprint(cadenceDays))
 
@@ -91,6 +104,12 @@ func TestSPOCProduct(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if p.DataRelease != 5 || p.ProcessingVersion != "spoc-3.3.37-20181207" {
+		t.Errorf("provenance %d %q, want DATA_REL 5 and PROCVER spoc-3.3.37-20181207", p.DataRelease, p.ProcessingVersion)
+	}
+
+	p.detrend(nil)
+
 	if len(p.Accepted) != 12 || len(p.Rejected) != 1 || p.Rejected[0].Row != 7 || p.Rejected[0].Reason != "quality mask 16" {
 		t.Fatalf("wrong accepted/rejected row mapping: %+v", p)
 	}
@@ -102,6 +121,63 @@ func TestSPOCProduct(t *testing.T) {
 
 	if _, err := readProduct(testProduct(t, "UTC")); err == nil {
 		t.Fatal("accepted unsupported FITS time scale")
+	}
+
+	for _, key := range []string{"DATA_REL", "PROCVER"} {
+		if _, err := readProduct(writeSPOC(t, "TDB", .01, [][5]float64{{1, 0, 0, 1, 10}}, key)); err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("a product without %s: error %v", key, err)
+		}
+	}
+}
+
+// A 14-hour transit fills more than half of some ±0.5-day windows. Unmasked,
+// those medians are the in-transit flux, which erases the transit's middle
+// and lifts the baseline beside it; masked, the baseline is exactly flat.
+func TestDetrendMasksTransits(t *testing.T) {
+	t.Parallel()
+
+	const mid, half = 1.5, 7. / 24
+
+	build := func() product {
+		var p product
+
+		for i := range 3 * 720 {
+			day := float64(i) / 720
+			flux := 1000.
+
+			if math.Abs(day-mid) < half {
+				flux = 900
+			}
+
+			p.Accepted = append(p.Accepted, sample{Row: i + 1, TimeBTJD: day, Flux: flux, Sigma: 1})
+		}
+
+		return p
+	}
+
+	unmasked := build()
+	unmasked.detrend(nil)
+
+	if v := unmasked.Accepted[mid*720].Flux; v != 0 {
+		t.Errorf("unmasked, mid-transit normalizes to %g; the in-transit median should erase it", v)
+	}
+
+	masked := build()
+	masked.detrend(transitMask(mid, 100, half+.05))
+
+	for _, s := range masked.Accepted {
+		want := 0.
+		if math.Abs(s.TimeBTJD-mid) < half {
+			want = -.1
+		}
+
+		if math.Abs(s.Flux-want) > 1e-15 {
+			t.Fatalf("masked, day %.4f normalizes to %g, want %g", s.TimeBTJD, s.Flux, want)
+		}
+	}
+
+	if len(masked.Accepted) != 3*720 || len(masked.Rejected) != 0 {
+		t.Errorf("masking rejected rows: %d accepted, %d rejected", len(masked.Accepted), len(masked.Rejected))
 	}
 }
 
