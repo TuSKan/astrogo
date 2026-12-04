@@ -38,10 +38,7 @@ func TestTheSunOrbitsTheBarycenterByAboutASolarRadius(t *testing.T) {
 		for month := 1; month <= 12; month += 3 {
 			ep := epoch.Date(year, time.Month(month), 1, 0, 0, 0, 0, time.UTC)
 
-			v, err := coord.SunBarycentric(ep)
-			if err != nil {
-				t.Fatalf("SunBarycentric(%v): %v", ep, err)
-			}
+			v := coord.SunBarycentric(ep)
 
 			minR = math.Min(minR, v.Norm())
 			maxR = math.Max(maxR, v.Norm())
@@ -92,15 +89,9 @@ func TestTheSunsBarycentricPositionAndVelocityAgree(t *testing.T) {
 
 	mid := epoch.Date(epochYear, 6, 1, 12, 0, 0, 0, time.UTC)
 
-	before, err := coord.SunBarycentric(mid.Add(unit.Days(-hDays)))
-	if err != nil {
-		t.Fatalf("SunBarycentric: %v", err)
-	}
+	before := coord.SunBarycentric(mid.Add(unit.Days(-hDays)))
 
-	after, err := coord.SunBarycentric(mid.Add(unit.Days(hDays)))
-	if err != nil {
-		t.Fatalf("SunBarycentric: %v", err)
-	}
+	after := coord.SunBarycentric(mid.Add(unit.Days(hDays)))
 
 	// The numerical derivative, in AU/day.
 	got := after.Sub(before).DivScalar(2 * hDays)
@@ -147,18 +138,12 @@ func TestTheTranslationGoesTheRightWay(t *testing.T) {
 
 	ep := epoch.Date(2026, 4, 15, 22, 0, 0, 0, time.UTC)
 
-	sun, err := coord.SunBarycentric(ep)
-	if err != nil {
-		t.Fatalf("SunBarycentric: %v", err)
-	}
+	sun := coord.SunBarycentric(ep)
 
 	// An arbitrary barycentric position, roughly where Mars might be.
 	bary := vector.V3(0.5053, -1.7138, -0.9949)
 
-	helio, err := coord.BarycentricToHeliocentric(bary, ep)
-	if err != nil {
-		t.Fatalf("BarycentricToHeliocentric: %v", err)
-	}
+	helio := coord.BarycentricToHeliocentric(bary, ep)
 
 	// Going to the Sun's frame moves the origin toward the Sun, so the
 	// difference is exactly the Sun's own barycentric position.
@@ -175,10 +160,7 @@ func TestTheTranslationGoesTheRightWay(t *testing.T) {
 		testutil.AssertNear(t, "offset "+c.name+" (AU)", c.got, c.want, 1e-15)
 	}
 
-	back, err := coord.HeliocentricToBarycentric(helio, ep)
-	if err != nil {
-		t.Fatalf("HeliocentricToBarycentric: %v", err)
-	}
+	back := coord.HeliocentricToBarycentric(helio, ep)
 
 	if diff := back.Sub(bary).Norm(); diff > 1e-15 {
 		t.Errorf("round trip moved the position by %g AU", diff)
@@ -193,10 +175,7 @@ func TestTheOffsetMattersForAPlanetAndNotForAStar(t *testing.T) {
 
 	ep := epoch.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC) // near the Sun's furthest excursion
 
-	sun, err := coord.SunBarycentric(ep)
-	if err != nil {
-		t.Fatalf("SunBarycentric: %v", err)
-	}
+	sun := coord.SunBarycentric(ep)
 
 	const auPerParsec = 206264.806
 
@@ -229,6 +208,6 @@ func BenchmarkSunBarycentric(b *testing.B) {
 	b.ReportAllocs()
 
 	for range b.N {
-		_, _ = coord.SunBarycentric(ep)
+		_ = coord.SunBarycentric(ep)
 	}
 }

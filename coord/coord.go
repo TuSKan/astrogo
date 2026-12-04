@@ -28,10 +28,6 @@ var (
 	// ErrInvalidEllipsoid indicates an Ellipsoid no conversion can use: a
 	// semi-major axis that is not positive, or a flattening outside [0, 1).
 	ErrInvalidEllipsoid = errors.New("coord: invalid ellipsoid")
-	// ErrSofaEpv00Failed indicates gofaext.Epv00 returned a failure
-	// status — see HeliocentricRVCorrection, the one place in this
-	// package that calls it outside of Context construction.
-	ErrSofaEpv00Failed = errors.New("coord: sofa epv00 failed")
 )
 
 // Object represents any celestial entity that has a predictable position

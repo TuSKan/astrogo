@@ -168,10 +168,7 @@ func TestRVCorrectionAgainstHorizons(t *testing.T) {
 				constants.Ephemeris.SunGravitationalParameter.Value/(r*cMS*cMS) +
 				constants.Ephemeris.EarthGravitationalParameter.Value/(site.GeocentricKm*1e3*cMS*cMS)
 
-			gotShift, err := ctx.ObserverFrameShift()
-			if err != nil {
-				t.Fatalf("%s, %s: ObserverFrameShift: %v", s.Name, e.UTC, err)
-			}
+			gotShift := ctx.ObserverFrameShift()
 
 			shiftWorst = max(shiftWorst, math.Abs(gotShift-wantShift)*cMS)
 			shifts = append(shifts, wantShift*cMS)
@@ -186,10 +183,7 @@ func TestRVCorrectionAgainstHorizons(t *testing.T) {
 				wantBary := observer.Dot(toward)
 				gotBary := ctx.BarycentricRVCorrection(target).KmPerSec()
 
-				gotHelio, err := ctx.HeliocentricRVCorrection(target)
-				if err != nil {
-					t.Fatalf("%s: HeliocentricRVCorrection: %v", label, err)
-				}
+				gotHelio := ctx.HeliocentricRVCorrection(target)
 
 				// Signed, so a convention mismatch shows as every case
 				// leaning one way rather than as scatter.
@@ -202,10 +196,7 @@ func TestRVCorrectionAgainstHorizons(t *testing.T) {
 				}
 
 				for _, rv := range []float64{0, 300, -300} {
-					got, err := ctx.BarycentricRadialVelocity(target, unit.KmPerSec(rv))
-					if err != nil {
-						t.Fatalf("%s: BarycentricRadialVelocity: %v", label, err)
-					}
+					got := ctx.BarycentricRadialVelocity(target, unit.KmPerSec(rv))
 
 					// The projection's own error, carried through the
 					// composition, is coord.rv.barycentric's to measure.

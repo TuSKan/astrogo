@@ -127,15 +127,9 @@ func TestBarycentricRadialVelocityAgainstWrightEastman(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		got, err := ctx.BarycentricRadialVelocity(tauCeti, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
+		got := ctx.BarycentricRadialVelocity(tauCeti, 0)
 
-		fixed, err := ctx.BarycentricRadialVelocity(direction, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
+		fixed := ctx.BarycentricRadialVelocity(direction, 0)
 
 		want := row.zB * cMS
 		diff := got.KmPerSec()*1e3 - want

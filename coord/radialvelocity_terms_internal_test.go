@@ -56,15 +56,9 @@ func TestBarycentricShiftIsEquation28(t *testing.T) {
 	ctx := termsContext(t, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
 	star := barnardsStar()
 
-	got, err := ctx.barycentricShift(star)
-	if err != nil {
-		t.Fatal(err)
-	}
+	got := ctx.barycentricShift(star)
 
-	shift, err := ctx.ObserverFrameShift()
-	if err != nil {
-		t.Fatal(err)
-	}
+	shift := ctx.ObserverFrameShift()
 
 	rho, q, zLT := ctx.lineOfSight(star)
 	zSD := ctx.shapiroShift(rho)
@@ -321,17 +315,11 @@ func TestKinematicsWithoutMotionAreAFixedDirection(t *testing.T) {
 	ctx := termsContext(t, time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC))
 	ra, dec := angle.Deg(120), angle.Deg(-30)
 
-	bare, err := ctx.BarycentricRadialVelocity(NewICRS(ra, dec), unit.KmPerSec(12))
-	if err != nil {
-		t.Fatal(err)
-	}
+	bare := ctx.BarycentricRadialVelocity(NewICRS(ra, dec), unit.KmPerSec(12))
 
 	still := NewICRSWithKinematics(ra, dec, 0, 0, 0, unit.KmPerSec(12), epoch.FromJD(2457389.0, epoch.TT))
 
-	got, err := ctx.BarycentricRadialVelocity(still, unit.KmPerSec(12))
-	if err != nil {
-		t.Fatal(err)
-	}
+	got := ctx.BarycentricRadialVelocity(still, unit.KmPerSec(12))
 
 	if got != bare {
 		t.Errorf("a star with no motion: %v, the bare direction %v", got, bare)
@@ -340,10 +328,7 @@ func TestKinematicsWithoutMotionAreAFixedDirection(t *testing.T) {
 	moving := func(at epoch.Time) unit.Velocity {
 		star := NewICRSWithKinematics(ra, dec, angle.Arcsec(0.5), angle.Arcsec(-0.3), angle.Arcsec(0.1), 0, at)
 
-		v, err := ctx.BarycentricRadialVelocity(star, unit.KmPerSec(12))
-		if err != nil {
-			t.Fatal(err)
-		}
+		v := ctx.BarycentricRadialVelocity(star, unit.KmPerSec(12))
 
 		return v
 	}
