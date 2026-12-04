@@ -8,7 +8,7 @@ import (
 	"os"
 )
 
-var errUsage = errors.New("usage: planethunt tess FILE.fits | planethunt timing CONFIG.json FILE.fits | planethunt kepler FILE.fits [REPORTED_PERIOD_DAYS]")
+var errUsage = errors.New("usage: planethunt tess FILE.fits | planethunt timing CONFIG.json FILE.fits | planethunt kepler FILE.fits [REPORTED_PERIOD_DAYS] | planethunt holdout FILE.fits [PERIOD_DAYS MID_BTJD DURATION_HOURS]")
 
 type report struct {
 	Product product
@@ -54,6 +54,21 @@ func command(args []string) error {
 		}
 
 		return keplerCommand(args[1], reported, os.Stdout)
+	}
+
+	if (len(args) == 2 || len(args) == 5) && args[0] == "holdout" {
+		var given *ephemeris
+
+		if len(args) == 5 {
+			e, err := parseEphemeris(args[2:])
+			if err != nil {
+				return err
+			}
+
+			given = &e
+		}
+
+		return holdoutCommand(args[1], given, os.Stdout)
 	}
 
 	if len(args) != 2 || args[0] != "tess" {
