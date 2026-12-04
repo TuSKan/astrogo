@@ -360,7 +360,7 @@ func TestLabelAliases(t *testing.T) {
 
 	labelAliases(peaks, 1000)
 
-	want := [][]alias{nil, {{1, ratio{1, 2}}}, {{1, ratio{1, 3}}, {2, ratio{2, 3}}}, nil, {{1, ratio{3, 2}}, {2, ratio{3, 1}}}, nil, {{1, ratio{1, 11}}}, nil}
+	want := [][]alias{nil, {{ratio{1, 2}, 1}}, {{ratio{1, 3}, 1}, {ratio{2, 3}, 2}}, nil, {{ratio{3, 2}, 1}, {ratio{3, 1}, 2}}, nil, {{ratio{1, 11}, 1}}, nil}
 	for i, p := range peaks {
 		if !slices.Equal(p.Aliases, want[i]) {
 			t.Errorf("peak %d (%v d): aliases %v, want %v", i+1, p.PeriodDays, p.Aliases, want[i])
@@ -480,7 +480,7 @@ func TestKeplerCommand(t *testing.T) {
 
 			// The half period ranks among the listed peaks, labeled as half
 			// of the top one.
-			if half := s.Reported.Matches[0]; tc.reported == "1.65" && (half.Peak == nil || half.Rank > keplerPeaks || !slices.Contains(half.Peak.Aliases, alias{1, ratio{1, 2}})) {
+			if half := s.Reported.Matches[0]; tc.reported == "1.65" && (half.Peak == nil || half.Rank > keplerPeaks || !slices.Contains(half.Peak.Aliases, alias{ratio{1, 2}, 1})) {
 				t.Errorf("%s: 1.65 days %+v, want a listed peak labeled half of rank 1", s.Extraction, half)
 			}
 		}

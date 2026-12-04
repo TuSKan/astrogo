@@ -304,6 +304,7 @@ func quarterOrder(rows []sample) []int {
 // period grid's local spacing.
 type periodMatch struct {
 	ratio
+
 	TargetDays, ToleranceDays float64
 	OutsideGrid               bool `json:",omitempty"`
 	Rank                      int  `json:",omitempty"`

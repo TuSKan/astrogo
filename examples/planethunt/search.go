@@ -33,8 +33,9 @@ func (q ratio) of(days float64) float64 {
 
 // alias says a peak's period is ratio times the period of the peak at Rank.
 type alias struct {
-	Rank int
 	ratio
+
+	Rank int
 }
 
 // aliasRatios returns the ratios m/n in lowest terms, other than 1, with m·n
@@ -81,7 +82,7 @@ func labelAliases(peaks []peak, spanDays float64) {
 			for _, q := range ratios {
 				target := q.of(prior.PeriodDays)
 				if spanDays*math.Abs(p.PeriodDays-target)/target <= prior.DurationHours/24 {
-					p.Aliases = append(p.Aliases, alias{k + 1, q})
+					p.Aliases = append(p.Aliases, alias{ratio: q, Rank: k + 1})
 					break
 				}
 			}
