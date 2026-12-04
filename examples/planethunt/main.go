@@ -8,7 +8,7 @@ import (
 	"os"
 )
 
-var errUsage = errors.New("usage: planethunt tess FILE.fits | planethunt timing CONFIG.json FILE.fits")
+var errUsage = errors.New("usage: planethunt tess FILE.fits | planethunt timing CONFIG.json FILE.fits | planethunt kepler FILE.fits [REPORTED_PERIOD_DAYS]")
 
 type report struct {
 	Product product
@@ -30,6 +30,8 @@ func run(path string) (report, error) {
 		return report{}, err
 	}
 
+	labelAliases(ranked, cfg.SpanDays)
+
 	return report{p, cfg, ranked}, nil
 }
 
@@ -43,6 +45,15 @@ func main() {
 func command(args []string) error {
 	if len(args) == 3 && args[0] == "timing" {
 		return timingCommand(args[1], args[2], os.Stdout)
+	}
+
+	if (len(args) == 2 || len(args) == 3) && args[0] == "kepler" {
+		reported := ""
+		if len(args) == 3 {
+			reported = args[2]
+		}
+
+		return keplerCommand(args[1], reported, os.Stdout)
 	}
 
 	if len(args) != 2 || args[0] != "tess" {

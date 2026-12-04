@@ -1,6 +1,6 @@
-# PlanetHunt TESS light-curve search
+# PlanetHunt TESS and Kepler light-curve search
 
-This example is unrelated to [Planethunt](https://github.com/Kuberwastaken/planethunt), an independent transit-search project; the two share only a name, and a comparison between them is planned ([#1275](https://github.com/TuSKan/astrogo/issues/1275)). The search and the timing fit live in astrogo's `timeseries/bls` and `timeseries/transit` packages. This example adds the TESS product handling, the trial grid and the reports.
+This example is unrelated to [Planethunt](https://github.com/Kuberwastaken/planethunt), an independent transit-search project; the two share only a name, and a comparison between them is planned ([#1275](https://github.com/TuSKan/astrogo/issues/1275)). The search and the timing fit live in astrogo's `timeseries/bls` and `timeseries/transit` packages. This example adds the TESS and Kepler product handling, the trial grid and the reports.
 
 Run the fixed version 1 search on a cached TESS SPOC light-curve FITS file. From the astrogo repository root:
 
@@ -10,11 +10,36 @@ go -C examples run ./planethunt tess /absolute/path/to/product_lc.fits > discove
 
 The command reads one sector, requires barycentric TDB midpoint times in BTJD (BJD minus 2457000), selects zero-quality PDCSAP_FLUX measurements with finite positive errors, and records one-based FITS rows, cadence numbers and exclusions. It splits accepted data at gaps longer than half a day. In each segment it divides flux and error by the local median over ±0.5 day, requires at least five measurements, then subtracts one from the normalized flux.
 
-The search uses the span T in days, trial periods from 0.5 day to min(25 days, T/2), a successive period ratio of 1 + 1/(96T), and box widths of 1, 2, 3, 4 and 6 hours. It includes the exact upper period endpoint. The configuration accepts no target ephemeris. Local maxima are ranked by BLS power, shortest period first on ties. A retained peak must drift more than the earlier retained peak’s box width over T. Half- and double-period matches are labeled by rank.
+The search uses the span T in days, trial periods from 0.5 day to min(25 days, T/2), a successive period ratio of 1 + 1/(96T), and box widths of 1, 2, 3, 4 and 6 hours. It includes the exact upper period endpoint. The configuration accepts no target ephemeris. Local maxima are ranked by BLS power, shortest period first on ties. A retained peak must drift more than the earlier retained peak’s box width over T. A box search also responds at a ratio m/n of a dip's period: it catches the dip at one of m phases in one of every n cycles, so the power falls as about 1/(m·n). Each peak's `Aliases` lists the higher-ranked peaks whose period its own is within such a ratio of, with m·n up to 12, by the same drift rule: each such rank with its simplest matching ratio.
 
 The JSON contains the input filename and SHA-256 digest, time reference, cadence, normalized exposures and their uncertainties, rejected row IDs and reasons, grid settings, and all retained peaks in rank order. `MidBTJD` is a fitted box midpoint. `Depth` is in fractional flux. `SampledCycles` counts distinct predicted boxes containing an accepted exposure midpoint. Multiple measurements of the same transit count once. This count measures sampling. Assessing each event’s significance, source attribution, and prediction of an observing window require additional evidence.
 
 The Sector 2 control uses the MAST product for TIC 402026209. Its SHA-256 digest is `5fa487ee43dba32c196901277234570f781e3d6ff82b8b1cab777617e3f6a783`. [Download the SPOC light curve](https://stpubdata.s3.amazonaws.com/tess/public/tid/s0002/0000/0004/0202/6209/tess2018234235059-s0002-0000000402026209-0121-s_lc.fits)
+
+## Search a Kepler Bonus Background light curve
+
+The `kepler` command reads a KBONUS-BKG product, the light curve of a star that fell in another Kepler target's pixels, and searches its two extractions separately: PSF photometry (`FLUX` with `FLUX_ERR`) and aperture photometry (`SAP_FLUX` with `SAP_FLUX_ERR`). Each extraction keeps its own error column. From the astrogo repository root:
+
+```sh
+go -C examples run ./planethunt kepler /absolute/path/to/hlsp_kbonus-bkg_kepler_kepler_kic-005689121_kepler_v1.0_lc.fits 13.77 > kepler.json
+```
+
+It reads the per-quarter `LIGHTCURVE_Qn` tables, not the stitched one, because only they carry each quarter's PSF fraction, crowding, flux fraction, aperture size and CCD channel. KBONUS tables carry no `TIMEREF` or `BJDREFI` keywords: the reader requires the primary header's `TIMESYS = 'TDB'` and the `TIME` column's unit `BJD - 2454833`, and converts to BTJD by subtracting 2167 days so that Kepler and TESS reports share one time axis. Rows follow the TESS rules: zero `SAP_QUALITY`, finite time and flux, a finite positive error and a valid cadence number. Every row and rejection carries its quarter and its one-based row in that quarter's table. Each quarter is normalized on its own, since quarters differ in aperture and flux scale, and then split at gaps as above.
+
+The search is the same version 1 grid as for TESS, over the whole span of usable quarters, without the reported period. The optional last argument is a period to locate among the ranked peaks after the search. A peak matches within half a unit of the argument's last decimal place, so `13.77` matches within 0.005 day, plus half the grid's local spacing. The report gives the highest-ranked match and any others at the period itself, marking a period outside the grid and giving the nearest peak when nothing matches. It does the same at each alias ratio whose best match ranks among the listed peaks, so it shows when an alias outranks the period. It lists the top 25 peaks of each extraction, with their aliases among them; a multi-year baseline retains tens of thousands of distinct local maxima, and within a reported period's rounding nearly every ratio matches one of them somewhere down the ranking.
+
+### KIC 5689121
+
+The product Planethunt's manifest names, `hlsp_kbonus-bkg_kepler_kepler_kic-005689121_kepler_v1.0_lc.fits` (SHA-256 `44980afb7843a4507c898eb1ce5d5733029a0f4658f6b96d6196db49df37c06f`, `HLSPVER` V1.0, `PROCVER` 2.0.9), holds 50,531 rows in 13 quarters: 1–4, 6–8, 10–12 and 14–16. The star, Gaia DR3 2103792461826460288, lies in the pixels of KIC 5689116's target (`TPFORG`). Nonzero `SAP_QUALITY` rejects 4,008 rows, leaving 46,523 in each extraction. Searched over 535,711 periods without the reported value, both extractions rank 13.77 days first:
+
+| Extraction | Period (d) | Box | Depth (ppm) | Power | Sampled cycles |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| PSF | 13.769541 | 2 h | 1954 ± 48 | 831 | 74 |
+| Aperture | 13.769441 | 2 h | 1255 ± 39 | 517 | 74 |
+
+Below them, the listed peaks are mostly ratios of 13.77 days, which the report locates and labels as aliases. In the PSF search, 1/2 ranks second, then 1/5, 1/3, 1/7, 3/2 and 1/4 from fourth to eighth, with 2/5, 2/3 and 1/8 further down. The aperture search ranks the same ratios, 1/5 third, with 1/11 ninth and 1/10 fourteenth. Most other listed peaks fit those periods with longer boxes, which the drift rule keeps apart. The rest are periods from 0.53 to 0.73 days fitted with 6-hour boxes, no more than 106 ppm deep, and 10.43 days in both searches, with 10.38 days and its double, 20.77, in the aperture search.
+
+The aperture depth is shallower, as it is in Planethunt's measurements; [#1275](https://github.com/TuSKan/astrogo/issues/1275)'s part 5 compares the two pipelines' depths on held-out quarters. Searching both extractions takes 1,961 s on 16 threads of an i9-11980HK.
 
 ## Measure individual transit midpoints
 

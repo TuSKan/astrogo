@@ -16,14 +16,19 @@ import (
 
 var errProduct = errors.New("invalid SPOC product")
 
+// sample is one accepted exposure. Row is one-based within its table; a
+// Kepler product has a table per quarter, so Quarter completes the row's
+// identity there and is zero for TESS.
 type sample struct {
+	Quarter               int `json:",omitempty"`
 	Row, Cadence, Segment int
 	TimeBTJD, Flux, Sigma float64
 }
 
 type rejection struct {
-	Row    int
-	Reason string
+	Quarter int `json:",omitempty"`
+	Row     int
+	Reason  string
 }
 
 // product is one SPOC light curve. DataRelease and ProcessingVersion are the
@@ -188,7 +193,7 @@ func readProduct(path string) (product, error) {
 		}
 
 		if reason != "" {
-			p.Rejected = append(p.Rejected, rejection{j + 1, reason})
+			p.Rejected = append(p.Rejected, rejection{Row: j + 1, Reason: reason})
 			continue
 		}
 
@@ -253,7 +258,7 @@ func (p *product) detrend(masked func(btjd float64) bool) {
 			}
 
 			if len(scratch) < 5 {
-				p.Rejected = append(p.Rejected, rejection{row.Row, "fewer than five local samples"})
+				p.Rejected = append(p.Rejected, rejection{Quarter: row.Quarter, Row: row.Row, Reason: "fewer than five local samples"})
 				continue
 			}
 
@@ -266,7 +271,7 @@ func (p *product) detrend(masked func(btjd float64) bool) {
 			}
 
 			if median <= 0 || !finite(median) {
-				p.Rejected = append(p.Rejected, rejection{row.Row, "invalid local median"})
+				p.Rejected = append(p.Rejected, rejection{Quarter: row.Quarter, Row: row.Row, Reason: "invalid local median"})
 				continue
 			}
 
