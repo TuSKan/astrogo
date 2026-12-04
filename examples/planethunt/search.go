@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime"
 	"slices"
 	"sort"
+	"sync"
 
 	"github.com/TuSKan/astrogo/timeseries/bls"
 	"github.com/TuSKan/astrogo/unit"
@@ -17,14 +19,81 @@ var errCoverage = errors.New("insufficient discovery coverage")
 type peak struct {
 	PeriodDays, DurationHours, MidBTJD, Depth, DepthSigma, Power float64
 	SampledCycles                                                int
-	HarmonicsOfHigherRanks                                       []int `json:",omitempty"`
+	// Aliases lists the higher-ranked peaks in the same report whose period
+	// this one's is a simple ratio of.
+	Aliases []alias `json:",omitempty"`
+}
+
+// ratio is Numerator/Denominator in lowest terms.
+type ratio struct{ Numerator, Denominator int }
+
+func (q ratio) of(days float64) float64 {
+	return float64(q.Numerator) * days / float64(q.Denominator)
+}
+
+// alias says a peak's period is ratio times the period of the peak at Rank.
+type alias struct {
+	Rank int
+	ratio
+}
+
+// aliasRatios returns the ratios m/n in lowest terms, other than 1, with m·n
+// up to 12, simplest first: by m·n, then by m. At m/n of a periodic dip's
+// period, a box catches the dip at one of m phases in one of every n cycles,
+// so the power falls as about 1/(m·n). In the KIC 5689121 search, an eighth
+// of 13.77 days ranks among the top 25 PSF peaks and an eleventh ninth among
+// the aperture peaks.
+func aliasRatios() []ratio {
+	var out []ratio
+
+	for mn := 2; mn <= 12; mn++ {
+		for m := 1; m <= mn; m++ {
+			if n := mn / m; m*n == mn && gcd(m, n) == 1 {
+				out = append(out, ratio{m, n})
+			}
+		}
+	}
+
+	return out
+}
+
+func gcd(a, b int) int {
+	for b != 0 {
+		a, b = b, a%b
+	}
+
+	return a
+}
+
+// labelAliases records, for each peak, every higher-ranked peak whose period
+// its own is within an alias ratio of. The match uses the ranking's
+// distinctness rule: the mismatch, accumulated over the span, stays within the
+// higher-ranked peak's duration. Each higher-ranked peak contributes its
+// simplest matching ratio.
+func labelAliases(peaks []peak, spanDays float64) {
+	ratios := aliasRatios()
+
+	for i := range peaks {
+		p := &peaks[i]
+		p.Aliases = nil
+
+		for k, prior := range peaks[:i] {
+			for _, q := range ratios {
+				target := q.of(prior.PeriodDays)
+				if spanDays*math.Abs(p.PeriodDays-target)/target <= prior.DurationHours/24 {
+					p.Aliases = append(p.Aliases, alias{k + 1, q})
+					break
+				}
+			}
+		}
+	}
 }
 
 type settings struct {
-	Config                                               string
-	MinPeriodDays, MaxPeriodDays, PeriodRatio, FirstBTJD float64
-	TrialCount                                           int
-	DurationHours                                        []int
+	Config                                                         string
+	MinPeriodDays, MaxPeriodDays, PeriodRatio, FirstBTJD, SpanDays float64
+	TrialCount                                                     int
+	DurationHours                                                  []int
 }
 
 func search(rows []sample) (settings, []peak, error) {
@@ -41,7 +110,7 @@ func search(rows []sample) (settings, []peak, error) {
 		return cfg, nil, fmt.Errorf("%w: span shorter than one day", errCoverage)
 	}
 
-	cfg = settings{Config: "planethunt-v1", MinPeriodDays: .5, MaxPeriodDays: upper, PeriodRatio: 1 + (1.0/24)/(4*span), FirstBTJD: first, DurationHours: []int{1, 2, 3, 4, 6}}
+	cfg = settings{Config: "planethunt-v1", MinPeriodDays: .5, MaxPeriodDays: upper, PeriodRatio: 1 + (1.0/24)/(4*span), FirstBTJD: first, SpanDays: span, DurationHours: []int{1, 2, 3, 4, 6}}
 
 	if !finite(span) || cfg.PeriodRatio <= 1 {
 		return cfg, nil, fmt.Errorf("%w: unrepresentable trial grid", errCoverage)
@@ -66,7 +135,7 @@ func search(rows []sample) (settings, []peak, error) {
 		c.FluxSigma = append(c.FluxSigma, r.Sigma)
 	}
 
-	trials, err := bls.Search(c, grid)
+	trials, err := searchTrials(c, grid, runtime.GOMAXPROCS(0))
 	if err != nil {
 		return cfg, nil, fmt.Errorf("BLS search: %w", err)
 	}
@@ -77,20 +146,38 @@ func search(rows []sample) (settings, []peak, error) {
 	for _, t := range ranked {
 		p := peak{PeriodDays: t.Period.Days(), DurationHours: t.Duration.Hours(), MidBTJD: first + t.MidpointOffset.Days(), Depth: t.Depth, DepthSigma: t.DepthSigma, Power: t.Power}
 		p.SampledCycles = sampledCycles(rows, p)
-
-		for k, prior := range result {
-			for _, factor := range []float64{.5, 2} {
-				if span*math.Abs(p.PeriodDays-factor*prior.PeriodDays)/(factor*prior.PeriodDays) <= prior.DurationHours/24 {
-					p.HarmonicsOfHigherRanks = append(p.HarmonicsOfHigherRanks, k+1)
-					break
-				}
-			}
-		}
-
 		result = append(result, p)
 	}
 
 	return cfg, result, nil
+}
+
+// searchTrials splits the period grid into contiguous parts and searches
+// them concurrently. A trial depends only on its own period, the data and
+// the durations, so the result is the same as one bls.Search call over the
+// whole grid, in the same order.
+func searchTrials(c bls.LightCurve, grid bls.Grid, workers int) ([]bls.Trial, error) {
+	n := len(grid.Periods)
+	size := max(1, (n+workers-1)/max(1, workers))
+	parts := make([][]bls.Trial, (n+size-1)/size)
+	errs := make([]error, len(parts))
+
+	var wg sync.WaitGroup
+
+	for k := range parts {
+		wg.Go(func() {
+			part := bls.Grid{Periods: grid.Periods[k*size : min(n, (k+1)*size)], Durations: grid.Durations}
+			parts[k], errs[k] = bls.Search(c, part)
+		})
+	}
+
+	wg.Wait()
+
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+
+	return slices.Concat(parts...), nil
 }
 
 func rank(trials []bls.Trial, span float64) []bls.Trial {
