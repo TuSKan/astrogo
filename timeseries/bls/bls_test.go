@@ -379,3 +379,28 @@ func BenchmarkSearch(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkSearchKeplerLongCadence folds 65,536 exposures, 3.7 years of
+// Kepler's 29.4-minute cadence, the scale at which ordering the folded phases
+// dominated a search.
+func BenchmarkSearchKeplerLongCadence(b *testing.B) {
+	c := bls.LightCurve{}
+	for i := range 65536 {
+		c.TimeOffsets = append(c.TimeOffsets, unit.Minutes(29.4244*float64(i)))
+		c.Flux = append(c.Flux, 1+.001*math.Sin(float64(i)))
+		c.FluxSigma = append(c.FluxSigma, .0005)
+	}
+
+	g := bls.Grid{Durations: days(1./24, 2./24, 3./24, 4./24, 6./24)}
+	for i := range 16 {
+		g.Periods = append(g.Periods, unit.Days(13+.01*float64(i)))
+	}
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		if _, err := bls.Search(c, g); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
