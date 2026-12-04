@@ -525,7 +525,8 @@ The cache is `os.UserCacheDir()/astrogo`: `~/.cache/astrogo` on Linux,
 `%LocalAppData%\astrogo` on Windows, `~/Library/Caches/astrogo` on macOS.
 `remote.SetDataDir` or the `ASTROGO_CACHE_DIR` environment variable moves it. Both take a
 URL, `file:///data/astrogo?create_dir=true` for a directory, so the cache need not be on
-local disk.
+local disk. `remote.CacheContents(ctx)` lists what it holds, each key with its size, and
+`remote.EvictCached(ctx, key)` removes one, so the next call that needs it fetches it again.
 
 ### Offline and air-gapped machines
 

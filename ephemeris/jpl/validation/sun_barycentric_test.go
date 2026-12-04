@@ -57,10 +57,7 @@ func TestSunBarycentricAgainstDE440(t *testing.T) {
 			t.Fatalf("%s: DE440 locates the Sun about %v, not the barycenter", e.name, st.Center)
 		}
 
-		sofa, err := coord.SunBarycentric(e.t)
-		if err != nil {
-			t.Fatalf("%s: SunBarycentric: %v", e.name, err)
-		}
+		sofa := coord.SunBarycentric(e.t)
 
 		d := sofa.Sub(st.Pos).MulScalar(kmPerAU)
 		km := d.Norm()

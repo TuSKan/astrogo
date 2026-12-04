@@ -212,8 +212,7 @@ func TestGetDetails_RadialVelocity(t *testing.T) {
 		t.Errorf("parsed barycentric = %v, want %v", gotBary, rvBarycentric)
 	}
 
-	wantTopo, err := ctx.ObservedRadialVelocity(coord.NewICRS(ra, dec), unit.KmPerSec(rvBarycentric))
-	testutil.AssertNoError(t, err)
+	wantTopo := ctx.ObservedRadialVelocity(coord.NewICRS(ra, dec), unit.KmPerSec(rvBarycentric))
 	testutil.AssertNear(t, "topocentric RV", gotTopo, wantTopo.KmPerSec(), 0.01)
 
 	if s := d.String(); !strings.Contains(s, "Radial velocity:") {
@@ -363,8 +362,7 @@ func TestRadialVelocityDispatchesOnTargetKind(t *testing.T) {
 			t.Fatalf("Position: %v", err)
 		}
 
-		want, err := ctx.ObservedRadialVelocity(pos, unit.KmPerSec(barycentric))
-		testutil.AssertNoError(t, err)
+		want := ctx.ObservedRadialVelocity(pos, unit.KmPerSec(barycentric))
 		testutil.AssertNear(t, "catalog radial velocity", got.KmPerSec(), want.KmPerSec(), 1e-12)
 
 		// And it must differ from the catalog number by roughly Earth's

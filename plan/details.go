@@ -676,12 +676,7 @@ func RadialVelocity(obs Observable, ctx *coord.Context) (unit.Velocity, error) {
 				return 0, fmt.Errorf("radial velocity for %s: %w", obs.Name(), err)
 			}
 
-			rv, err := ctx.ObservedRadialVelocity(pos, rvBarycentric)
-			if err != nil {
-				return 0, fmt.Errorf("radial velocity for %s: %w", obs.Name(), err)
-			}
-
-			return rv, nil
+			return ctx.ObservedRadialVelocity(pos, rvBarycentric), nil
 		}
 	}
 

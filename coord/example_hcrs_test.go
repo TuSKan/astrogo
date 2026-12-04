@@ -20,12 +20,7 @@ import (
 func ExampleBarycentricToHeliocentric() {
 	ep := epoch.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC)
 
-	sun, err := coord.SunBarycentric(ep)
-	if err != nil {
-		fmt.Println(err)
-
-		return
-	}
+	sun := coord.SunBarycentric(ep)
 
 	fmt.Printf("the Sun is %.6f AU from the barycenter\n", sun.Norm())
 
@@ -38,12 +33,7 @@ func ExampleBarycentricToHeliocentric() {
 		{"a body at 1.7 AU", vector.V3(0.5053, -1.7138, -0.9949)},
 		{"a star at 1 parsec", vector.V3(104253, -145127, -84257)},
 	} {
-		helio, err := coord.BarycentricToHeliocentric(tc.v, ep)
-		if err != nil {
-			fmt.Println(err)
-
-			return
-		}
+		helio := coord.BarycentricToHeliocentric(tc.v, ep)
 
 		// How far the direction moved, as an angle: the cross product over
 		// the dot product is the same atan2 [coord.Separation] uses, and works

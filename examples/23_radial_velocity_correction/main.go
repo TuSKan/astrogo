@@ -80,24 +80,15 @@ func main() {
 
 		baryCorr := ctx.BarycentricRVCorrection(target)
 
-		helioCorr, err := ctx.HeliocentricRVCorrection(target)
-		if err != nil {
-			log.Fatalf("heliocentric correction: %v", err)
-		}
+		helioCorr := ctx.HeliocentricRVCorrection(target)
 
 		// What a spectrograph at the site reads on this date: the star's
 		// barycentric RV seen from the moving observatory.
-		measured, err := ctx.ObservedRadialVelocity(target, unit.KmPerSec(siriusPublishedV))
-		if err != nil {
-			log.Fatalf("observed radial velocity: %v", err)
-		}
+		measured := ctx.ObservedRadialVelocity(target, unit.KmPerSec(siriusPublishedV))
 
 		// And the correction back, by the exact composition the note below
 		// explains, not measured + baryCorr.
-		corrected, err := ctx.BarycentricRadialVelocity(target, measured)
-		if err != nil {
-			log.Fatalf("barycentric radial velocity: %v", err)
-		}
+		corrected := ctx.BarycentricRadialVelocity(target, measured)
 
 		// unit.Velocity holds m/s; KmPerSec is what the column says.
 		tab.Row(t.Format("2006-01-02"),
@@ -123,7 +114,8 @@ func main() {
 		"over 175 cases the two agree within 3 mm/s, half a millimeter per",
 		"second typically.")
 	fmt.Println()
-	show.Note("Still omitted: light-travel time to the barycenter, and the target's",
-		"own proper motion over that crossing. Both need the target's distance",
-		"and epoch, which a bare ICRS direction does not carry.")
+	show.Note("A star built with coord.NewICRSWithKinematics gets the terms that",
+		"depend on where it is and how it moves: its proper motion and parallax",
+		"turn the line of sight, and its radial velocity is referred to its",
+		"direction at the catalog epoch, as Wright & Eastman (2014) do it.")
 }
