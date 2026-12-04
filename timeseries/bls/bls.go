@@ -134,7 +134,8 @@ func phaseStep(grid Grid) (float64, error) {
 
 // Search returns one trial per input period, in input order. Phase bin spacing
 // is one tenth the shortest trial duration, anchored at the earliest sample.
-// Durations are rounded to the nearest whole bin. Windows include their left
+// Durations are rounded to the nearest whole bin, and one that rounds to the
+// whole period is skipped at that period. Windows include their left
 // edge and exclude their right edge. Bins wrap across phase zero.
 // Exact power ties prefer the shorter fitted width, then the earliest canonical
 // midpoint. An unsupported trial retains its period and has zero fit fields.

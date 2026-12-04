@@ -26,14 +26,16 @@ type Exposure struct {
 // which acceptance rule withheld it. The zero Status accompanies an error.
 type Status uint8
 
-// The statuses [Template.Fit] reports, in the order it applies the rules.
+// The statuses [Template.Fit] reports. Its documentation lists the rules in
+// the order Fit applies them; InsufficientCoverage covers two of them.
 const (
 	// Measured means every rule passed. Only a Measured result carries a
 	// midpoint.
 	Measured Status = iota + 1
 
-	// InsufficientCoverage means fewer than eight exposures, or less than
-	// half of one of the four intervals [Coverage] reports sampled.
+	// InsufficientCoverage means fewer than eight exposures, none that a
+	// transit at any trial midpoint would overlap, or less than half of one
+	// of the four intervals [Coverage] reports sampled.
 	InsufficientCoverage
 
 	// NoDip means no trial midpoint on the grid fits a positive depth.
@@ -253,7 +255,8 @@ func covered(p []point, lo, hi float64) float64 {
 // duration τ, and the best is refined to a millisecond between its neighbors.
 //
 // The rules a measurement must pass, in the order Fit applies them, are its
-// statuses: at least eight exposures; a positive depth at some trial; a best
+// statuses: at least eight exposures, and one that a transit at some trial
+// midpoint would overlap; a positive depth at some trial; a best
 // trial inside the search interval; no rival optimum more than τ away within
 // Δχ² = 9; at least half of each interval [Coverage] lists sampled; a depth of
 // at least five times its error; and a 95% interval inside the search.
@@ -309,13 +312,23 @@ func (m *Template) Fit(rows []Exposure, halfSearch unit.Duration) (Measurement, 
 	n := max(8, int(steps))
 	step := 2 * h / float64(n)
 	best := 0
+	overlapped := false
 
 	scores := make([]float64, n+1)
 	for i := range scores {
-		scores[i], _, _ = d.profile(m, -h+float64(i)*step, g)
+		var norm float64
+
+		scores[i], _, norm = d.profile(m, -h+float64(i)*step, g)
+		overlapped = overlapped || norm > 0
+
 		if scores[i] > scores[best] {
 			best = i
 		}
+	}
+
+	// Exposures that no trial transit overlaps show nothing about a dip.
+	if !overlapped {
+		return result, nil
 	}
 
 	if scores[best] <= 0 {

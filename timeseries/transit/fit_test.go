@@ -24,11 +24,9 @@ func wasp4(t *testing.T) *Template {
 }
 
 // lightCurve samples a transit centered at shift seconds, on a sloping
-// baseline, every 120 s over ±5 h, each exposure 120 s long. noise, if not
-// nil, adds to each exposure's flux.
-func lightCurve(m *Template, shift, depth, sigma float64, noise func(off float64) float64) []Exposure {
-	const cadence, half = 120., 18000.
-
+// baseline, every cadence seconds over ±half, each exposure cadence long.
+// noise, if not nil, adds to each exposure's flux.
+func lightCurve(m *Template, cadence, half, shift, depth, sigma float64, noise func(off float64) float64) []Exposure {
 	var rows []Exposure
 
 	for off := -half; off <= half; off += cadence {
@@ -48,7 +46,7 @@ func TestFitRecoversNoiselessMidpoint(t *testing.T) {
 
 	m := wasp4(t)
 
-	got, err := m.Fit(lightCurve(m, 83, .025, .001, nil), unit.Minutes(45))
+	got, err := m.Fit(lightCurve(m, 120, 18000, 83, .025, .001, nil), unit.Minutes(45))
 	if err != nil || got.Status != Measured {
 		t.Fatalf("Fit returned %+v, %v", got, err)
 	}
@@ -71,20 +69,29 @@ func TestFitStatuses(t *testing.T) {
 	outer := m.Duration().Seconds() / 2
 	search := unit.Minutes(45)
 
-	tooFew := lightCurve(m, 0, .025, .001, nil)[140:147]
+	tooFew := lightCurve(m, 120, 18000, 0, .025, .001, nil)[140:147]
 
 	// More than half of the post-transit baseline missing.
 	var gap []Exposure
 
-	for _, r := range lightCurve(m, 0, .025, .001, nil) {
+	for _, r := range lightCurve(m, 120, 18000, 0, .025, .001, nil) {
 		if off := r.Offset.Seconds(); off < outer+600 || off > 2*outer {
 			gap = append(gap, r)
 		}
 	}
 
+	// Exposures beyond the reach of a transit at any trial midpoint.
+	var far []Exposure
+
+	for _, r := range lightCurve(m, 120, 18000, 0, .025, .001, nil) {
+		if math.Abs(r.Offset.Seconds()) > search.Seconds()+outer+60 {
+			far = append(far, r)
+		}
+	}
+
 	// Two transits farther apart than one lasts, both inside a ±2.5 h search.
-	double := lightCurve(m, -6000, .02, .001, nil)
-	for i, r := range lightCurve(m, 6000, .02, .001, nil) {
+	double := lightCurve(m, 120, 18000, -6000, .02, .001, nil)
+	for i, r := range lightCurve(m, 120, 18000, 6000, .02, .001, nil) {
 		double[i].Flux += r.Flux - 1 - 1e-7*r.Offset.Seconds()
 	}
 
@@ -94,14 +101,16 @@ func TestFitStatuses(t *testing.T) {
 		search unit.Duration
 		want   Status
 	}{
+		{"no exposures", nil, search, InsufficientCoverage},
 		{"seven exposures", tooFew, search, InsufficientCoverage},
+		{"no exposure a trial transit overlaps", far, search, InsufficientCoverage},
 		{"post-transit gap", gap, search, InsufficientCoverage},
-		{"brightening", lightCurve(m, 0, -.01, .001, nil), search, NoDip},
-		{"transit beyond the search", lightCurve(m, 3000, .025, .001, nil), search, SearchBoundary},
+		{"brightening", lightCurve(m, 120, 18000, 0, -.01, .001, nil), search, NoDip},
+		{"transit beyond the search", lightCurve(m, 120, 18000, 3000, .025, .001, nil), search, SearchBoundary},
 		{"two dips 3.3 hours apart", double, unit.Hours(2.5), AmbiguousMidpoint},
-		{"depth below five sigma", lightCurve(m, 0, .001, .01, nil), search, WeakDepth},
+		{"depth below five sigma", lightCurve(m, 120, 18000, 0, .001, .01, nil), search, WeakDepth},
 		// A 49 s error at 40 s from center, in a ±60 s search.
-		{"interval past the search", lightCurve(m, 40, .025, .005, nil), unit.Seconds(60), UnconstrainedInterval},
+		{"interval past the search", lightCurve(m, 120, 18000, 40, .025, .005, nil), unit.Seconds(60), UnconstrainedInterval},
 	} {
 		got, err := m.Fit(c.rows, c.search)
 		if err != nil || got.Status != c.want {
@@ -119,11 +128,46 @@ func TestFitStatuses(t *testing.T) {
 	}
 }
 
+// Sparse sampling leaves the correlated-noise estimates without data: fewer
+// than twelve baseline exposures, or exposures longer than the transit. A fit
+// must still measure the midpoint, with Sigma from what remains.
+func TestFitSparseSampling(t *testing.T) {
+	t.Parallel()
+
+	// First to fourth contact 1689 s, ingress 107 s: a 7.2 h orbit of an M
+	// dwarf, shorter than one 30-minute exposure.
+	short, err := NewTemplate(Geometry{Period: unit.Hours(7.2), RadiusRatio: .05, ScaledSemimajorAxis: 4.57, Impact: .5, U1: .4, U2: .25})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := wasp4(t)
+
+	for _, c := range []struct {
+		name string
+		m    *Template
+		rows []Exposure
+	}{
+		{"eight baseline exposures", m, lightCurve(m, 1800, 10800, 300, .025, .0005, nil)},
+		{"exposures longer than the transit", short, lightCurve(short, 1800, 9000, 300, .003, .00002, nil)},
+	} {
+		got, err := c.m.Fit(c.rows, unit.Minutes(30))
+		if err != nil || got.Status != Measured {
+			t.Errorf("%s: %v (%+v), error %v; want measured", c.name, got.Status, got, err)
+			continue
+		}
+
+		if s := got.Sigma.Seconds(); !(s > 0) || math.IsInf(s, 0) || math.Abs(got.Offset.Seconds()-300) > s {
+			t.Errorf("%s: offset %v, sigma %v; want 300 s within one sigma", c.name, got.Offset, got.Sigma)
+		}
+	}
+}
+
 func TestFitRejectsInvalidInput(t *testing.T) {
 	t.Parallel()
 
 	m := wasp4(t)
-	valid := lightCurve(m, 0, .025, .001, nil)
+	valid := lightCurve(m, 120, 18000, 0, .025, .001, nil)
 
 	edit := func(change func([]Exposure)) []Exposure {
 		rows := append([]Exposure(nil), valid...)
@@ -226,7 +270,7 @@ func TestConcurrentFitsShareATemplate(t *testing.T) {
 	t.Parallel()
 
 	m := wasp4(t)
-	rows := lightCurve(m, 83, .025, .001, func(off float64) float64 { return 5e-4 * math.Sin(off/97) })
+	rows := lightCurve(m, 120, 18000, 83, .025, .001, func(off float64) float64 { return 5e-4 * math.Sin(off/97) })
 
 	want, err := m.Fit(rows, unit.Minutes(45))
 	if err != nil {

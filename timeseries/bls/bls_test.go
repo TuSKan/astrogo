@@ -128,6 +128,30 @@ func TestWrappedTransit(t *testing.T) {
 	}
 }
 
+// Two edges of the grid: a duration that rounds to the whole period is not a
+// box at that period, and an earliest sample a hair before the origin, which
+// float64 folds onto the period itself, still yields midpoints in
+// [0, Period).
+func TestGridEdges(t *testing.T) {
+	c := bls.LightCurve{TimeOffsets: days(-1e-17, .25, .5, .75), Flux: []float64{1, 0, 1, 1}, FluxSigma: []float64{1, 1, 1, 1}}
+
+	// A bin is a tenth of the shortest duration, 0.01 d, so 0.996 d rounds
+	// to 100 bins: the whole period.
+	trials, err := bls.Search(c, bls.Grid{Periods: days(1), Durations: days(.1, .996)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := trials[0]
+	if !got.Valid || got.Duration != unit.Days(.1) || got.Depth != 1 {
+		t.Errorf("got %+v, want the 0.1 d box on the second sample, depth 1", got)
+	}
+
+	if got.MidpointOffset < 0 || got.MidpointOffset >= got.Period || math.Abs(got.MidpointOffset.Days()-.25) > .05 {
+		t.Errorf("midpoint %v, want within half a box of 0.25 d and inside [0, %v)", got.MidpointOffset, got.Period)
+	}
+}
+
 func TestOrderingAndUnsupportedTrials(t *testing.T) {
 	c := bls.LightCurve{TimeOffsets: days(-1, -.5, 0), Flux: []float64{0, 1, 0}, FluxSigma: []float64{1, 1, 1}}
 	g := bls.Grid{Periods: days(.5, 1, .5), Durations: days(.2, .1)}
