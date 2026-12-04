@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 
 	"github.com/TuSKan/astrogo/epoch"
 	"github.com/TuSKan/astrogo/unit"
@@ -27,18 +28,19 @@ type Exposure struct {
 type Status uint8
 
 // The statuses [Template.Fit] reports. Its documentation lists the rules in
-// the order Fit applies them; InsufficientCoverage covers two of them.
+// the order Fit applies them; InsufficientCoverage covers four of them.
 const (
 	// Measured means every rule passed. Only a Measured result carries a
 	// midpoint.
 	Measured Status = iota + 1
 
-	// InsufficientCoverage means fewer than eight exposures, none that a
-	// transit at any trial midpoint would overlap, or less than half of one
-	// of the four intervals [Coverage] reports sampled.
+	// InsufficientCoverage means fewer than eight exposures, or less than
+	// half of one of the four intervals [Coverage] reports sampled: about
+	// every trial midpoint, about the best one, or about the refined one.
 	InsufficientCoverage
 
-	// NoDip means no trial midpoint on the grid fits a positive depth.
+	// NoDip means no trial midpoint on the grid fits a positive depth,
+	// though the exposures sample a transit at one or more of them.
 	NoDip
 
 	// SearchBoundary means the best trial midpoint is at an end of the
@@ -81,8 +83,8 @@ func (s Status) String() string {
 	}
 }
 
-// Coverage is the fraction of four intervals, centered on the fitted
-// midpoint, that the exposures' integration spans cover. With T14 the time
+// Coverage is the fraction of four intervals, centered on a midpoint, that
+// the exposures' integration spans cover. With T14 the time
 // from first to fourth contact and τ the ingress duration, from first to
 // second contact, the intervals are:
 type Coverage struct {
@@ -93,6 +95,16 @@ type Coverage struct {
 }
 
 func (c Coverage) least() float64 { return min(c.PreBaseline, c.Ingress, c.Egress, c.PostBaseline) }
+
+// closer reports whether c comes closer than o to the coverage Fit requires:
+// a better-sampled least interval, or an equal one and more in total.
+func (c Coverage) closer(o Coverage) bool {
+	if a, b := c.least(), o.least(); a != b {
+		return a > b
+	}
+
+	return c.PreBaseline+c.Ingress+c.Egress+c.PostBaseline > o.PreBaseline+o.Ingress+o.Egress+o.PostBaseline
+}
 
 // Measurement is the outcome of one [Template.Fit].
 type Measurement struct {
@@ -108,9 +120,11 @@ type Measurement struct {
 	// Status is Measured.
 	Depth, DepthSigma, ChiSquare float64
 
-	// Coverage is measured about the refined midpoint. It is zero when Fit
-	// stopped before refining one: fewer than eight exposures, NoDip,
-	// SearchBoundary and AmbiguousMidpoint.
+	// Coverage is measured about the refined midpoint, or about the best
+	// trial midpoint when Fit stops before refining it. When no trial
+	// midpoint is sampled well enough, it is that of the trial that comes
+	// closest: the best-sampled least interval, then the most in total. It
+	// is zero for NoDip and for fewer than eight exposures.
 	Coverage Coverage
 
 	// Samples is the number of exposures fitted.
@@ -134,9 +148,10 @@ type point struct{ t, width, x, y, w float64 }
 // data retains flux and a time coordinate orthogonal to a constant under the
 // measurement weights. Removing the local line before projection is equivalent
 // to fitting intercept, slope, and transit depth simultaneously.
+// width is the longest exposure.
 type data struct {
-	p               []point
-	sumW, xx, noise float64
+	p                      []point
+	sumW, xx, noise, width float64
 }
 
 func prepare(rows []Exposure) (data, error) {
@@ -148,6 +163,7 @@ func prepare(rows []Exposure) (data, error) {
 		}
 
 		d.noise = min(d.noise, r.Sigma)
+		d.width = max(d.width, r.Width.Seconds())
 	}
 
 	if len(rows) == 0 {
@@ -227,11 +243,19 @@ func (d data) profile(m *Template, c float64, g []float64) (score, depth, norm f
 	return score, depth, norm
 }
 
-func covered(p []point, lo, hi float64) float64 {
+// covered is the fraction of [lo, hi] the exposures' integration spans cover,
+// counting overlapping exposures once. It reads only the exposures the
+// longest one's width lets reach the interval.
+func (d data) covered(lo, hi float64) float64 {
 	end := lo
 	length := 0.
 
-	for _, v := range p {
+	first := sort.Search(len(d.p), func(i int) bool { return d.p[i].t+d.width/2 > lo })
+	for _, v := range d.p[first:] {
+		if v.t-d.width/2 >= hi {
+			break
+		}
+
 		left, right := max(end, v.t-v.width/2), min(hi, v.t+v.width/2)
 		if right > left {
 			length += right - left
@@ -240,6 +264,16 @@ func covered(p []point, lo, hi float64) float64 {
 	}
 
 	return length / (hi - lo)
+}
+
+// coverage is the [Coverage] of a transit at midpoint c.
+func (m *Template) coverage(d data, c float64) Coverage {
+	return Coverage{
+		PreBaseline:  d.covered(c-2*m.outer, c-m.outer),
+		Ingress:      d.covered(c-m.outer, c-m.inner),
+		Egress:       d.covered(c+m.inner, c+m.outer),
+		PostBaseline: d.covered(c+m.outer, c+2*m.outer),
+	}
 }
 
 // Fit measures the midpoint of one transit. rows are its exposures, in
@@ -254,12 +288,20 @@ func covered(p []point, lo, hi float64) float64 {
 // Trials span ±halfSearch on a grid no coarser than an eighth of the ingress
 // duration τ, and the best is refined to a millisecond between its neighbors.
 //
-// The rules a measurement must pass, in the order Fit applies them, are its
-// statuses: at least eight exposures, and one that a transit at some trial
-// midpoint would overlap; a positive depth at some trial; a best
-// trial inside the search interval; no rival optimum more than τ away within
-// Δχ² = 9; at least half of each interval [Coverage] lists sampled; a depth of
-// at least five times its error; and a 95% interval inside the search.
+// The rules a measurement must pass, in the order Fit applies them, each with
+// the status that reports its failure:
+//
+//   - at least eight exposures (InsufficientCoverage);
+//   - a trial midpoint about which at least half of each interval [Coverage]
+//     lists is sampled, since a dip or its absence can be judged only where
+//     a transit is sampled (InsufficientCoverage);
+//   - a positive depth at some trial (NoDip);
+//   - the same coverage about the best trial (InsufficientCoverage);
+//   - a best trial inside the search interval (SearchBoundary);
+//   - no rival optimum more than τ away within Δχ² = 9 (AmbiguousMidpoint);
+//   - the same coverage about the refined midpoint (InsufficientCoverage);
+//   - a depth of at least five times its error (WeakDepth);
+//   - a 95% interval inside the search (UnconstrainedInterval).
 //
 // Sigma is the largest of three estimates of the midpoint's variance. The
 // first is the fit's own, scaled by the reduced χ² when that exceeds one. The
@@ -311,28 +353,36 @@ func (m *Template) Fit(rows []Exposure, halfSearch unit.Duration) (Measurement, 
 
 	n := max(8, int(steps))
 	step := 2 * h / float64(n)
-	best := 0
-	overlapped := false
+	best, sampled := 0, false
 
 	scores := make([]float64, n+1)
 	for i := range scores {
-		var norm float64
+		c := -h + float64(i)*step
 
-		scores[i], _, norm = d.profile(m, -h+float64(i)*step, g)
-		overlapped = overlapped || norm > 0
-
+		scores[i], _, _ = d.profile(m, c, g)
 		if scores[i] > scores[best] {
 			best = i
 		}
+
+		if cov := m.coverage(d, c); cov.least() >= .5 {
+			sampled = true
+		} else if !sampled && (i == 0 || cov.closer(result.Coverage)) {
+			result.Coverage = cov
+		}
 	}
 
-	// Exposures that no trial transit overlaps show nothing about a dip.
-	if !overlapped {
+	if !sampled {
 		return result, nil
 	}
 
+	result.Coverage = Coverage{}
+
 	if scores[best] <= 0 {
 		result.Status = NoDip
+		return result, nil
+	}
+
+	if result.Coverage = m.coverage(d, -h+float64(best)*step); result.Coverage.least() < .5 {
 		return result, nil
 	}
 
@@ -364,13 +414,7 @@ func (m *Template) Fit(rows []Exposure, halfSearch unit.Duration) (Measurement, 
 
 	c := (lo + hi) / 2
 
-	result.Coverage = Coverage{
-		PreBaseline:  covered(d.p, c-2*m.outer, c-m.outer),
-		Ingress:      covered(d.p, c-m.outer, c-m.inner),
-		Egress:       covered(d.p, c+m.inner, c+m.outer),
-		PostBaseline: covered(d.p, c+m.outer, c+2*m.outer),
-	}
-	if result.Coverage.least() < .5 {
+	if result.Coverage = m.coverage(d, c); result.Coverage.least() < .5 {
 		return result, nil
 	}
 

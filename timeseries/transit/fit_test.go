@@ -89,6 +89,37 @@ func TestFitStatuses(t *testing.T) {
 		}
 	}
 
+	// Exposures ending 1.7 h before the midpoint, as at a sector's mid-orbit
+	// gap: no trial transit is sampled, so neither a dip nor its absence
+	// can be judged.
+	var gapped []Exposure
+
+	for _, r := range lightCurve(m, 120, 18000, 0, .025, .001, nil) {
+		if r.Offset.Seconds() <= -6120 {
+			gapped = append(gapped, r)
+		}
+	}
+
+	// One-minute exposures whose post-transit baseline is 51.3% sampled about
+	// the best grid trial, at 0, and 49.8% about the refined midpoint, 57 s
+	// later.
+	var edge []Exposure
+
+	for _, r := range lightCurve(m, 60, 18000, 57, .025, .001, nil) {
+		if off := r.Offset.Seconds(); off <= 5880 || off >= 8000 {
+			edge = append(edge, r)
+		}
+	}
+
+	// Every third exposure: about a third of every interval sampled.
+	var third []Exposure
+
+	for i, r := range lightCurve(m, 120, 18000, 0, .025, .001, nil) {
+		if i%3 == 0 {
+			third = append(third, r)
+		}
+	}
+
 	// Two transits farther apart than one lasts, both inside a ±2.5 h search.
 	double := lightCurve(m, 120, 18000, -6000, .02, .001, nil)
 	for i, r := range lightCurve(m, 120, 18000, 6000, .02, .001, nil) {
@@ -104,7 +135,10 @@ func TestFitStatuses(t *testing.T) {
 		{"no exposures", nil, search, InsufficientCoverage},
 		{"seven exposures", tooFew, search, InsufficientCoverage},
 		{"no exposure a trial transit overlaps", far, search, InsufficientCoverage},
+		{"transit in a data gap", gapped, search, InsufficientCoverage},
+		{"a third of each interval sampled", third, search, InsufficientCoverage},
 		{"post-transit gap", gap, search, InsufficientCoverage},
+		{"baseline short about the refined midpoint", edge, search, InsufficientCoverage},
 		{"brightening", lightCurve(m, 120, 18000, 0, -.01, .001, nil), search, NoDip},
 		{"transit beyond the search", lightCurve(m, 120, 18000, 3000, .025, .001, nil), search, SearchBoundary},
 		{"two dips 3.3 hours apart", double, unit.Hours(2.5), AmbiguousMidpoint},
@@ -122,8 +156,25 @@ func TestFitStatuses(t *testing.T) {
 			t.Errorf("%s: an unmeasured result carries a measurement: %+v", c.name, got)
 		}
 
-		if c.name == "post-transit gap" && !(got.Coverage.PostBaseline < .5 && got.Coverage.PreBaseline == 1 && got.Coverage.Ingress == 1 && got.Coverage.Egress == 1) {
-			t.Errorf("%s: coverage %+v, want only the post-transit baseline short", c.name, got.Coverage)
+		switch cov := got.Coverage; c.name {
+		case "post-transit gap":
+			if !(cov.PostBaseline < .5 && cov.PreBaseline == 1 && cov.Ingress == 1 && cov.Egress == 1) {
+				t.Errorf("%s: coverage %+v, want only the post-transit baseline short", c.name, cov)
+			}
+		case "baseline short about the refined midpoint":
+			if !(math.Abs(cov.PostBaseline-.498) < .001 && cov.PreBaseline == 1 && cov.Ingress == 1 && cov.Egress == 1) {
+				t.Errorf("%s: coverage %+v, want the refined midpoint's, its post-transit baseline 49.8%% sampled", c.name, cov)
+			}
+		case "a third of each interval sampled":
+			if l := cov.least(); l < .25 || l > .4 {
+				t.Errorf("%s: coverage %+v, want about a third in the least-sampled interval", c.name, cov)
+			}
+		case "transit in a data gap":
+			// The earliest trial comes closest: its pre-transit baseline and
+			// half its ingress are sampled.
+			if cov.PreBaseline != 1 || math.Abs(cov.Ingress-547./1048) > .01 || cov.Egress != 0 || cov.PostBaseline != 0 {
+				t.Errorf("%s: coverage %+v, want the earliest trial's", c.name, cov)
+			}
 		}
 	}
 }
