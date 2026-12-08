@@ -7,6 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.0] — 2026-12-08
+
+### Added
+- **VOTable responses in BINARY and BINARY2 are read**, the serializations ESA's Gaia archive and ARI Heidelberg's answer with, decoded into the same text rows TABLEDATA gives. They are checked cell by cell against the same Gaia rows as ARI writes them in TABLEDATA and CSV, and every datatype against bytes written from the specification. A malformed stream is an error rather than rows out of step with their columns. (#1292)
+- **`fits.WCS.SetLONPOLE`, `fits.WCS.SetLATPOLE`, `fits.WCS.LONPOLE` and `fits.WCS.LATPOLE`** set and report a WCS's LONPOLE and LATPOLE, and whether either was stated. (#1302)
+- **`resolve.Target.AstrometryModel` names astrometry that is not linear motion**, as a Gaia DR4 binary star's orbital solution is. The catalog merge prefers any linear solution over one, and `plan.FromCatalog` refuses to move one, with `plan.ErrNonlinearMotion`. (#1306)
+- **`catalog/gaia` reads Gaia DR4** with `gaia.WithRelease(gaia.DR4)`; DR3 stays the default. A DR4 row is read as `Gaia DR4 n` at its own J2017.5 epoch, with V from DR4's own relation, `magnitude.GaiaDR4ToJohnsonV`, and a DR3 source ID resolves through ESA's DR3 cross-match to its probable DR4 match. (#1306)
+- **`catalog.GaiaDR4` puts Gaia DR4 in a `catalog.Resolver`.** Its provider is named `gaiadr4` and leads the astrometric precedence ahead of DR3, and a star's DR3 and DR4 records merge into one target through the DR3 designation DR4's row carries. (#1307)
+- **A Gaia DR4 provider reads the brightest stars**, which DR4's gaia_source leaves out or keeps without parallax and proper motion, from DR4's full bright-star solutions. `gaia.Provider.ConeSearch` and `gaia.Provider.ResolveIdentifiers` place a source a solution was matched to by the solution's astrometry, and return a solution matched to none as a target of its own. (#1308)
+- **`unit.TemperatureC`, a Celsius temperature**, with `unit.TemperatureK.Celsius` and `unit.TemperatureC.Kelvin` to convert between the two scales. (#1315)
+- **`plan.MoonLibration`, the Moon's libration**, returned as a `plan.Libration`: the librations in longitude and latitude, the position angle of the Moon's axis, and the Sun's colongitude and sub-solar latitude, from the geocenter or a site. It is within 0.0078° of JPL Horizons. (#1316)
+- **`plan.LocalSolarEclipses`, a solar eclipse as one site sees it**, returned as a `plan.LocalSolarEclipse`: the kind seen there, the four contacts and the maximum as `plan.EclipseContact` values with the Sun's altitude and azimuth and the contact point's position and vertex angles, and the magnitude and obscuration. Over DE440s every contact is within 1.9 s of USNO. (#1317)
+- **`remote.CacheContents` and `remote.EvictCached`, to see what the cache holds and drop one object from it.** `remote.CacheContents` lists every cached object as a `remote.CachedObject`: its key, the bytes it takes with the ETag, lock and partial body beside it, when it was written, and whether only an interrupted download's partial body is there. `remote.EvictCached` removes one key and everything beside it, so the next fetch downloads it again. While a download of that key is in progress it refuses with `remote.ErrCacheBusy` instead of waiting. Both are also `remote.Client` methods. (#1320)
+- **The PlanetHunt example searches cached TESS light curves and times each transit**, recording the product's data release and processing version, with interval factors calibrated on held-out injections. It is unrelated to the Planethunt project of the same name. (#1321)
+- **Box Least Squares search and transit timing, in the new `timeseries/bls` and `timeseries/transit` packages.** `bls.Search` weights each measurement by its inverse variance and agrees with Astropy's `BoxLeastSquares`. `transit.Template.Fit` measures one midpoint at a time from an exposure-averaged, limb-darkened model, withholds it when coverage, depth or uniqueness falls short, and reports an error that accounts for correlated noise. (#1321)
+- **The PlanetHunt example searches Kepler Bonus Background light curves**, the PSF and aperture extractions each with its own errors, labels each listed peak that is a simple ratio of a higher-ranked one's period, and places a reported period among the peaks after the search. (#1325)
+- **The PlanetHunt example measures a Kepler Bonus light curve's held-out quarters as Planethunt does**, at a given ephemeris or its own discovery search's, fitting each predicted transit with each extraction's own errors. At Planethunt's ephemeris it reproduces Planethunt's KIC 5689121 depths. (#1326)
+
+### Changed — BREAKING
+- **The barycentric (Rømer) delay moved from `coord.Context` to `plan`, which takes the Earth from an ephemeris**: `plan.BarycentricDelay` and `plan.ArrivalAtObserver` take a provider, as `plan.ObserveTransits` now does before its constraints, and each `coord.Context` method was removed. With a JPL kernel a BJD_TDB agrees with JPL Horizons to 0.1 µs; a nil provider is `ephemeris.Default()`, up to 0.4 ms off as before. (#1304)
+- **`gaia.New` takes options**, `gaia.New(endpoint, opts ...gaia.Option)`. Every call compiles as before; only code holding `gaia.New` as a `func(remote.EndpointID) (*gaia.Provider, error)` value has to change. (#1306)
+- **`atmosphere`'s pressures and temperatures are typed.** `Refraction.Pressure` is a `unit.PressureHPa` and `Refraction.Temperature` a `unit.TemperatureC`; `Builder.Surface` takes a `unit.PressureHPa` and a `unit.TemperatureK`, `RayleighOpticalDepth` a `unit.PressureHPa`, and `CrossSection.TemperatureK` is a `unit.TemperatureK`. Untyped constants compile unchanged and keep their units; a `float64` variable needs a conversion, and a kelvin temperature goes into `Refraction` through `unit.TemperatureK.Celsius`. (#1315)
+- **`coord.SunBarycentric`, `coord.BarycentricToHeliocentric`, `coord.HeliocentricToBarycentric`, `coord.Context.HeliocentricRVCorrection`, `coord.Context.ObserverFrameShift`, `coord.Context.BarycentricRadialVelocity` and `coord.Context.ObservedRadialVelocity` return their value alone, and `coord.ErrSofaEpv00Failed` was removed.** Their only error was a failure status from SOFA's Epv00, which never reports one, so none of them could fail. (#1323)
+
+### Changed
+- The `examples` module requires v0.27.0, so it resolves against the current release for anyone who fetches it directly. (#1289)
+- **`catalog/gaia`'s archives fall back to one another.** When Gaia@AIP is not serving, ESA and then ARI Heidelberg answer, and when ESA is not, Gaia@AIP and then ARI. Every archive is asked for `FORMAT=votable`, the one name all three accept. (#1292)
+- **`remote` asks an endpoint's mirrors without its token**, so an endpoint that carries one, as Gaia@AIP does, can have mirrors. A token set with `remote.WithAuthToken` reaches only the host it was issued for. (#1292)
+- **`coord.Context.BarycentricDelay` is checked against JPL Horizons (DE441) instead of Astropy**, which read the same SOFA ephemeris. Against DE441 the delay is up to about 0.4 ms off, because SOFA's series is fitted to DE405, whose barycenter differs. Its documentation and VALIDATION.md now say so. The site's part of the delay agrees to 0.1 µs. The method was since removed from `coord`: `plan.BarycentricDelay` replaces it. (#1294)
+- **`coord`'s radial-velocity correction is checked against JPL Horizons (DE441) instead of Astropy**, which shared its SOFA ephemeris. The barycentric and heliocentric corrections agree to 2.9 mm/s. `coord.Context.BarycentricRadialVelocity` is now also checked at ±300 km/s, where the cross term a zero-velocity target hides is visible. (#1296)
+- **`fits`'s WCS is checked against published values instead of an Astropy table**: Calabretta & Greisen (2002)'s worked examples, Snyder (1987)'s map-projection examples, WCSLIB 8.10's own SIP and TPV test output, and closed forms of the projections. Every point agrees within the source's printed rounding, 7 mas at worst. The Python generator and its 731-point table were removed. (#1300)
+- **The Gaia archives are checked against each other for each release they serve:** DR3 between ESA and Gaia@AIP, and DR4 across all three. ARI Heidelberg serves DR4 alone since DR4's publication, so its DR3 check could only skip, and DR4 was checked nowhere. (#1313)
+- **`plan.LocalSolarEclipses`' integration test over DE440s holds its residuals against USNO to bounds**, as the untagged test does over the default ephemeris. It had only logged them. (#1318)
+- **VALIDATION.md's list of what is incomplete says what the radial-velocity correction still leaves out**: the terms that depend on the target. It had said the correction was checked against Astropy and left out the observer's clock terms, which `coord.Context.ObserverFrameShift` carries. (#1319)
+- **`coord.Context.BarycentricRadialVelocity` and `coord.Context.ObservedRadialVelocity` apply the radial-velocity terms that depend on the target, as Wright & Eastman (2014) do.** For a target with kinematics, its proper motion and parallax turn the line of sight, and its radial velocity is referred to its direction at the catalog epoch, so the secular acceleration is removed; their light-travel term is subtracted. The Shapiro delay's term applies to every direction. It is under 4 mm/s more than 18° from the Sun. (#1322)
+- **`bls.Search` folds and orders each period's phases in linear time,** with a radix sort on the folded times' bits and an exact remainder in place of `math.Mod`, giving the same trials bit for bit. A search of 65,536 exposures takes half the time it did. (#1324)
+- **`docs/VALIDATION.md` cites the suites the 2026-12-07 validation run measured** for the transit model and midpoint errors, the published FITS WCS references and the light-travel delay now in `plan`, and its generated table is that run's. (#1329)
+
+### Removed
+- **The audit map, `docs/audit/`, was removed**, with its plan, charts and the Python scripts that generated it. The audit closed on 2026-11-13, and the repository now holds no Python. (#1303)
+
+### Fixed
+- **`fits.ExtractWCS` misread TPV headers.** `CTYPE1 = 'RA---TPV'`, the registered form SCAMP writes, was read as linear axes. PV2 was evaluated with ξ and η exchanged, and PV1_1 and PV2_1 did not default to 1, so WCSLIB's TPV test header came back several arcminutes out. TPV now follows the FITS registry's definition, `fits.WCS.SetTPV`'s pv2 included, and the polynomial is summed in a fixed order so a pixel gives the same bits on every call. (#1300)
+- **A TAN, SIN, ARC or STG image centered on the north celestial pole was read turned 180° in right ascension.** At CRVAL2 = 90 the default LONPOLE is 0, as Calabretta & Greisen (2002) and WCSLIB define it, and `fits.WCS.PixelToWorld` and `fits.WCS.WorldToPixel` now use it. (#1300)
+- **`fits.WCS.WorldToPixel` panicked on a WCS with no celestial axes**, such as a spectrum, and inverted linear axes without PC, so a rotated or skewed pair read back to the wrong pixel. It now inverts the linear axes, PC included. (#1300)
+- **`fits.ExtractWCS` ignored LONPOLE and LATPOLE**, so a header stating a non-default rotation was read with the default. Both are now read as Calabretta & Greisen (2002) define them, and a pair that admits no rotation for the reference point is refused with `fits.ErrWCSMalformedKeyword`. (#1302)
+- **`catalog.Resolver` merges what its identifier resolvers and cone searchers answer in their registration order**, not in the order they happened to answer, so a merged target's name and designation no longer change from one call to the next. A merged target's aliases now hold every member's designation, so a star both Gaia releases hold keeps both. (#1307)
+- **ARI Heidelberg is the last Gaia archive asked.** Since Gaia DR4's publication it serves DR4 alone and refuses a DR3 query, and a refusal ends the fallback, so a DR3 query Gaia@AIP did not serve stopped there instead of reaching ESA. (#1309)
+- **A stacked pull request can be merged once its parent has.** GitHub moves it onto `main` without a push, so CodeQL, which the branch ruleset requires, never ran on it and its merge stayed blocked. CodeQL now also runs when a pull request's base changes to `main`. (#1311)
+- **A `remote` test no longer fails at random.** A test server that never answered stayed remembered as silent after its test, and a later test whose server was given the same port had its requests refused unasked. The tests now forget silent hosts between tests. (#1312)
+- **A Gaia or SIMBAD query reaches a mirror when the first host turns it away.** A host answering 405, or 429 once its retries are spent, was taken as the answer, so a rate-limited ESA or a Gaia@AIP refusing every query hid Gaia while another archive could have answered. Both now pass the request on to the endpoint's `remote.Endpoint.Mirrors`; a 400 is still the answer. (#1314)
+
 ## [0.27.0] — 2026-12-01
 
 ### Added
@@ -3632,7 +3684,8 @@ First observatory-grade release. Validated against USNO, JPL Horizons, and NASA 
 - `VisibleIntervals` creates independent Contexts per grid step (correct; each step is a different epoch)
 - IERS EOP data fetched via `go:generate`, not at runtime
 
-[Unreleased]: https://github.com/TuSKan/astrogo/compare/v0.27.0...HEAD
+[Unreleased]: https://github.com/TuSKan/astrogo/compare/v0.28.0...HEAD
+[0.28.0]: https://github.com/TuSKan/astrogo/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/TuSKan/astrogo/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/TuSKan/astrogo/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/TuSKan/astrogo/compare/v0.24.0...v0.25.0
