@@ -13,13 +13,11 @@ module github.com/TuSKan/astrogo/examples
 
 go 1.27
 
-require (
-	github.com/TuSKan/astrogo v0.28.0
-	github.com/apache/arrow-go/v18 v18.9.0
-)
+require github.com/TuSKan/astrogo v0.28.0
 
 require (
 	github.com/andybalholm/brotli v1.3.0 // indirect
+	github.com/apache/arrow-go/v18 v18.9.0 // indirect
 	github.com/apache/thrift v0.25.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/goccy/go-json v0.12.0 // indirect

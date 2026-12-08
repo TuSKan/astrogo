@@ -210,6 +210,7 @@ func TestReadTPFRefusesWhatItCannotRead(t *testing.T) {
 		{"flux in counts", func(f *tpfFixture) { f.table = set(f.table, "TUNIT3", "'count'") }},
 		{"no FLUX_ERR", func(f *tpfFixture) { f.table = set(f.table, "TTYPE4", "'ERR'") }},
 		{"transposed image", func(f *tpfFixture) { f.table = set(f.table, "TDIM3", "'(4,5)'") }},
+		{"integer image", func(f *tpfFixture) { f.table = set(f.table, "TFORM3", "'20J'") }},
 		{"every exposure flagged", func(f *tpfFixture) {
 			for i := range f.rows {
 				f.rows[i].Quality = 1

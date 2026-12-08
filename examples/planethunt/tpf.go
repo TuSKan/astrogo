@@ -14,8 +14,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/apache/arrow-go/v18/arrow/array"
-
 	"github.com/TuSKan/astrogo/fits"
 )
 
@@ -221,8 +219,9 @@ func (tp *targetPixels) readTable(table *fits.BintableHDU) error {
 }
 
 // imageColumn reads a column holding one image of the stamp per row, as
-// float64 with NaN for an undefined pixel. Its TDIMn must be the aperture
-// image's shape, columns first.
+// float64 with NaN for an undefined pixel. Its TFORMn must be one 32-bit
+// float per pixel of the stamp, and its TDIMn the aperture image's shape,
+// columns first.
 func (tp *targetPixels) imageColumn(table *fits.BintableHDU, name string) ([][]float64, error) {
 	h := table.Header()
 
@@ -241,47 +240,28 @@ func (tp *targetPixels) imageColumn(table *fits.BintableHDU, name string) ([][]f
 		}
 	}
 
-	if index < 0 || index > int(table.Batch.NumCols()) {
+	if index < 0 {
 		return nil, fmt.Errorf("%w: no %s column", errTPF, name)
 	}
 
-	want := fmt.Sprintf("(%d,%d)", tp.Columns, tp.Rows)
-	if dim, err := h.GetString("TDIM" + strconv.Itoa(index)); err != nil || strings.ReplaceAll(dim, " ", "") != want {
-		return nil, fmt.Errorf("%w: %s: expected TDIM %s, got %q", errTPF, name, want, dim)
+	n := strconv.Itoa(index)
+
+	form := strconv.Itoa(tp.Rows*tp.Columns) + "E"
+	if got, err := h.GetString("TFORM" + n); err != nil || strings.TrimSpace(got) != form {
+		return nil, fmt.Errorf("%w: %s: expected TFORM %s, got %q", errTPF, name, form, got)
 	}
 
-	list, ok := table.Batch.Column(index - 1).(*array.FixedSizeList)
-	if !ok {
-		return nil, fmt.Errorf("%w: %s is not a vector column", errTPF, name)
+	dim := fmt.Sprintf("(%d,%d)", tp.Columns, tp.Rows)
+	if got, err := h.GetString("TDIM" + n); err != nil || strings.ReplaceAll(got, " ", "") != dim {
+		return nil, fmt.Errorf("%w: %s: expected TDIM %s, got %q", errTPF, name, dim, got)
 	}
 
-	values, ok := list.ListValues().(*array.Float32)
-	if !ok {
-		return nil, fmt.Errorf("%w: %s holds %s, not 32-bit floats", errTPF, name, list.ListValues().DataType())
+	images, err := table.GetFloatVectorColumn(name)
+	if err != nil {
+		return nil, fmt.Errorf("read column %s: %w", name, err)
 	}
 
-	pixels := tp.Rows * tp.Columns
-	out := make([][]float64, list.Len())
-
-	for i := range out {
-		start, end := list.ValueOffsets(i)
-		if int(end-start) != pixels {
-			return nil, fmt.Errorf("%w: %s holds %d pixels per row, not %d", errTPF, name, end-start, pixels)
-		}
-
-		image := make([]float64, pixels)
-		for k := range image {
-			if j := int(start) + k; list.IsNull(i) || values.IsNull(j) {
-				image[k] = math.NaN()
-			} else {
-				image[k] = float64(values.Value(j))
-			}
-		}
-
-		out[i] = image
-	}
-
-	return out, nil
+	return images, nil
 }
 
 // pixel returns the 0-based column and row of a position in degrees, as
