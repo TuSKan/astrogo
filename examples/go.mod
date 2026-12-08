@@ -14,7 +14,7 @@ module github.com/TuSKan/astrogo/examples
 go 1.27
 
 require (
-	github.com/TuSKan/astrogo v0.27.0
+	github.com/TuSKan/astrogo v0.28.0
 	github.com/apache/arrow-go/v18 v18.9.0
 )
 
