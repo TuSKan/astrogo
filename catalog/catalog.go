@@ -235,6 +235,17 @@ func (r *Resolver) Limit(n int) *Resolver {
 // their errors whatever the resolution, as [resolve.Association]'s D2
 // describes. A record that matches two records of one provider, either way,
 // is matched with neither.
+//
+// A compatible pair is joined however crowded its field: nothing weighs how
+// likely an unrelated source is to fall that close. Where a provider answers
+// with the true counterpart as well, the record matches two of that
+// provider's records and is matched with neither. Where the counterpart is
+// missing and exactly one unrelated record is compatible, the two are
+// joined. At Gaia's average density, about 0.01 unrelated sources fall
+// within 1″ of a position; in the most crowded fields Gaia resolves, the
+// Galactic bulge and cluster cores at about a million sources per square
+// degree, about a quarter do. The risk lies with faint targets with
+// arcsecond position errors in such fields.
 func (r *Resolver) Resolution(sep angle.Angle) *Resolver {
 	r.cfg.resolution = sep
 	return r
