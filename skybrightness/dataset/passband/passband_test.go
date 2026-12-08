@@ -55,8 +55,8 @@ func voTable(params map[string]string, rows [][2]float64, paramsInTable bool) st
 		writeParams()
 	}
 
-	b.WriteString(`<FIELD name="Wavelength" unit="Angstrom" datatype="double"/>`)
-	b.WriteString(`<FIELD name="Transmission" datatype="double"/><DATA><TABLEDATA>`)
+	b.WriteString(`<FIELD name="Wavelength" unit="Angstrom" datatype="double"/>` +
+		`<FIELD name="Transmission" datatype="double"/><DATA><TABLEDATA>`)
 
 	for _, r := range rows {
 		b.WriteString(`<TR><TD>`)

@@ -235,21 +235,12 @@ func (p *Provider) ResolveObject(ctx context.Context, req resolve.ObjectRequest)
 			matched bool
 		)
 
-		var parseErr error
-		targets, matched, parseErr = parseSmallBodyIndexTable(payload.Result)
-		if parseErr == nil && !matched {
-			targets, matched, parseErr = parseMajorBodyMatchTable(payload.Result)
-		}
-
-		if parseErr != nil {
-			yield(resolve.Target{}, fmt.Errorf("parse Horizons result: %w", parseErr))
-			return
-		}
-
-		if !matched {
-			if t, ok := parseExactMatch(payload.Result); ok {
-				targets, matched = []resolve.Target{t}, true
-			}
+		if ts, ok := parseSmallBodyIndexTable(payload.Result); ok {
+			targets, matched = ts, true
+		} else if ts, ok := parseMajorBodyMatchTable(payload.Result); ok {
+			targets, matched = ts, true
+		} else if t, ok := parseExactMatch(payload.Result); ok {
+			targets, matched = []resolve.Target{t}, true
 		}
 
 		if !matched && strings.TrimSpace(payload.Result) != "" {

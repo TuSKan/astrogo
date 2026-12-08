@@ -27,7 +27,7 @@ func FuzzParseHorizons(f *testing.F) {
 
 	f.Fuzz(func(_ *testing.T, data string) {
 		_, _ = parseExactMatch(data)
-		_, _, _ = parseMajorBodyMatchTable(data)
-		_, _, _ = parseSmallBodyIndexTable(data)
+		_, _ = parseMajorBodyMatchTable(data)
+		_, _ = parseSmallBodyIndexTable(data)
 	})
 }

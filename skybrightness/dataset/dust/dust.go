@@ -266,9 +266,10 @@ const cacheFile = "i100.txt"
 
 // readCache returns the intensities a previous session stored, keyed by cell.
 //
-// Any failure is a cold cache: the file may not exist yet, and a truncated or
-// malformed line costs the sightline on it rather than the whole file, since
-// the worst case is asking IRSA again for that one direction.
+// Any failure is a cold cache: the file may not exist yet, and a truncated,
+// malformed or over-long line costs the sightline on it rather than the whole
+// file, since the worst case is asking IRSA again for that one direction. A
+// read error keeps the sightlines read before it.
 func readCache(_ context.Context, fsys remote.FS, key string) map[cell]float64 {
 	out := map[cell]float64{}
 
@@ -278,9 +279,15 @@ func readCache(_ context.Context, fsys remote.FS, key string) map[cell]float64 {
 	}
 	defer func() { _ = r.Close() }()
 
-	scanner := bufio.NewScanner(r)
-	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
+	br := bufio.NewReader(r)
+
+	for {
+		line, ok := nextCacheLine(br)
+		if !ok {
+			return out
+		}
+
+		fields := strings.Fields(line)
 		if len(fields) != 3 {
 			continue
 		}
@@ -299,12 +306,35 @@ func readCache(_ context.Context, fsys remote.FS, key string) map[cell]float64 {
 
 		out[cell{l: l, b: b}] = v
 	}
+}
 
-	if scanner.Err() != nil {
-		return map[cell]float64{}
+// nextCacheLine returns br's next whole line, ending in "\n", and false once
+// none is left.
+//
+// writeCache ends every line with "\n", so a last line without one was cut
+// short and is dropped: a value cut after a digit still parses, as a wrong
+// intensity. A line longer than br's buffer, which writeCache never writes,
+// is skipped without being held, and a read error ends the file where it
+// struck.
+func nextCacheLine(br *bufio.Reader) (string, bool) {
+	for {
+		b, err := br.ReadSlice('\n')
+		if err == nil {
+			return string(b), true
+		}
+
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return "", false
+		}
+
+		for errors.Is(err, bufio.ErrBufferFull) {
+			_, err = br.ReadSlice('\n')
+		}
+
+		if err != nil {
+			return "", false
+		}
 	}
-
-	return out
 }
 
 // writeCache stores every intensity held, replacing the file.

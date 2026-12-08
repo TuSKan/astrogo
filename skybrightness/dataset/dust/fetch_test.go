@@ -1,8 +1,12 @@
 package dust
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 
 	"github.com/TuSKan/astrogo/angle"
 	"github.com/TuSKan/astrogo/internal/testutil"
@@ -255,10 +260,11 @@ func TestCachedDirectionsOnAColdCache(t *testing.T) {
 	}
 }
 
-// TestReadCacheSkipsUnusableLines: a truncated or corrupt line costs the
-// sightline on it, not the whole file — the worst case is asking IRSA again
-// for that one direction, and discarding every other answer to avoid it would
-// be the more expensive mistake.
+// TestReadCacheSkipsUnusableLines: a truncated, corrupt or over-long line
+// costs the sightline on it, not the whole file — the worst case is asking
+// IRSA again for that one direction, and discarding every other answer to
+// avoid it would be the more expensive mistake. A last line without its "\n"
+// was cut short, and "102 200 3.5" is "102 200 3.5e+03" cut after a digit.
 func TestReadCacheSkipsUnusableLines(t *testing.T) {
 	fakeIRSA(t, serve)
 
@@ -281,8 +287,9 @@ func TestReadCacheSkipsUnusableLines(t *testing.T) {
 		"100 203 NaN",     // not a number
 		"100 204 +Inf",    // unbounded
 		"",                // blank
+		"100 205 1.0" + strings.Repeat(" ", bufio.MaxScanTokenSize), // over-long
 		"101 200 2.5e+03", // good
-	}, "\n") + "\n"
+	}, "\n") + "\n" + "102 200 3.5"
 
 	if err := remote.WriteFile(ctx, bucket, key, strings.NewReader(body)); err != nil {
 		t.Fatalf("seed cache: %v", err)
@@ -301,6 +308,46 @@ func TestReadCacheSkipsUnusableLines(t *testing.T) {
 
 	for c, v := range want {
 		if math.Abs(got[c]-v) > 1e-6 {
+			t.Errorf("cell %+v = %v, want %v", c, got[c], v)
+		}
+	}
+}
+
+// errCacheRead is the read error failingCache's file returns after its body.
+var errCacheRead = errors.New("cache read failed")
+
+// failingCache serves every name as a file holding its body, whose read then
+// fails with errCacheRead.
+type failingCache string
+
+func (body failingCache) Open(string) (fs.File, error) {
+	return failingFile{io.MultiReader(strings.NewReader(string(body)), iotest.ErrReader(errCacheRead))}, nil
+}
+
+// failingFile is failingCache's file.
+type failingFile struct{ io.Reader }
+
+func (failingFile) Stat() (fs.FileInfo, error) { return nil, fs.ErrInvalid }
+
+func (failingFile) Close() error { return nil }
+
+// TestReadCacheKeepsWhatWasReadBeforeAnError: a read error ends the file
+// where it struck and keeps the sightlines before it, since Fetch writes what
+// it holds back over the file. The line the error cut is dropped.
+func TestReadCacheKeepsWhatWasReadBeforeAnError(t *testing.T) {
+	got := readCache(context.Background(), failingCache("100 200 1.5e+03\n101 200 2.5e+03\n102 200 3.5"), cacheFile)
+
+	want := map[cell]float64{
+		{l: 100, b: 200}: 1500,
+		{l: 101, b: 200}: 2500,
+	}
+
+	if len(got) != len(want) {
+		t.Fatalf("readCache kept %d entries, want %d: %v", len(got), len(want), got)
+	}
+
+	for c, v := range want {
+		if got[c] != v {
 			t.Errorf("cell %+v = %v, want %v", c, got[c], v)
 		}
 	}

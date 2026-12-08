@@ -70,7 +70,7 @@ func bintableFITS(names []string, columns [][]float64) []byte {
 	ext.WriteString(card("TFIELDS", strconv.Itoa(len(columns))))
 
 	for i, name := range names {
-		ext.WriteString(card(fmt.Sprintf("TTYPE%d", i+1), fmt.Sprintf("'%s'", name)))
+		ext.WriteString(card(fmt.Sprintf("TTYPE%d", i+1), "'"+name+"'"))
 		ext.WriteString(card(fmt.Sprintf("TFORM%d", i+1), "'1D'"))
 	}
 

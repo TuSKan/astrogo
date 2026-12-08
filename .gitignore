@@ -27,9 +27,11 @@ go.work.sum
 # env file
 .env
 
-# Editor/IDE
+# Editor/IDE. .vscode/settings.json is shared: it gives gopls the build tags
+# the tagged test files need.
 .idea/
-.vscode/
+.vscode/*
+!.vscode/settings.json
 
 # Data files and scientific corpus formats
 data/

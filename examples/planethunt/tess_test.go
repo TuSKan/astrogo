@@ -72,7 +72,7 @@ func writeSPOC(t *testing.T, scale string, cadenceDays float64, rows [][5]float6
 	var columns strings.Builder
 
 	for i, c := range []string{"PDCSAP_FLUX_ERR", "QUALITY", "TIME", "CADENCENO", "PDCSAP_FLUX"} {
-		columns.WriteString(card(fmt.Sprintf("TTYPE%d", i+1), fmt.Sprintf("'%s'", c)))
+		columns.WriteString(card(fmt.Sprintf("TTYPE%d", i+1), "'"+c+"'"))
 		columns.WriteString(card(fmt.Sprintf("TFORM%d", i+1), "'D'"))
 	}
 

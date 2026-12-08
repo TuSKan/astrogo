@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -62,11 +61,12 @@ func catalogFileIn(t *testing.T, units map[string]string, names ...string) strin
 			form = "'8A      '"
 		}
 
-		columns.WriteString(fitsCard(fmt.Sprintf("TTYPE%d", i+1), fmt.Sprintf("'%s'", name)))
-		columns.WriteString(fitsCard(fmt.Sprintf("TFORM%d", i+1), form))
+		n := strconv.Itoa(i + 1)
+		columns.WriteString(fitsCard("TTYPE"+n, "'"+name+"'"))
+		columns.WriteString(fitsCard("TFORM"+n, form))
 
 		if u, ok := units[name]; ok {
-			columns.WriteString(fitsCard(fmt.Sprintf("TUNIT%d", i+1), fmt.Sprintf("'%s'", u)))
+			columns.WriteString(fitsCard("TUNIT"+n, "'"+u+"'"))
 		}
 	}
 

@@ -59,11 +59,11 @@ func RenderMarkdown(results []Result) string {
 		)
 	}
 
-	b.WriteString("\nEvery figure above is a **measured** value over the corpus named in its suite, ")
-	b.WriteString("not a bound. The contract column is the bound, and it is a separate claim: it says what ")
-	b.WriteString("the software must achieve and why, and it does not move when a measurement does. ")
-	b.WriteString("See `internal/metrology` for the reasoning, and each suite's own doc comment for the ")
-	b.WriteString("rationale behind its contract.\n")
+	b.WriteString("\nEvery figure above is a **measured** value over the corpus named in its suite, " +
+		"not a bound. The contract column is the bound, and it is a separate claim: it says what " +
+		"the software must achieve and why, and it does not move when a measurement does. " +
+		"See `internal/metrology` for the reasoning, and each suite's own doc comment for the " +
+		"rationale behind its contract.\n")
 
 	return b.String()
 }
