@@ -94,6 +94,34 @@ All 20 offsets hold at least three events, and no control comes within 138.8 ppm
 
 The aperture-to-PSF ratio follows the on-target one quarter by quarter, with a correlation of 0.96 across the 13 quarters. Through the apertures of quarters 2, 6 and 14, which take in the most light from other sources (on-target 0.55 to 0.56), the aperture holds 0.36 to 0.48 of the PSF depth; where the on-target ratio is 0.88 to 1.03, it holds 0.80 to 0.97. Every quarter's ratio falls below its on-target value, by 0.04 to 1.4 times its error. Scaling the on-target ratios to fit gives 0.889 ± 0.049, with χ² = 2.1 for 12 degrees of freedom: the aperture dips about 11% less than a dip on the star predicts.
 
+## Locate the dip on the pixels
+
+The `localize` command reproduces Planethunt's pixel-level localization of a KBONUS-BKG dip. It reads the target pixel files of the Kepler target whose pixels hold the star, measures a difference image and a flux-weighted centroid test in each quarter, and scores every Gaia DR3 source within 30″ of the star as the dip's origin. Given a period in days, a midpoint in BTJD and a box duration in hours, it searches nothing. From the astrogo repository root:
+
+```sh
+go -C examples run ./planethunt localize /absolute/path/to/hlsp_kbonus-bkg_kepler_kepler_kic-005689121_kepler_v1.0_lc.fits 13.769413569662944 -2030.687110167298 2.137601300762142 /absolute/path/to/kplr005689116-*_lpd-targ.fits.gz > localize.json
+```
+
+The light curve's primary header names the star (`GAIAID`), its position (`RA_OBJ`, `DEC_OBJ`) and the target whose pixels hold it (`TPFORG`). Each target pixel file must be that target's long-cadence file, one per quarter, plain or gzipped. The command keeps the exposures with a finite time and no quality flag, and asks the Gaia archive for the sources within 30″ of the star, so it needs the network. The star is the source with the light curve's designation, and the target is the source within 2″ of the target pixel file's own position. Each source is moved with its proper motion and parallax to the quarter's median exposure time and placed on the stamp through the aperture's WCS, in 0-based columns and rows.
+
+The difference image fits each predicted transit in each pixel measured in more than 90% of the exposures, with the box, line, error floor and χ² inflation `holdout` uses, over the exposures within 0.4 day of the midpoint. A transit is measured when that window holds at least 15 exposures, two overlapping the box, and four more than a duration before the midpoint and four after; a pixel needs 12 measured exposures in it. The events are combined by inverse variance, with Planethunt's cluster-robust error, which divides by N − 1 for all N events, even those that did not measure the pixel. A quarter needs two events.
+
+The centroid test sums the pixels measured in every exposure with a positive median flux. Against a line fitted to each event's exposures more than half a duration and 0.03 day from the midpoint, it measures the fractional dip of the sum and the shift of its centroid over the exposures within 0.4 duration of the midpoint, and needs three events with two exposures in transit and eight out. A dip on a source at x shifts the centroid by −depth × (x − center), to first order, and each source's χ² compares that with the measured shift, two degrees of freedom per quarter. Flux contrast is in V, since astrogo's Gaia provider returns no G magnitude: `DeltaV` and `FluxRatio` set each source against the star.
+
+### KIC 5689121 localized
+
+The 13 long-cadence target pixel files of KIC 5689116 from MAST, `kplr005689116-*_lpd-targ.fits.gz`, cover the light curve's 13 quarters. At the vet ephemeris above, every quarter gives a difference image, and every quarter but the first, with two events in 1,450 exposures, gives a centroid test: 24 degrees of freedom. In all 13 difference images the deepest pixel is the one holding the star, whose position lies 0.16 to 0.52 pixel from its center, while the target lies 1.3 to 2.3 pixels away.
+
+| Gaia DR3 source | Separation (″) | ΔV | Centroid χ² | Δχ² |
+| :--- | ---: | ---: | ---: | ---: |
+| 2103792461826460288, the star | 0 | 0 | 41.0 | 0 |
+| 2103792427466721792, the target | 7.10 | −1.50 | 901.5 | 860.5 |
+| six others | 14.7 to 28.3 | +2.50 to +4.09 | 3,938 to 17,390 | 3,897 to 17,349 |
+
+The star accounts for the measured shifts with χ² = 41.0 for 24 degrees of freedom; no shift at all gives 467.1, and the target, four times brighter, 860.5 more than the star.
+
+The difference images agree with Planethunt's `pixel_localize.py`, its part before any pixel response function is fitted, run on the same files: the same events and valid pixels in every quarter, each pixel's combined depth within 3.4 × 10⁻¹¹ relative and each event's within 2.5 × 10⁻¹² of its error. Planethunt's centroid test, `kcentroid_tpf.py`, ran at its own fitted ephemeris, 13.769448251493595 days from BTJD −1369.7545693539214 with a 2.2-hour box. There, every quarter's measurements agree within 2.7 × 10⁻¹² relative, the same eight sources are found, and with Planethunt's positions, Gaia's at J2016 without proper motion, the star's χ² is Planethunt's 43.913 and the target's its 978.477. Moving the sources to each quarter moves them by up to 0.02 pixel, which gives 44.2 and 966.6: a Δχ² of 922.4 against Planethunt's 934.6. Planethunt goes on to fit Kepler's pixel response function to the difference images, which this command does not do.
+
 ## Measure individual transit midpoints
 
 From the repository root, supply the timing configuration and one verified SPOC light curve for the same TIC.

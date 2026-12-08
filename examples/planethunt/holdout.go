@@ -292,24 +292,42 @@ func fitEvent(rows []sample, exposure, center, duration, window float64) (transi
 		ev.NoiseFloor = max(mad(out), 1e-8)
 	}
 
-	// The normal equations of flux = c0 + c1·x/window − depth·box.
+	flux := make([]float64, len(rows))
+	sigma := make([]float64, len(rows))
+
+	for i, r := range rows {
+		flux[i], sigma[i] = r.Flux, r.Sigma
+	}
+
+	var ok bool
+
+	ev.Depth, ev.DepthSigma, ev.Inflation, ok = boxDepth(x, box, flux, sigma, ev.NoiseFloor, window)
+
+	return ev, ok
+}
+
+// boxDepth fits flux = c0 + c1·x/window − depth·box by weighted least
+// squares. Each error is raised to at least floor, and a missing or
+// non-positive one is taken as floor. The depth's error is inflated by the
+// reduced χ² when that exceeds one, and a singular fit is refused.
+func boxDepth(x, box, flux, sigma []float64, floor, window float64) (depth, depthSigma, inflation float64, ok bool) {
 	var normal [3][3]float64
 
 	var rhs [3]float64
 
-	w := make([]float64, len(rows))
-	for i, r := range rows {
-		sigma := r.Sigma
-		if !finite(sigma) || sigma <= 0 {
-			sigma = ev.NoiseFloor
+	w := make([]float64, len(x))
+	for i := range x {
+		s := sigma[i]
+		if !finite(s) || s <= 0 {
+			s = floor
 		}
 
-		sigma = max(sigma, ev.NoiseFloor)
-		w[i] = 1 / (sigma * sigma)
+		s = max(s, floor)
+		w[i] = 1 / (s * s)
 
 		f := [3]float64{1, x[i] / window, -box[i]}
 		for j := range 3 {
-			rhs[j] += w[i] * f[j] * r.Flux
+			rhs[j] += w[i] * f[j] * flux[i]
 			for k := range 3 {
 				normal[j][k] += w[i] * f[j] * f[k]
 			}
@@ -318,7 +336,7 @@ func fitEvent(rows []sample, exposure, center, duration, window float64) (transi
 
 	cov, ok := invert3(normal)
 	if !ok {
-		return ev, false
+		return 0, 0, 0, false
 	}
 
 	var beta [3]float64
@@ -331,15 +349,14 @@ func fitEvent(rows []sample, exposure, center, duration, window float64) (transi
 
 	var chi2 float64
 
-	for i, r := range rows {
-		res := r.Flux - (beta[0] + beta[1]*x[i]/window - beta[2]*box[i])
+	for i := range x {
+		res := flux[i] - (beta[0] + beta[1]*x[i]/window - beta[2]*box[i])
 		chi2 += w[i] * res * res
 	}
 
-	ev.Inflation = max(1, chi2/float64(max(1, len(rows)-3)))
-	ev.Depth, ev.DepthSigma = beta[2], math.Sqrt(cov[2][2]*ev.Inflation)
+	inflation = max(1, chi2/float64(max(1, len(x)-3)))
 
-	return ev, true
+	return beta[2], math.Sqrt(cov[2][2] * inflation), inflation, true
 }
 
 // invert3 inverts a 3×3 matrix by its cofactors, refusing a singular one.
