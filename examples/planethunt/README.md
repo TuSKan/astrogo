@@ -1,0 +1,116 @@
+# PlanetHunt TESS and Kepler light-curve search
+
+This example is unrelated to [Planethunt](https://github.com/Kuberwastaken/planethunt), an independent transit-search project; the two share only a name, and a comparison between them is under way ([#1275](https://github.com/TuSKan/astrogo/issues/1275)). The search and the timing fit live in astrogo's `timeseries/bls` and `timeseries/transit` packages. This example adds the TESS and Kepler product handling, the trial grid and the reports.
+
+Run the fixed version 1 search on a cached TESS SPOC light-curve FITS file. From the astrogo repository root:
+
+```sh
+go -C examples run ./planethunt tess /absolute/path/to/product_lc.fits > discovery.json
+```
+
+The command reads one sector, requires barycentric TDB midpoint times in BTJD (BJD minus 2457000), selects zero-quality PDCSAP_FLUX measurements with finite positive errors, and records one-based FITS rows, cadence numbers and exclusions. It splits accepted data at gaps longer than half a day. In each segment it divides flux and error by the local median over ±0.5 day, requires at least five measurements, then subtracts one from the normalized flux.
+
+The search uses the span T in days, trial periods from 0.5 day to min(25 days, T/2), a successive period ratio of 1 + 1/(96T), and box widths of 1, 2, 3, 4 and 6 hours. It includes the exact upper period endpoint. The configuration accepts no target ephemeris. Local maxima are ranked by BLS power, shortest period first on ties. A retained peak must drift more than the earlier retained peak’s box width over T. A box search also responds at a ratio m/n of a dip's period: it catches the dip at one of m phases in one of every n cycles, so the power falls as about 1/(m·n). Each peak's `Aliases` lists the higher-ranked peaks whose period its own is within such a ratio of, with m·n up to 12, by the same drift rule: each such rank with its simplest matching ratio.
+
+The JSON contains the input filename and SHA-256 digest, time reference, cadence, normalized exposures and their uncertainties, rejected row IDs and reasons, grid settings, and all retained peaks in rank order. `MidBTJD` is a fitted box midpoint. `Depth` is in fractional flux. `SampledCycles` counts distinct predicted boxes containing an accepted exposure midpoint. Multiple measurements of the same transit count once. This count measures sampling. Assessing each event’s significance, source attribution, and prediction of an observing window require additional evidence.
+
+The Sector 2 control uses the MAST product for TIC 402026209. Its SHA-256 digest is `5fa487ee43dba32c196901277234570f781e3d6ff82b8b1cab777617e3f6a783`. [Download the SPOC light curve](https://stpubdata.s3.amazonaws.com/tess/public/tid/s0002/0000/0004/0202/6209/tess2018234235059-s0002-0000000402026209-0121-s_lc.fits)
+
+## Search a Kepler Bonus Background light curve
+
+The `kepler` command reads a KBONUS-BKG product, the light curve of a star that fell in another Kepler target's pixels, and searches its two extractions separately: PSF photometry (`FLUX` with `FLUX_ERR`) and aperture photometry (`SAP_FLUX` with `SAP_FLUX_ERR`). Each extraction keeps its own error column. From the astrogo repository root:
+
+```sh
+go -C examples run ./planethunt kepler /absolute/path/to/hlsp_kbonus-bkg_kepler_kepler_kic-005689121_kepler_v1.0_lc.fits 13.77 > kepler.json
+```
+
+It reads the per-quarter `LIGHTCURVE_Qn` tables, not the stitched one, because only they carry each quarter's PSF fraction, crowding, flux fraction, aperture size and CCD channel. KBONUS tables carry no `TIMEREF` or `BJDREFI` keywords: the reader requires the primary header's `TIMESYS = 'TDB'` and the `TIME` column's unit `BJD - 2454833`, and converts to BTJD by subtracting 2167 days so that Kepler and TESS reports share one time axis. Rows follow the TESS rules: zero `SAP_QUALITY`, finite time and flux, a finite positive error and a valid cadence number. Every row and rejection carries its quarter and its one-based row in that quarter's table. Each quarter is normalized on its own, since quarters differ in aperture and flux scale, and then split at gaps as above.
+
+The search is the same version 1 grid as for TESS, over the whole span of usable quarters, without the reported period. The optional last argument is a period to locate among the ranked peaks after the search. A peak matches within half a unit of the argument's last decimal place, so `13.77` matches within 0.005 day, plus half the grid's local spacing. The report gives the highest-ranked match and any others at the period itself, marking a period outside the grid and giving the nearest peak when nothing matches. It does the same at each alias ratio whose best match ranks among the listed peaks, so it shows when an alias outranks the period. It lists the top 25 peaks of each extraction, with their aliases among them; a multi-year baseline retains tens of thousands of distinct local maxima, and within a reported period's rounding nearly every ratio matches one of them somewhere down the ranking.
+
+### KIC 5689121
+
+The product Planethunt's manifest names, `hlsp_kbonus-bkg_kepler_kepler_kic-005689121_kepler_v1.0_lc.fits` (SHA-256 `44980afb7843a4507c898eb1ce5d5733029a0f4658f6b96d6196db49df37c06f`, `HLSPVER` V1.0, `PROCVER` 2.0.9), holds 50,531 rows in 13 quarters: 1–4, 6–8, 10–12 and 14–16. The star, Gaia DR3 2103792461826460288, lies in the pixels of KIC 5689116's target (`TPFORG`). Nonzero `SAP_QUALITY` rejects 4,008 rows, leaving 46,523 in each extraction. Searched over 535,711 periods without the reported value, both extractions rank 13.77 days first:
+
+| Extraction | Period (d) | Box | Depth (ppm) | Power | Sampled cycles |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| PSF | 13.769541 | 2 h | 1954 ± 48 | 831 | 74 |
+| Aperture | 13.769441 | 2 h | 1255 ± 39 | 517 | 74 |
+
+Below them, the listed peaks are mostly ratios of 13.77 days, which the report locates and labels as aliases. In the PSF search, 1/2 ranks second, then 1/5, 1/3, 1/7, 3/2 and 1/4 from fourth to eighth, with 2/5, 2/3 and 1/8 further down. The aperture search ranks the same ratios, 1/5 third, with 1/11 ninth and 1/10 fourteenth. Most other listed peaks fit those periods with longer boxes, which the drift rule keeps apart. The rest are periods from 0.53 to 0.73 days fitted with 6-hour boxes, no more than 106 ppm deep, and 10.43 days in both searches, with 10.38 days and its double, 20.77, in the aperture search.
+
+The aperture depth is shallower, as it is in Planethunt's measurements; the next section measures both on held-out quarters. Searching both extractions takes 1,961 s on 16 threads of an i9-11980HK.
+
+## Measure held-out Kepler quarters
+
+The `holdout` command reproduces Planethunt's held-out measurement of a KBONUS-BKG light curve: it reserves quarters before any search, freezes an ephemeris, and measures every predicted transit in the reserved quarters. Without an ephemeris it freezes its own discovery search's; given a period in days, a midpoint in BTJD and a box duration in hours, it searches nothing. From the astrogo repository root:
+
+```sh
+go -C examples run ./planethunt holdout /absolute/path/to/hlsp_kbonus-bkg_kepler_kepler_kic-005689121_kepler_v1.0_lc.fits > holdout.json
+go -C examples run ./planethunt holdout /absolute/path/to/hlsp_kbonus-bkg_kepler_kepler_kic-005689121_kepler_v1.0_lc.fits 13.769413569662944 -2030.687110167298 2.137601300762142 > holdout-given.json
+```
+
+A quarter is usable when its PSF fraction is at least 0.5 and it has at least 300 accepted PSF rows. Of N usable quarters, the last max(2, ⌈N/4⌉) are held out. The discovery search runs on each extraction's other quarters, as `kepler` runs on all of them, and the PSF search's highest-ranked peak is frozen: its period, midpoint and box.
+
+The measurement uses each extraction's usable quarters, each divided by its own median flux and not detrended, with that extraction's own errors. Each predicted transit is fitted on its own in each quarter it falls in: a box at the frozen midpoint and duration, averaged over each exposure, plus an intercept and slope, over a window of half-width min(max(3D, 0.15 day), 0.23P) for duration D and period P. A transit is measured when its window holds at least 12 exposures, at least two overlapping the box, and at least four wholly a duration or more before the midpoint and four after. Each error is raised to the scatter of successive out-of-box differences divided by √2, and the depth's variance is multiplied by the fit's reduced χ² when that exceeds one. The events in held-out quarters are combined by inverse variance. The combined error is the larger of the formal one and a cluster-robust one that treats the events as independent.
+
+### KIC 5689121 held out
+
+The file's 13 quarters are all usable, so quarters 12, 14, 15 and 16 are held out, as Planethunt holds them out. At Planethunt's frozen ephemeris, 13.769413569662944 days from BTJD −2030.687110167298 with a 2.1376-hour box:
+
+| Extraction | Events | Depth (ppm) | White error | Cluster error |
+| :--- | ---: | ---: | ---: | ---: |
+| PSF | 22 | 1928.9 ± 158.7 | 129.5 | 158.7 |
+| Aperture | 22 | 1264.6 ± 216.4 | 101.8 | 216.4 |
+
+These agree with Planethunt's pilot for the PSF extraction, and with its independent audit, which uses the aperture's own errors, for the aperture extraction, within 2 × 10⁻¹³ relative. Every event's depth and error agrees within 3 × 10⁻¹² of the event's error. The pilot measured the aperture with the PSF errors and gives 1369 ± 198 ppm. Quarter 14 is the shallowest in both extractions: 1374 ± 253 ppm by PSF and 495 ± 149 ppm through the aperture, against 1923 to 2238 and 1693 to 2153 ppm in the other held-out quarters.
+
+The discovery search covers the nine discovery quarters, 966.8 days, with 363,094 periods, and ranks 13.769496 days with a 2-hour box first in both extractions. Its frozen midpoint is 5.9 minutes after Planethunt's and its period 0.000082 day longer, so the held-out boxes fall 14 to 18 minutes after Planethunt's. They measure the same 22 events, 6% shallower in both: 1815.8 ± 149.1 ppm by PSF and 1189.1 ± 202.9 ppm through the aperture. The searches and the measurement take 525 s on the same 16 threads, with the linear-time phase fold of [#1324](https://github.com/TuSKan/astrogo/pull/1324).
+
+## Measure individual transit midpoints
+
+From the repository root, supply the timing configuration and one verified SPOC light curve for the same TIC.
+
+```sh
+go -C examples run ./planethunt timing planethunt/testdata/wasp4-timing.json /path/to/lightcurve.fits > timings.json
+```
+
+The WASP-4 fixture uses TIC 402026209, the frozen Sector 2+28 epoch and period, and the [TESS transit geometry from Bouma et al., Table 1](https://doi.org/10.3847/1538-3881/ab189f). Each seed is `EpochBTJD + Cycle * PeriodDays`. Only the window location depends on the seed. Each transit has its own free midpoint, depth and local linear baseline. The supplied profile uses a five-hour half-window and a 45-minute midpoint search. Detrending is the rolling median used in discovery, except that each median leaves out the exposures within the search half-width plus half the transit duration of a predicted midpoint, so no transit depresses its own baseline.
+
+The circular, non-grazing model takes the planet/star radius ratio, scaled semimajor axis, impact parameter in stellar radii, and two quadratic limb-darkening coefficients. It averages the template over a rectangular sampling interval of width `TIMEDEL`. This approximates the combined subexposures in each SPOC cadence. Supply geometry for the actual target. Geometry and limb darkening are held fixed, so the reported errors are conditional on these choices.
+
+Every event carries its cycle, sample count, status and coverage fractions in preceding baseline, ingress, egress and following baseline order. Each baseline check spans half a transit duration immediately outside contact. At least half of each region must be sampled. Only a `measured` event carries a midpoint. The fit withholds it with the status `insufficient coverage` (also when no trial midpoint's transit is sampled, as in a data gap, since neither a dip nor its absence can be judged there), `no dip` (a sampled transit, but no trial midpoint fits a positive depth), `search boundary` (the best midpoint lies at the search edge), `ambiguous midpoint` (a rival minimum more than an ingress away fits nearly as well), `weak depth` (under five sigma) or `unconstrained interval` (the 95% interval reaches the search edge). The command adds `discontinuous segment` for a window spanning a data gap, and `unconstrained calibrated interval` when the calibrated 95% interval reaches the search edge. A missing value is JSON null. Duplicate times or incompatible FITS or configuration metadata cause a command error. The output includes the input file and configuration hashes, cadence, target, time convention, model version, and the product's `DATA_REL` and `PROCVER`. Those two key the product to the [TESS data release notes](https://heasarc.gsfc.nasa.gov/docs/tess/data_release_notes.html), which record corrections of up to about 2 s to early sectors' timestamps on reprocessing, so a timing result names the release it was measured on.
+
+`MidBTJD` is BJD_TDB minus 2457000. `SigmaSeconds` profiles out the depth and local line, and is the largest of three estimates: the white-noise error, scaled up by the reduced χ² when that exceeds one; a Bartlett-tapered covariance of the out-of-transit residuals at lags up to the transit duration; and bias-reduced block estimates over blocks of half, one and two ingress durations. The `transit.Template.Fit` documentation gives the details and references. `Half68Seconds` and `Half95Seconds` are empirical symmetric interval half-widths when the configuration supplies a matching cadence calibration. For another target or noise population, omit `Calibration` until it has independent validation. The published WASP-4 factors cover the simulation regime below. Absolute clock accuracy, contamination, starspots and errors in the assumed transit geometry require other evidence.
+
+### Offline accuracy check
+
+```sh
+go test ./timeseries/...
+go -C examples test ./planethunt
+go -C examples test -tags=validation -count=1 -v -run '^TestTimingCalibration$' ./planethunt
+```
+
+The transit package checks its model against an independent integration of the stellar disk along chords, to within 10⁻⁵ of the depth, and its validation suite measures how often the reported sigma covers the truth in white and correlated noise. The example's benchmark, the third command, injects with the package's exposure-averaged shape, so it measures the noise, the detrending and the error estimate rather than the model. The weekly validation workflow runs it.
+
+The benchmark injects transits with depth 2.2–2.7% into sloping flux before median detrending. It tests 20 s and 120 s sampling, 2.5% random gaps, white noise and white noise plus a five-minute correlated component with fractional RMS 0.0015. It also checks a missing ingress explicitly. Per cadence and noise group, 80 calibration seeds and 80 disjoint scoring seeds are used. For each cadence the profile takes the larger calibration factor across the two noise groups, using the 61st and 79th ordered absolute standardized errors out of 80 for the two intervals, rounded up to 0.01; those order statistics bound the 68.27th and 95th percentiles from above at about 92% and 91% confidence. The test fails if the fixture's factors are not what its calibration trials give. These conservative bounds apply to the tested signal and noise range.
+
+The factors are 1.10 and 2.62 at 20 s, and 1.10 and 2.40 at 120 s; a correct Gaussian sigma would give 1 and 1.96. Under white noise alone the bounds are 0.83 and 1.66 at 20 s, and 0.93 and 1.81 at 120 s, so the reported sigma is conservative there. With the correlated component they are 1.09 and 2.61 at 20 s, and 1.09 and 2.40 at 120 s: the sigma runs about 10% narrow, which the factors absorb.
+
+On the 320 held-out trials, the 68.27% and 95% intervals contained the truth 247 and 315 times. Mean errors across the four cadence and noise groups ranged from −4.15 to +3.85 s, every group's 95% confidence interval on its mean includes zero, and the widest reaches 16.1 s from zero. These measurements support conservative intervals on this benchmark. They do not establish absolute timing accuracy for a different target or instrument.
+
+### Five-sector WASP-4 replay
+
+The timing command, run with the WASP-4 profile on the SPOC 120 s light curves of five sectors from MAST:
+
+| Sector | Product | SHA-256 | `DATA_REL` | Windows | Measured |
+| ---: | :--- | :--- | ---: | ---: | ---: |
+| 2 | `tess2018234235059-s0002-0000000402026209-0121-s_lc.fits` | `5fa487ee43dba32c196901277234570f781e3d6ff82b8b1cab777617e3f6a783` | 42 | 20 | 18 |
+| 28 | `tess2020212050318-s0028-0000000402026209-0190-s_lc.fits` | `38d6cc7826e61450ddb7c1f9330d398c6910a11d2647fc6bf529aea0ea731fc4` | 41 | 17 | 14 |
+| 29 | `tess2020238165205-s0029-0000000402026209-0193-s_lc.fits` | `96b0306bd6ffdc043882633da1a21d0d9f425d13eacda32cb0dd86cf0662fc53` | 43 | 19 | 15 |
+| 69 | `tess2023237165326-s0069-0000000402026209-0264-s_lc.fits` | `c04a54544fecca077af3d2b7ce68c9e9fa2b5c3a57e792dfd2200dc3ee2608f9` | 96 | 18 | 15 |
+| 96 | `tess2025232030459-s0096-0000000402026209-0293-s_lc.fits` | `d1ace67edeacd6e2f75bea99a6604851ebf33513ddbc63fa2913503a048ef0d6` | 131 | 18 | 15 |
+
+Every window withheld is `insufficient coverage`, at a gap in the data or the end of a sector. Sector 2's cycle 9, for one, has exposures only from 5.0 to 1.7 hours before its predicted midpoint, and Sector 69's cycle 1366 has 20% of its post-transit baseline sampled.
+
+A linear ephemeris fitted by weighted least squares to the 77 midpoints, with each `Half68Seconds` as its error, gives a period of 1.338230986 d ± 6.6 ms and χ²/dof = 46.3/75 = 0.62. On real TESS photometry, as on the injections, the calibrated intervals are wide rather than narrow. A quadratic ephemeris gives a period change of −2.9 ± 6.9 ms/yr, consistent with zero: TESS alone, over these seven years, does not resolve one at that level. Against the profile's frozen Sector 2+28 ephemeris, Sectors 69 and 96 arrive 32 ± 11 s and 30 ± 10 s early, which the fitted period absorbs.

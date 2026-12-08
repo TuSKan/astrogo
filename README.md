@@ -195,6 +195,7 @@ tables you can check against published references.
 | **Ephemerides** | Sun/Moon/planets (SOFA), multi-kernel JPL SPK with on-demand Horizons fetching, SGP4 satellite propagation |
 | **Magnitude** | Planets (Mallama & Hilton 2018), asteroids (HG/HG1G2/**sHG1G2**), comets, satellites, stars — planets and comets held to JPL Horizons (0.02 and 0.001 mag), sHG1G2 to the FINK/ZTF production pipeline (every one of 186 observations within 0.025 mag); see [`docs/VALIDATION.md`](docs/VALIDATION.md) for each |
 | **Catalogs** | Unified `resolve.Provider` over SIMBAD, MAST, Gaia, VizieR, JPL Horizons & SBDB, OpenNGC, NORAD, FINK — streaming `iter.Seq2`, an in-memory answer cache per provider, retry/backoff |
+| **Time series** ([`timeseries/bls`](timeseries/bls), [`timeseries/transit`](timeseries/transit)) | Weighted Box Least Squares transit search with explicit period and duration trials and depth uncertainties, matching Astropy's `BoxLeastSquares`; individual transit midpoints from an exposure-averaged, limb-darkened model, with coverage checks and errors that account for correlated noise. See the [planner example](timeseries/bls/example_test.go) and the [PlanetHunt example](examples/planethunt/README.md). |
 | **FITS & WCS** | Image/BinTable/ASCII HDUs, gzip streams, mmap, TAN projection, Arrow export |
 | **Sky Brightness** | Spectral all-sky radiance `L_λ(λ, direction, observer, time, atmosphere)` in W·m⁻²·sr⁻¹·nm⁻¹, kept spectral until projection — integrated starlight, diffuse galactic light, extragalactic background, zodiacal light (Leinert 1998), airglow, scattered moonlight (Kieffer & Stone 2005 ROLO + Winkler 2022), and artificial skyglow in clear air or under cloud (Kocifaj) — natural sky within **0.3 mag** of GAMBONS in every altitude band, and moonlight within 0.13 mag of Krisciunas & Schaefer (1991)'s measured moonlit sky |
 | **Planning** | Sub-second Chandrupatla/Brent boundary refinement, constraint-based scoring, `Greedy`/`Priority`/`SwapOptimized` scheduling strategies |
@@ -288,6 +289,11 @@ tables you can check against published references.
 - Apache Arrow columnar export for catalog-scale table HDUs
 - **WCS** — pixel-to-sky mapping with TAN (Gnomonic) projection and `ExtractWCS` header parser
 
+### Time Series (`timeseries`)
+- `timeseries/bls` — Box Least Squares (Kovács, Zucker & Mazeh 2002) with each measurement weighted by its inverse variance, over the caller's period and duration grid at O(N log N) per trial, held to Astropy's `BoxLeastSquares` and to an exhaustive search of every box
+- `timeseries/transit` — one transit midpoint at a time, from a circular, limb-darkened model averaged over each exposure (Mandel & Agol 2002, Kipping 2010), held to an independent integration of the stellar disk. A midpoint is withheld when its ingress, egress or baselines are too sparsely sampled, its depth is weak, or a rival minimum fits nearly as well, and its error accounts for correlated noise
+- The [PlanetHunt example](examples/planethunt/README.md) reads cached TESS SPOC and Kepler KBONUS-BKG FITS photometry, searches it with `timeseries/bls` and times each TESS transit with `timeseries/transit`
+
 ### Visibility & Planning
 - `plan.VisibleTonight` — "what's visible in the sky tonight brighter than magnitude X", across stars, deep-sky objects, planets, the Moon, asteroids, and comets in one call, each annotated with its constellation and its apparent magnitude through the site's air (`plan.WithAtmosphere`, by default a clean night at the site's height). Stars closer together than the observer resolves are one row, an observing group, at their combined magnitude with each star among its `Members`: one minute of arc by default, what the naked eye resolves, or a telescope's own limit with `plan.WithResolution`. `plan.WithPlanetaryMoons()` opts into the 21 major moons of Mars/Jupiter/Saturn/Uranus/Neptune/Pluto too (off by default — their SPK kernels run ~64 MB–1.1 GB each)
 - `plan.PlanetaryMoon`/`NewPlanetaryMoon` — dedicated type for natural satellites of planets other than Earth (Io, Titan, Triton, Charon, ...), embedding the same H-G reflectance model `Asteroid` uses; `Parent()` returns the NAIF ID of the planet it orbits
@@ -365,6 +371,7 @@ flowchart TD
     atmosphere[atmosphere]
     fits[fits]
     skybrightness[skybrightness]
+    timeseries[timeseries]
 
     %% Data Providers
 
@@ -392,6 +399,9 @@ flowchart TD
     catalog --> angle
 
     fits --> coord
+
+    timeseries --> epoch
+    timeseries --> unit
 
     ephemeris --> epoch
     ephemeris --> vector
@@ -461,6 +471,8 @@ be able to break an API until 1.0 says otherwise.
 | `fits/fitsplan` | FITS↔plan bridge (`SiteFromFITS`, `TargetFromFITS`) |
 | `plan` | Observability, constraints, events, scheduling, satellite passes |
 | `skybrightness` | Spectral all-sky radiance engine (`Scene`/`Component`/`Model`/`Estimate`, all-sky ops, uncertainty, provenance) — seven components, Phases 0–5, natural sky within 0.3 mag of GAMBONS in every altitude band |
+| `timeseries/bls` | Weighted Box Least Squares search for periodic dips over a caller's period and duration grid |
+| `timeseries/transit` | Individual transit midpoints from an exposure-averaged, limb-darkened transit model, with coverage checks and correlated-noise errors |
 | `skybrightness/dataset` | The only tier that performs I/O: star map, dust map, airglow spectrum, passband, solar spectrum and ground-emitter inventory, assembled by `dataset.Open` into a ready-to-evaluate `Sky` |
 | `unit` | Physical unit and quantity system |
 
@@ -522,7 +534,8 @@ The cache is `os.UserCacheDir()/astrogo`: `~/.cache/astrogo` on Linux,
 `%LocalAppData%\astrogo` on Windows, `~/Library/Caches/astrogo` on macOS.
 `remote.SetDataDir` or the `ASTROGO_CACHE_DIR` environment variable moves it. Both take a
 URL, `file:///data/astrogo?create_dir=true` for a directory, so the cache need not be on
-local disk.
+local disk. `remote.CacheContents(ctx)` lists what it holds, each key with its size, and
+`remote.EvictCached(ctx, key)` removes one, so the next call that needs it fetches it again.
 
 ### Offline and air-gapped machines
 

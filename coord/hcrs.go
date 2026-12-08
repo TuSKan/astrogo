@@ -1,8 +1,6 @@
 package coord
 
 import (
-	"fmt"
-
 	"github.com/TuSKan/astrogo/epoch"
 	"github.com/TuSKan/astrogo/internal/gofaext"
 	"github.com/TuSKan/astrogo/vector"
@@ -70,19 +68,19 @@ import (
 // own Sun, which its provider locates about the barycenter; moved with
 // [BarycentricToHeliocentric], it carries the offset, 0.16″ seen from one
 // AU.
-func SunBarycentric(t epoch.Time) (vector.Vec3, error) {
+//
+// It cannot fail. Outside 1900-2100, the span Epv00 was fit to, it keeps
+// answering, with errors about twice as large by 1800 and 2200.
+func SunBarycentric(t epoch.Time) vector.Vec3 {
 	d1, d2 := t.TDB().JDParts()
 
-	pvh, pvb, status := gofaext.Epv00(d1, d2)
-	if status < 0 {
-		return vector.Vec3{}, fmt.Errorf("%w: status %d", ErrSofaEpv00Failed, status)
-	}
+	pvh, pvb, _ := gofaext.Epv00(d1, d2)
 
 	return vector.V3(
 		pvb[0][0]-pvh[0][0],
 		pvb[0][1]-pvh[0][1],
 		pvb[0][2]-pvh[0][2],
-	), nil
+	)
 }
 
 // BarycentricToHeliocentric moves a position vector's origin from the solar
@@ -102,23 +100,13 @@ func SunBarycentric(t epoch.Time) (vector.Vec3, error) {
 // the same "build it per epoch and reuse it" rule [NewContext] follows, for
 // the same reason and at a similar cost.
 //
-//	sun, err := coord.SunBarycentric(t)
+//	sun := coord.SunBarycentric(t)
 //	// ... then v.Sub(sun) per body.
-func BarycentricToHeliocentric(v vector.Vec3, t epoch.Time) (vector.Vec3, error) {
-	sun, err := SunBarycentric(t)
-	if err != nil {
-		return vector.Vec3{}, err
-	}
-
-	return v.Sub(sun), nil
+func BarycentricToHeliocentric(v vector.Vec3, t epoch.Time) vector.Vec3 {
+	return v.Sub(SunBarycentric(t))
 }
 
 // HeliocentricToBarycentric is the inverse of [BarycentricToHeliocentric].
-func HeliocentricToBarycentric(v vector.Vec3, t epoch.Time) (vector.Vec3, error) {
-	sun, err := SunBarycentric(t)
-	if err != nil {
-		return vector.Vec3{}, err
-	}
-
-	return v.Add(sun), nil
+func HeliocentricToBarycentric(v vector.Vec3, t epoch.Time) vector.Vec3 {
+	return v.Add(SunBarycentric(t))
 }
