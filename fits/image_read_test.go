@@ -30,7 +30,8 @@ func imageFITS(width, height int, pixel func(x, y int) float32) []byte {
 	var head bytes.Buffer
 
 	for _, c := range cards {
-		head.WriteString(c + strings.Repeat(" ", fits.CardSize-len(c)))
+		head.WriteString(c)
+		head.WriteString(strings.Repeat(" ", fits.CardSize-len(c)))
 	}
 
 	padBlock(&head)
@@ -139,7 +140,8 @@ func TestReadHandlesAHeaderOnlyHDU(t *testing.T) {
 	var head bytes.Buffer
 
 	for _, c := range cards {
-		head.WriteString(c + strings.Repeat(" ", fits.CardSize-len(c)))
+		head.WriteString(c)
+		head.WriteString(strings.Repeat(" ", fits.CardSize-len(c)))
 	}
 
 	padBlock(&head)

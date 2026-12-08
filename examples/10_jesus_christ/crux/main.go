@@ -264,7 +264,8 @@ func indent(s, prefix string) string {
 		}
 
 		if line != "" {
-			outSb231.WriteString(prefix + line)
+			outSb231.WriteString(prefix)
+			outSb231.WriteString(line)
 		}
 	}
 

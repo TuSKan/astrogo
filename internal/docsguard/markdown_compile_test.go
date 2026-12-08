@@ -445,10 +445,14 @@ func wrapFragment(t *testing.T, idx *symbolIndex, root string, i int, body strin
 	b.WriteString("package readmecheck\n\n")
 
 	if len(imports) > 0 {
-		b.WriteString("import (\n" + strings.Join(imports, "\n") + "\n)\n\n")
+		b.WriteString("import (\n")
+		b.WriteString(strings.Join(imports, "\n"))
+		b.WriteString("\n)\n\n")
 	}
 
-	b.WriteString("func fragment" + itoa(i) + "() {\n")
+	b.WriteString("func fragment")
+	b.WriteString(itoa(i))
+	b.WriteString("() {\n")
 	b.WriteString(strings.Join(stmts, "\n"))
 	b.WriteString("\n}\n")
 

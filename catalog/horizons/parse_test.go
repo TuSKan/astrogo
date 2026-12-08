@@ -1,6 +1,7 @@
 package horizons
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"os"
@@ -189,6 +190,19 @@ func TestSmallBodyIndexTablesReadByHeader(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMajorBodyTableReportsScannerError(t *testing.T) {
+	input := majorBodyMatchMarker + "\n" + strings.Repeat("x", bufio.MaxScanTokenSize+1)
+
+	_, matched, err := parseMajorBodyMatchTable(input)
+	if err == nil {
+		t.Fatal("oversized table row did not return a scan error")
+	}
+
+	if matched {
+		t.Fatal("oversized table row was accepted")
 	}
 }
 

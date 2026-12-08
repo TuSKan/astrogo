@@ -300,6 +300,10 @@ func readCache(_ context.Context, fsys remote.FS, key string) map[cell]float64 {
 		out[cell{l: l, b: b}] = v
 	}
 
+	if scanner.Err() != nil {
+		return map[cell]float64{}
+	}
+
 	return out
 }
 

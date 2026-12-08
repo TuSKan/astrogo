@@ -122,15 +122,18 @@ func (t *Table) writeRow(b *strings.Builder, cells []string, widths []int) {
 		}
 
 		if c.right {
-			line.WriteString(pad(cell, widths[i]) + cell)
+			line.WriteString(pad(cell, widths[i]))
+			line.WriteString(cell)
 		} else {
-			line.WriteString(cell + pad(cell, widths[i]))
+			line.WriteString(cell)
+			line.WriteString(pad(cell, widths[i]))
 		}
 	}
 
 	// No trailing spaces, whether from a left-aligned last column or a row
 	// that stops short.
-	b.WriteString(strings.TrimRight(line.String(), " ") + "\n")
+	b.WriteString(strings.TrimRight(line.String(), " "))
+	b.WriteByte('\n')
 }
 
 // titleBlock is the block [Title] prints.
@@ -139,14 +142,20 @@ func titleBlock(title string, subtitles ...string) string {
 
 	var b strings.Builder
 
-	b.WriteString(rule + "\n")
-	b.WriteString("  " + title + "\n")
+	b.WriteString(rule)
+	b.WriteByte('\n')
+	b.WriteString("  ")
+	b.WriteString(title)
+	b.WriteByte('\n')
 
 	for _, s := range subtitles {
-		b.WriteString("  " + s + "\n")
+		b.WriteString("  ")
+		b.WriteString(s)
+		b.WriteByte('\n')
 	}
 
-	b.WriteString(rule + "\n")
+	b.WriteString(rule)
+	b.WriteByte('\n')
 
 	return b.String()
 }
@@ -161,7 +170,9 @@ func section(name string) string {
 func note(lines ...string) string {
 	var b strings.Builder
 	for _, l := range lines {
-		b.WriteString("  " + l + "\n")
+		b.WriteString("  ")
+		b.WriteString(l)
+		b.WriteByte('\n')
 	}
 
 	return b.String()
@@ -176,7 +187,12 @@ func fields(pairs ...Pair) string {
 
 	var b strings.Builder
 	for _, p := range pairs {
-		b.WriteString("  " + p.label + pad(p.label, width) + "   " + p.value + "\n")
+		b.WriteString("  ")
+		b.WriteString(p.label)
+		b.WriteString(pad(p.label, width))
+		b.WriteString("   ")
+		b.WriteString(p.value)
+		b.WriteByte('\n')
 	}
 
 	return b.String()

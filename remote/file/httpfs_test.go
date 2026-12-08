@@ -416,7 +416,7 @@ func TestMemFSSatisfiesTestFS(t *testing.T) {
 			t.Fatalf("Create %s: %v", name, cerr)
 		}
 
-		if _, werr := io.WriteString(w, "contents of "+name); werr != nil {
+		if _, werr := fmt.Fprintf(w, "contents of %s", name); werr != nil {
 			t.Fatal(werr)
 		}
 

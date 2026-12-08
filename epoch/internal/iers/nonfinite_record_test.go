@@ -32,7 +32,8 @@ func finalsTable(n, bad int, field [2]int, value string) string {
 			line = setField(line, field, value)
 		}
 
-		b.WriteString(line + "\n")
+		b.WriteString(line)
+		b.WriteByte('\n')
 	}
 
 	return b.String()

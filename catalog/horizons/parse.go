@@ -2,6 +2,7 @@ package horizons
 
 import (
 	"bufio"
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -104,14 +105,19 @@ const majorBodyMatchMarker = "major-bodies match string"
 //
 // A table that does not have four columns is not recognized, so a changed
 // layout surfaces as ErrNotImplemented rather than as misread fields.
-func parseMajorBodyMatchTable(data string) ([]resolve.Target, bool) {
+// Scanner errors are returned to the caller.
+func parseMajorBodyMatchTable(data string) ([]resolve.Target, bool, error) {
 	if !strings.Contains(data, majorBodyMatchMarker) {
-		return nil, false
+		return nil, false, nil
 	}
 
-	_, rows, found := readTable(data)
+	_, rows, found, err := readTable(data)
+	if err != nil {
+		return nil, false, err
+	}
+
 	if !found {
-		return nil, true
+		return nil, true, nil
 	}
 
 	const (
@@ -126,7 +132,7 @@ func parseMajorBodyMatchTable(data string) ([]resolve.Target, bool) {
 
 	for _, row := range rows {
 		if len(row) != numColumns {
-			return nil, false
+			return nil, false, nil
 		}
 
 		id := row[colID]
@@ -151,7 +157,7 @@ func parseMajorBodyMatchTable(data string) ([]resolve.Target, bool) {
 		targets = append(targets, t)
 	}
 
-	return targets, true
+	return targets, true, nil
 }
 
 // smallBodyIndexMarker identifies Horizons' DASTCOM small-body index search
@@ -177,15 +183,20 @@ const smallBodyIndexMarker = "Small-body Index Search Results"
 //
 // It returns (nil, true) for a recognized-but-empty response (e.g. "No
 // matches found."), distinct from (nil, false) when the marker isn't
-// present at all or the table has no record-number column.
-func parseSmallBodyIndexTable(data string) ([]resolve.Target, bool) {
+// present at all or the table has no record-number column. Scanner errors are
+// returned to the caller.
+func parseSmallBodyIndexTable(data string) ([]resolve.Target, bool, error) {
 	if !strings.Contains(data, smallBodyIndexMarker) {
-		return nil, false
+		return nil, false, nil
 	}
 
-	header, rows, found := readTable(data)
+	header, rows, found, err := readTable(data)
+	if err != nil {
+		return nil, false, err
+	}
+
 	if !found {
-		return nil, true
+		return nil, true, nil
 	}
 
 	colRecord, colDesignation, colName := -1, -1, -1
@@ -202,7 +213,7 @@ func parseSmallBodyIndexTable(data string) ([]resolve.Target, bool) {
 	}
 
 	if colRecord < 0 {
-		return nil, false
+		return nil, false, nil
 	}
 
 	// Every row has a cell per column (see readTable), so only a column
@@ -233,7 +244,7 @@ func parseSmallBodyIndexTable(data string) ([]resolve.Target, bool) {
 		targets = append(targets, t)
 	}
 
-	return targets, true
+	return targets, true, nil
 }
 
 // readTable reads the first table in data: a header line, a separator line
@@ -247,8 +258,9 @@ func parseSmallBodyIndexTable(data string) ([]resolve.Target, bool) {
 // runs straight into the next column ("Mars Reconnaissance Orbiter
 // (spacec2005-029A"), so slicing at the dashes' end would cut it. The first
 // cell starts at the line's beginning, since IDs are right-aligned, and the
-// last runs to the line's end.
-func readTable(data string) (header []string, rows [][]string, found bool) {
+// last runs to the line's end. It returns an error if scanning the response
+// fails.
+func readTable(data string) (header []string, rows [][]string, found bool, err error) {
 	scanner := bufio.NewScanner(strings.NewReader(data))
 
 	var (
@@ -281,7 +293,11 @@ func readTable(data string) (header []string, rows [][]string, found bool) {
 		rows = append(rows, splitColumns(line, starts))
 	}
 
-	return header, rows, starts != nil
+	if err := scanner.Err(); err != nil {
+		return nil, nil, false, fmt.Errorf("scan Horizons table: %w", err)
+	}
+
+	return header, rows, starts != nil, nil
 }
 
 // isSeparator reports whether line is a table's separator: nothing but
