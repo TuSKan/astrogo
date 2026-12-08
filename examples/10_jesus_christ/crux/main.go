@@ -254,24 +254,20 @@ func repeat(ch rune, n int) string {
 }
 
 func indent(s, prefix string) string {
-	out := ""
-
-	var outSb231 strings.Builder
+	var b strings.Builder
 
 	for i, line := range splitLines(s) {
 		if i > 0 {
-			outSb231.WriteString("\n")
+			b.WriteByte('\n')
 		}
 
 		if line != "" {
-			outSb231.WriteString(prefix)
-			outSb231.WriteString(line)
+			b.WriteString(prefix)
+			b.WriteString(line)
 		}
 	}
 
-	out += outSb231.String()
-
-	return out
+	return b.String()
 }
 
 func splitLines(s string) []string {

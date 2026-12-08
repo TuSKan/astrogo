@@ -145,27 +145,14 @@ func formatIntDes(id string) string {
 	if len(id) < 4 {
 		return fmt.Sprintf("%-8s", id)
 	}
-	// Remove hyphen: "1998-067A" → "98067A"
-	result := ""
 
-	var resultSb116 strings.Builder
-
-	for i, part := range splitIntDes(id) {
-		if i == 0 {
-			// Take last 2 digits of year.
-			if len(part) >= 4 {
-				resultSb116.WriteString(part[2:])
-			} else {
-				resultSb116.WriteString(part)
-			}
-		} else {
-			resultSb116.WriteString(part)
-		}
+	// Drop the hyphen and the year's century: "1998-067A" → "98067A".
+	parts := splitIntDes(id)
+	if len(parts[0]) >= 4 {
+		parts[0] = parts[0][2:]
 	}
 
-	result += resultSb116.String()
-
-	return fmt.Sprintf("%-8s", result)
+	return fmt.Sprintf("%-8s", strings.Join(parts, ""))
 }
 
 // splitIntDes splits "1998-067A" into ["1998", "067A"].

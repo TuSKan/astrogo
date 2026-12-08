@@ -229,6 +229,27 @@ func TestGPToTarget(t *testing.T) {
 	}
 }
 
+// TestFormatIntDes: the TLE's international designator drops the launch
+// year's century and the hyphen, and is padded to its 8-character field. An
+// ID too short to carry a year is only padded, and a long one is not cut.
+func TestFormatIntDes(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct{ id, want string }{
+		{"1998-067A", "98067A  "},
+		{"2024-001AB", "24001AB "},
+		{"98-067A", "98067A  "},  // a two-digit year is kept
+		{"1998067A", "98067A  "}, // no hyphen
+		{"ABC", "ABC     "},
+		{"", "        "},
+		{"1998-067AAAAAAAAA", "98067AAAAAAAAA"},
+	} {
+		if got := formatIntDes(tt.id); got != tt.want {
+			t.Errorf("formatIntDes(%q) = %q, want %q", tt.id, got, tt.want)
+		}
+	}
+}
+
 // formatTLEExp rounds half up from the value's decimal digits, as the
 // published TLE does. It used to scale the float by repeated multiplication, so
 // a sixth digit of exactly 5 rounded whichever way the binary value fell:
