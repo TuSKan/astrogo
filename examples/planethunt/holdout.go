@@ -22,13 +22,13 @@ type ephemeris struct {
 	PeriodDays, MidBTJD, DurationHours float64
 }
 
-// holdoutEvent is one predicted transit within one quarter, fitted on its
+// transitEvent is one predicted transit within one quarter, fitted on its
 // own: an exposure-averaged box at the frozen midpoint and duration, plus an
 // intercept and slope, within a window of half-width
 // min(max(3D, 0.15 day), 0.23P). InBox counts the exposures that overlap the
 // box; Before and After those wholly a duration or more before and after the
 // midpoint.
-type holdoutEvent struct {
+type transitEvent struct {
 	Cycle, Quarter        int
 	PredictedBTJD         float64
 	InBox, Before, After  int
@@ -36,18 +36,24 @@ type holdoutEvent struct {
 	NoiseFloor, Inflation float64
 }
 
-// holdoutDepth combines the events by inverse variance. WhiteSigma is the
+// combinedDepth combines the events by inverse variance. WhiteSigma is the
 // formal error; ClusterSigma treats the events as independent clusters,
-// from their scatter about the mean; Sigma is the larger.
-type holdoutDepth struct {
-	Events                                 int
-	Depth, WhiteSigma, ClusterSigma, Sigma float64
+// from their scatter about the mean; Sigma is the larger, and SNR is Depth
+// over Sigma. PositiveFraction is the share of events deeper than zero, and
+// MaxPositiveShare the largest share one event holds of the positive depths,
+// each weighted by its inverse variance. MinLeaveOneOutSNR is the lowest SNR
+// left when any one event is dropped, so it needs two events.
+type combinedDepth struct {
+	Events                                  int
+	Depth, WhiteSigma, ClusterSigma, Sigma  float64
+	SNR, PositiveFraction, MaxPositiveShare float64
+	MinLeaveOneOutSNR                       *float64 `json:",omitempty"`
 }
 
 type holdoutExtraction struct {
 	Extraction string
-	Events     []holdoutEvent
-	Combined   *holdoutDepth `json:",omitempty"`
+	Events     []transitEvent
+	Combined   *combinedDepth `json:",omitempty"`
 }
 
 type holdoutReport struct {
@@ -76,9 +82,18 @@ func parseEphemeris(args []string) (ephemeris, error) {
 	return e, nil
 }
 
-// splitQuarters returns the discovery and held-out quarters under
-// holdoutRule.
-func splitQuarters(p keplerProduct) ([]int, []int, error) {
+// check refuses an ephemeris whose transit windows cannot be fitted.
+func (e ephemeris) check() error {
+	if d := e.DurationHours / 24; !(d > 0) || !(d < .23*e.PeriodDays) || !finite(e.PeriodDays) || !finite(e.MidBTJD) {
+		return fmt.Errorf("%w: the ephemeris needs a finite midpoint and period, and a positive duration under 0.23 of the period", errUsage)
+	}
+
+	return nil
+}
+
+// usableQuarters lists in order the quarters with a PSF fraction of at least
+// 0.5 and at least 300 accepted PSF rows.
+func usableQuarters(p keplerProduct) []int {
 	var usable []int
 
 	for _, q := range p.Quarters {
@@ -89,6 +104,23 @@ func splitQuarters(p keplerProduct) ([]int, []int, error) {
 	}
 
 	slices.Sort(usable)
+
+	return usable
+}
+
+// usableRows keeps the rows of the quarters qs, each quarter divided by its
+// median flux, sorted by time.
+func usableRows(rows []sample, qs []int) []sample {
+	out := normalized(inQuarters(rows, qs))
+	slices.SortStableFunc(out, func(a, b sample) int { return cmp.Compare(a.TimeBTJD, b.TimeBTJD) })
+
+	return out
+}
+
+// splitQuarters returns the discovery and held-out quarters under
+// holdoutRule.
+func splitQuarters(p keplerProduct) ([]int, []int, error) {
+	usable := usableQuarters(p)
 
 	n := max(2, (len(usable)+3)/4)
 	if len(usable) <= n {
@@ -160,7 +192,10 @@ func normalized(rows []sample) []sample {
 // exceeds one. A window with fewer than 12 exposures, across quarters, or an
 // event with fewer than two in the box or four on either side, is skipped.
 // The duration must be under 0.23 of the period, so the window exceeds it.
-func localEvents(rows []sample, exposure float64, e ephemeris) []holdoutEvent {
+// With exclude, the rows within its duration of its own midpoints are dropped
+// once the window has been counted, as Planethunt's phase controls drop the
+// real transits.
+func localEvents(rows []sample, exposure float64, e ephemeris, exclude *ephemeris) []transitEvent {
 	period, epoch, duration := e.PeriodDays, e.MidBTJD, e.DurationHours/24
 	window := min(max(3*duration, .15), .23*period)
 
@@ -174,7 +209,7 @@ func localEvents(rows []sample, exposure float64, e ephemeris) []holdoutEvent {
 
 	slices.Sort(cycles)
 
-	var events []holdoutEvent
+	var events []transitEvent
 
 	for _, n := range cycles {
 		center := epoch + float64(n)*period
@@ -186,7 +221,14 @@ func localEvents(rows []sample, exposure float64, e ephemeris) []holdoutEvent {
 		}
 
 		for _, q := range quarterOrder(rows[a:b]) {
-			if ev, ok := fitEvent(inQuarters(rows[a:b], []int{q}), exposure, center, duration, window); ok {
+			part := inQuarters(rows[a:b], []int{q})
+			if exclude != nil {
+				part = slices.DeleteFunc(part, func(r sample) bool {
+					return math.Abs(phase(r.TimeBTJD, *exclude)) <= exclude.DurationHours/24
+				})
+			}
+
+			if ev, ok := fitEvent(part, exposure, center, duration, window); ok {
 				ev.Cycle, ev.Quarter = n, q
 				events = append(events, ev)
 			}
@@ -196,8 +238,19 @@ func localEvents(rows []sample, exposure float64, e ephemeris) []holdoutEvent {
 	return events
 }
 
-func fitEvent(rows []sample, exposure, center, duration, window float64) (holdoutEvent, bool) {
-	ev := holdoutEvent{PredictedBTJD: center}
+// phase is t's offset in days from the nearest midpoint of e, in
+// [−P/2, P/2), taking the remainder toward minus infinity as Python does.
+func phase(t float64, e ephemeris) float64 {
+	m := math.Mod(t-e.MidBTJD+e.PeriodDays/2, e.PeriodDays)
+	if m < 0 {
+		m += e.PeriodDays
+	}
+
+	return m - e.PeriodDays/2
+}
+
+func fitEvent(rows []sample, exposure, center, duration, window float64) (transitEvent, bool) {
+	ev := transitEvent{PredictedBTJD: center}
 	x := make([]float64, len(rows))
 	box := make([]float64, len(rows))
 
@@ -315,35 +368,71 @@ func invert3(m [3][3]float64) ([3][3]float64, bool) {
 	return inv, true
 }
 
-func combine(events []holdoutEvent) *holdoutDepth {
-	if len(events) == 0 {
-		return nil
-	}
-
+// weightedDepth is the inverse-variance mean of the events' depths, its formal
+// error and its cluster-robust error, which for one event is the formal one.
+func weightedDepth(events []transitEvent) (depth, white, cluster float64) {
 	var total float64
 	for _, e := range events {
 		total += 1 / (e.DepthSigma * e.DepthSigma)
 	}
 
-	c := holdoutDepth{Events: len(events), WhiteSigma: 1 / math.Sqrt(total)}
+	white = 1 / math.Sqrt(total)
 	for _, e := range events {
-		c.Depth += e.Depth / (e.DepthSigma * e.DepthSigma) / total
+		depth += e.Depth / (e.DepthSigma * e.DepthSigma) / total
 	}
 
-	c.ClusterSigma = c.WhiteSigma
+	cluster = white
 
 	if n := float64(len(events)); n > 1 {
 		var s float64
 
 		for _, e := range events {
 			a := 1 / (e.DepthSigma * e.DepthSigma) / total
-			s += (a * (e.Depth - c.Depth)) * (a * (e.Depth - c.Depth))
+			s += (a * (e.Depth - depth)) * (a * (e.Depth - depth))
 		}
 
-		c.ClusterSigma = math.Sqrt(s * n / (n - 1))
+		cluster = math.Sqrt(s * n / (n - 1))
 	}
 
+	return depth, white, cluster
+}
+
+func combine(events []transitEvent) *combinedDepth {
+	if len(events) == 0 {
+		return nil
+	}
+
+	c := combinedDepth{Events: len(events)}
+	c.Depth, c.WhiteSigma, c.ClusterSigma = weightedDepth(events)
 	c.Sigma = max(c.WhiteSigma, c.ClusterSigma)
+	c.SNR = c.Depth / c.Sigma
+
+	var positive, largest float64
+
+	for _, e := range events {
+		if e.Depth > 0 {
+			w := e.Depth / (e.DepthSigma * e.DepthSigma)
+			positive += w
+			largest = max(largest, w)
+			c.PositiveFraction++
+		}
+	}
+
+	c.PositiveFraction /= float64(len(events))
+	if positive > 0 {
+		c.MaxPositiveShare = largest / positive
+	}
+
+	if len(events) > 1 {
+		lowest := math.Inf(1)
+
+		for j := range events {
+			d, white, cluster := weightedDepth(slices.Delete(slices.Clone(events), j, j+1))
+			lowest = min(lowest, d/max(white, cluster))
+		}
+
+		c.MinLeaveOneOutSNR = &lowest
+	}
 
 	return &c
 }
@@ -369,8 +458,7 @@ func holdoutCommand(path string, given *ephemeris, out io.Writer) error {
 	usable := make([][]sample, len(xs))
 
 	for i, x := range xs {
-		usable[i] = normalized(inQuarters(x.accepted, slices.Concat(r.DiscoveryQuarters, r.HoldoutQuarters)))
-		slices.SortStableFunc(usable[i], func(a, b sample) int { return cmp.Compare(a.TimeBTJD, b.TimeBTJD) })
+		usable[i] = usableRows(x.accepted, slices.Concat(r.DiscoveryQuarters, r.HoldoutQuarters))
 
 		if given != nil {
 			continue
@@ -402,12 +490,12 @@ func holdoutCommand(path string, given *ephemeris, out io.Writer) error {
 		r.Frozen = *given
 	}
 
-	if d := r.Frozen.DurationHours / 24; !(d > 0) || !(d < .23*r.Frozen.PeriodDays) || !finite(r.Frozen.PeriodDays) || !finite(r.Frozen.MidBTJD) {
-		return fmt.Errorf("%w: the frozen ephemeris needs a finite midpoint and period, and a positive duration under 0.23 of the period", errUsage)
+	if err := r.Frozen.check(); err != nil {
+		return err
 	}
 
 	for i, x := range xs {
-		events := slices.DeleteFunc(localEvents(usable[i], p.ExposureSeconds/86400, r.Frozen), func(e holdoutEvent) bool {
+		events := slices.DeleteFunc(localEvents(usable[i], p.ExposureSeconds/86400, r.Frozen, nil), func(e transitEvent) bool {
 			return !slices.Contains(r.HoldoutQuarters, e.Quarter)
 		})
 

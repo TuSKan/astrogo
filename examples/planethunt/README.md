@@ -67,6 +67,33 @@ These agree with Planethunt's pilot for the PSF extraction, and with its indepen
 
 The discovery search covers the nine discovery quarters, 966.8 days, with 363,094 periods, and ranks 13.769496 days with a 2-hour box first in both extractions. Its frozen midpoint is 5.9 minutes after Planethunt's and its period 0.000082 day longer, so the held-out boxes fall 14 to 18 minutes after Planethunt's. They measure the same 22 events, 6% shallower in both: 1815.8 ± 149.1 ppm by PSF and 1189.1 ± 202.9 ppm through the aperture. The searches and the measurement take 525 s on the same 16 threads, with the linear-time phase fold of [#1324](https://github.com/TuSKan/astrogo/pull/1324).
 
+## Vet a transit at a fixed ephemeris
+
+The `vet` command reproduces Planethunt's fixed-ephemeris vetting of a KBONUS-BKG light curve. Given a period in days, a midpoint in BTJD and a box duration in hours, it searches nothing. From the astrogo repository root:
+
+```sh
+go -C examples run ./planethunt vet /absolute/path/to/hlsp_kbonus-bkg_kepler_kepler_kic-005689121_kepler_v1.0_lc.fits 13.769413569662944 -2030.687110167298 2.137601300762142 > vet.json
+```
+
+It fits every predicted transit in each extraction's usable quarters, as `holdout` fits the held-out ones, and combines the events four ways: all of them; the odd cycles and the even ones, whose difference over its error is `OddEvenSigma`; and the events half a period later, fitted with the transit's duration, to look for a secondary eclipse. The phase controls repeat the measurement at midpoints offset by (k + 0.5)/24 of a period, skipping offsets within max(0.06, 2D/P) of the transit or of phase 0.5, and drop the exposures within a duration of a real transit once each window has been counted. An offset with at least three events is a control. With ten controls or more, the report gives their depths' scatter, 1.4826 times the median absolute deviation, the transit depth over it, and the transit's rank, (1 + k)/(1 + n) when k of the n controls are at least as deep.
+
+The flags are Planethunt's: fewer than three events, one event holding more than half of the inverse-variance-weighted positive depth, no fit or a combined SNR under 5, odd and even depths more than 3σ apart, and a secondary above 3σ. Three more mark evidence the command could not gather: no odd or no even cycle, no event at phase 0.5, and too few controls to rank the transit.
+
+The report then sets the two extractions side by side. The PSF fit models the star alone, while the aperture holds `FLFRCSAP` of the star's light among every other source's, so a dip on the star appears through the aperture at `FLFRCSAP` × median PSF flux / median aperture flux of its PSF depth, each quarter's `OnTargetRatio`. Each quarter's measured aperture-to-PSF depth ratio stands beside it, and each season's, whose quarters put the star on the same pixels. The ratio's error treats the two depths as independent, but they share photons, so it overstates the error.
+
+### KIC 5689121 vetted
+
+At Planethunt's frozen ephemeris, over all 13 quarters:
+
+| Extraction | Events | Depth (ppm) | Odd − even | Secondary (ppm) | Controls | Depth / scatter | Rank |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PSF | 70 | 2165.3 ± 98.3 | 0.04σ | −70.3 ± 87.4 | 20 | 25.3 | 1/21 |
+| Aperture | 70 | 1438.5 ± 104.8 | 0.63σ | 17.5 ± 58.6 | 20 | 17.2 | 1/21 |
+
+All 20 offsets hold at least three events, and no control comes within 138.8 ppm of the transit by PSF or 88.3 ppm through the aperture. Neither extraction raises a flag. The numbers agree with Planethunt's pilot for the PSF extraction and with its independent audit for the aperture extraction: every combination's depths, errors and SNRs within 10⁻¹¹ relative, including each control's, each quarter's and each season's; every leave-one-out SNR within 2 × 10⁻¹⁰ relative, the largest differences falling on values near zero; `OddEvenSigma` within 10⁻¹¹; each of the 70 events within 3 × 10⁻¹² of its error; and the same flags.
+
+The aperture-to-PSF ratio follows the on-target one quarter by quarter, with a correlation of 0.96 across the 13 quarters. Through the apertures of quarters 2, 6 and 14, which take in the most light from other sources (on-target 0.55 to 0.56), the aperture holds 0.36 to 0.48 of the PSF depth; where the on-target ratio is 0.88 to 1.03, it holds 0.80 to 0.97. Every quarter's ratio falls below its on-target value, by 0.04 to 1.4 times its error. Scaling the on-target ratios to fit gives 0.889 ± 0.049, with χ² = 2.1 for 12 degrees of freedom: the aperture dips about 11% less than a dip on the star predicts.
+
 ## Measure individual transit midpoints
 
 From the repository root, supply the timing configuration and one verified SPOC light curve for the same TIC.
