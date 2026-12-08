@@ -252,9 +252,10 @@ func vetCommand(path string, e ephemeris, out io.Writer) error {
 		seasons[meta.Season] = append(seasons[meta.Season], meta.Quarter)
 
 		quarterMedian := func(rows []sample) float64 {
-			var flux []float64
+			in := inQuarters(rows, []int{meta.Quarter})
+			flux := make([]float64, 0, len(in))
 
-			for _, s := range inQuarters(rows, []int{meta.Quarter}) {
+			for _, s := range in {
 				flux = append(flux, s.Flux)
 			}
 

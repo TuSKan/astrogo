@@ -70,7 +70,7 @@ func TestCombineReportsItsEvidence(t *testing.T) {
 func TestCycleParity(t *testing.T) {
 	events := []transitEvent{{Cycle: -3}, {Cycle: -2}, {Cycle: -1}, {Cycle: 0}, {Cycle: 1}, {Cycle: 2}}
 
-	var odd, even []int
+	odd, even := make([]int, 0, len(events)), make([]int, 0, len(events))
 	for _, e := range cycleParity(events, 1) {
 		odd = append(odd, e.Cycle)
 	}
@@ -109,7 +109,7 @@ func TestPhaseControlsRank(t *testing.T) {
 	controls := func(depths ...float64) phaseControls {
 		var c phaseControls
 		for _, d := range depths {
-			c.Measurements = append(c.Measurements, phaseControl{combinedDepth: combinedDepth{Depth: d}})
+			c.Measurements = append(c.Measurements, phaseControl{Depth: d})
 		}
 
 		return c
@@ -184,11 +184,11 @@ func TestVetFlags(t *testing.T) {
 }
 
 // vetTables is eight 8-day quarters, two of each season, holding a 3-hour
-// dip every 3.3 days, odd cycles odd deep and even ones even deep, and a
-// secondary eclipse at phase 0.5. The PSF flux is the star's alone; the
+// dip every 3.3 days, 1% deep on odd cycles and even deep on even ones, and
+// a secondary eclipse at phase 0.5. The PSF flux is the star's alone; the
 // aperture holds 0.91 of it, its FLFRCSAP, beside half as much again from
 // other stars, so an on-target dip is 0.91/1.41 as deep there.
-func vetTables(odd, even, secondary float64, seed uint64) []kbonusTable {
+func vetTables(even, secondary float64, seed uint64) []kbonusTable {
 	rng := rand.New(rand.NewPCG(seed, 7))
 	exposure := 1765.464 / 86400
 	tables := make([]kbonusTable, 0, 8)
@@ -201,7 +201,7 @@ func vetTables(odd, even, secondary float64, seed uint64) []kbonusTable {
 		for i, tm := 0, start; tm < start+8; i, tm = i+1, tm+exposure {
 			depth := even
 			if int(math.Round((tm-201)/3.3))&1 == 1 {
-				depth = odd
+				depth = .01
 			}
 
 			dip := depth*boxFraction(math.Remainder(tm-201, 3.3), 3./24, exposure) +
@@ -238,7 +238,7 @@ func TestVetCommand(t *testing.T) {
 	e := ephemeris{"given", 3.3, 201 + bkjdToBTJD, 3}
 	onTarget := .91 / 1.41
 
-	planet := runVet(t, writeKBONUS(t, kbonusPrimary(), "BJD - 2454833", vetTables(.01, .01, 0, 11)...), e)
+	planet := runVet(t, writeKBONUS(t, kbonusPrimary(), "BJD - 2454833", vetTables(.01, 0, 11)...), e)
 
 	if !slices.Equal(planet.UsableQuarters, []int{1, 2, 3, 4, 5, 6, 7, 8}) || len(planet.Extractions) != 2 ||
 		planet.Extractions[0].Extraction != "PSF" || planet.Extractions[1].Extraction != "aperture" {
@@ -297,7 +297,7 @@ func TestVetCommand(t *testing.T) {
 
 	// An eclipsing binary: unequal eclipses on alternate cycles, and a
 	// secondary between them.
-	binary := runVet(t, writeKBONUS(t, kbonusPrimary(), "BJD - 2454833", vetTables(.01, .005, .003, 12)...), e)
+	binary := runVet(t, writeKBONUS(t, kbonusPrimary(), "BJD - 2454833", vetTables(.005, .003, 12)...), e)
 	for _, v := range binary.Extractions {
 		if !slices.Contains(v.Flags, "odd_even_discrepancy") || !slices.Contains(v.Flags, "secondary_dimming") {
 			t.Errorf("binary, %s: flags %q, want the odd/even and secondary flags", v.Extraction, v.Flags)
@@ -311,7 +311,7 @@ func TestVetCommand(t *testing.T) {
 
 	// One quarter holds three transits, so some offsets find fewer than
 	// three events, and those are no control.
-	short := runVet(t, writeKBONUS(t, kbonusPrimary(), "BJD - 2454833", vetTables(.01, .01, 0, 11)[:1]...), e).Extractions[0]
+	short := runVet(t, writeKBONUS(t, kbonusPrimary(), "BJD - 2454833", vetTables(.01, 0, 11)[:1]...), e).Extractions[0]
 	if short.Primary == nil || short.Primary.Events != 3 || short.Controls.Offsets != 16 || len(short.Controls.Measurements) >= 10 ||
 		!slices.Equal(short.Flags, []string{"phase_controls_unavailable"}) {
 		t.Errorf("one quarter: primary %+v, %d controls of %d offsets, flags %q: want three events and too few controls to rank",
@@ -324,7 +324,7 @@ func TestVetCommand(t *testing.T) {
 		}
 	}
 
-	path := writeKBONUS(t, kbonusPrimary(), "BJD - 2454833", vetTables(.01, .01, 0, 11)...)
+	path := writeKBONUS(t, kbonusPrimary(), "BJD - 2454833", vetTables(.01, 0, 11)...)
 	for _, bad := range []ephemeris{{"given", 3.3, e.MidBTJD, 0}, {"given", 3.3, e.MidBTJD, .23 * 3.3 * 24}, {"given", math.NaN(), e.MidBTJD, 3}} {
 		if err := vetCommand(path, bad, io.Discard); !errors.Is(err, errUsage) {
 			t.Errorf("ephemeris %+v: %v, want a usage error", bad, err)
