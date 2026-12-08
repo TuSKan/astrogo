@@ -23,9 +23,10 @@ var backtickName = regexp.MustCompile("`([^`]+)`")
 // generatedSuite matches a suite name in the generated accuracy table.
 var generatedSuite = regexp.MustCompile("^\\| `([a-z0-9._]+)` \\|")
 
-// toleranceTerm matches one bound stated in a Tolerance cell: a number and the
-// unit written straight after it, as in "3 arcsec" or "1e-10 AU/day".
-var toleranceTerm = regexp.MustCompile(`(\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*([^\s;,()]+)`)
+// toleranceNumber matches the number of one bound stated in a Tolerance cell,
+// which the unit follows, as in "3 arcsec", "1e-10 AU/day" or "1e-05 of the
+// central depth".
+var toleranceNumber = regexp.MustCompile(`\d+(?:\.\d+)?(?:[eE][-+]?\d+)?`)
 
 // Column positions after splitting a table row on "|", which leaves an empty
 // cell before the first column.
@@ -304,9 +305,15 @@ func statesBound(tolerance, contract string) bool {
 		return false
 	}
 
-	for _, m := range toleranceTerm.FindAllStringSubmatch(tolerance, -1) {
-		got, err := strconv.ParseFloat(m[1], 64)
-		if err == nil && m[2] == unit && math.Abs(got-want) <= 1e-9*math.Abs(want) {
+	for _, at := range toleranceNumber.FindAllStringIndex(tolerance, -1) {
+		got, err := strconv.ParseFloat(tolerance[at[0]:at[1]], 64)
+		if err != nil || math.Abs(got-want) > 1e-9*math.Abs(want) {
+			continue
+		}
+
+		// The unit may be several words; it must end where a word does.
+		rest, found := strings.CutPrefix(strings.TrimLeft(tolerance[at[1]:], " "), unit)
+		if found && (rest == "" || strings.ContainsAny(rest[:1], " ;,()")) {
 			return true
 		}
 	}
@@ -321,4 +328,25 @@ func truncate(s string) string {
 	}
 
 	return s[:limit] + "…"
+}
+
+func TestStatesBound(t *testing.T) {
+	for _, tc := range []struct {
+		tolerance, contract string
+		want                bool
+	}{
+		{"3 arcsec", "3 arcsec", true},
+		{"0.001 km/s; 1e-05 m/s (the frame shift and the composition)", "1e-05 m/s", true},
+		{"1e-05 of the central depth", "1e-05 of the central depth", true},
+		{"1e-5 of the central depth, at every exposure", "1e-05 of the central depth", true},
+		{"1e-05 of the central depths", "1e-05 of the central depth", false},
+		{"1e-05 of the depth", "1e-05 of the central depth", false},
+		{"1e-06 m/s", "1e-06 m", false},
+		{"2e-05 m/s", "1e-05 m/s", false},
+		{"per body, from SOFA's own table", "1e-05 m/s", false},
+	} {
+		if got := statesBound(tc.tolerance, tc.contract); got != tc.want {
+			t.Errorf("statesBound(%q, %q) = %v, want %v", tc.tolerance, tc.contract, got, tc.want)
+		}
+	}
 }
