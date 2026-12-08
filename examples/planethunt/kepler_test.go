@@ -41,7 +41,7 @@ func kbonusPrimary() [][2]string {
 }
 
 func quarterCards(q int) [][2]string {
-	return [][2]string{{"QUARTER", strconv.Itoa(q)}, {"CHANNEL", "6"}, {"MODULE", "3"}, {"OUTPUT", "2"}, {"NPIXSAP", "6"},
+	return [][2]string{{"QUARTER", strconv.Itoa(q)}, {"SEASON", strconv.Itoa((q + 2) % 4)}, {"CHANNEL", "6"}, {"MODULE", "3"}, {"OUTPUT", "2"}, {"NPIXSAP", "6"},
 		{"PSFFRAC", "0.81"}, {"CROWDSAP", "0.75"}, {"FLFRCSAP", "0.91"}}
 }
 
@@ -151,8 +151,8 @@ func TestKBONUSProduct(t *testing.T) {
 		t.Fatalf("provenance = %+v", p)
 	}
 
-	want := []quarter{{Quarter: 1, Rows: 6, Channel: 6, Module: 3, Output: 2, AperturePixels: 6, PSFFraction: .81, Crowding: .75, FluxFraction: .91},
-		{Quarter: 2, Rows: 3, Channel: 6, Module: 3, Output: 2, AperturePixels: 6, PSFFraction: .81, Crowding: .75, FluxFraction: .91}}
+	want := []quarter{{Quarter: 1, Season: 3, Rows: 6, Channel: 6, Module: 3, Output: 2, AperturePixels: 6, PSFFraction: .81, Crowding: .75, FluxFraction: .91},
+		{Quarter: 2, Season: 0, Rows: 3, Channel: 6, Module: 3, Output: 2, AperturePixels: 6, PSFFraction: .81, Crowding: .75, FluxFraction: .91}}
 	if !slices.Equal(p.Quarters, want) {
 		t.Fatalf("quarters = %+v, want %+v (the stitched table must be skipped)", p.Quarters, want)
 	}

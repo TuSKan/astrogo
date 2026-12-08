@@ -193,7 +193,7 @@ func TestLocalEventsSelectsAndFitsEvents(t *testing.T) {
 			rows[i] = sample{Quarter: q, TimeBTJD: mid + x, Sigma: 1e-3, Flux: 1 + 3e-4*x - depth*boxFraction(x, tc.hours/24, tc.exposure)}
 		}
 
-		events := localEvents(rows, tc.exposure, ephemeris{PeriodDays: 10, MidBTJD: mid, DurationHours: tc.hours})
+		events := localEvents(rows, tc.exposure, ephemeris{PeriodDays: 10, MidBTJD: mid, DurationHours: tc.hours}, nil)
 		if len(events) != tc.events {
 			t.Errorf("%s: %d events %+v, want %d", tc.name, len(events), events, tc.events)
 			continue
@@ -218,7 +218,7 @@ func TestLocalEventsInflatesForMisfit(t *testing.T) {
 		rows[i] = sample{Quarter: 1, TimeBTJD: 100 + x, Sigma: 1e-5, Flux: 1 + 1e-3*(x/.25)*(x/.25) - 2e-3*boxFraction(x, 2./24, .02)}
 	}
 
-	events := localEvents(rows, .02, ephemeris{PeriodDays: 10, MidBTJD: 100, DurationHours: 2})
+	events := localEvents(rows, .02, ephemeris{PeriodDays: 10, MidBTJD: 100, DurationHours: 2}, nil)
 	if len(events) != 1 || events[0].Inflation < 2 {
 		t.Errorf("events %+v, want one, its variance inflated at least twofold", events)
 	}
@@ -231,13 +231,13 @@ func TestCombine(t *testing.T) {
 
 	// Weights 4/9, 1/9 and 4/9 give 4000/3; the white error is 200/3 and the
 	// cluster error √(3/2 · 24e6/729) = 6000/27.
-	c := combine([]holdoutEvent{{Depth: 1000, DepthSigma: 100}, {Depth: 2000, DepthSigma: 200}, {Depth: 1500, DepthSigma: 100}})
+	c := combine([]transitEvent{{Depth: 1000, DepthSigma: 100}, {Depth: 2000, DepthSigma: 200}, {Depth: 1500, DepthSigma: 100}})
 	if c.Events != 3 || math.Abs(c.Depth-4000./3) > 1e-9 || math.Abs(c.WhiteSigma-200./3) > 1e-9 ||
 		math.Abs(c.ClusterSigma-6000./27) > 1e-9 || c.Sigma != c.ClusterSigma {
 		t.Errorf("combined %+v, want 4000/3 ± max(200/3, 6000/27)", c)
 	}
 
-	if c := combine([]holdoutEvent{{Depth: 1000, DepthSigma: 100}}); c.Depth != 1000 || c.ClusterSigma != 100 || c.Sigma != 100 {
+	if c := combine([]transitEvent{{Depth: 1000, DepthSigma: 100}}); c.Depth != 1000 || c.ClusterSigma != 100 || c.Sigma != 100 {
 		t.Errorf("one event combined to %+v, want its own depth and error", c)
 	}
 }

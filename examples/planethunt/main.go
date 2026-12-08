@@ -8,7 +8,7 @@ import (
 	"os"
 )
 
-var errUsage = errors.New("usage: planethunt tess FILE.fits | planethunt timing CONFIG.json FILE.fits | planethunt kepler FILE.fits [REPORTED_PERIOD_DAYS] | planethunt holdout FILE.fits [PERIOD_DAYS MID_BTJD DURATION_HOURS]")
+var errUsage = errors.New("usage: planethunt tess FILE.fits | planethunt timing CONFIG.json FILE.fits | planethunt kepler FILE.fits [REPORTED_PERIOD_DAYS] | planethunt holdout FILE.fits [PERIOD_DAYS MID_BTJD DURATION_HOURS] | planethunt vet FILE.fits PERIOD_DAYS MID_BTJD DURATION_HOURS")
 
 type report struct {
 	Product product
@@ -69,6 +69,15 @@ func command(args []string) error {
 		}
 
 		return holdoutCommand(args[1], given, os.Stdout)
+	}
+
+	if len(args) == 5 && args[0] == "vet" {
+		e, err := parseEphemeris(args[2:])
+		if err != nil {
+			return err
+		}
+
+		return vetCommand(args[1], e, os.Stdout)
 	}
 
 	if len(args) != 2 || args[0] != "tess" {

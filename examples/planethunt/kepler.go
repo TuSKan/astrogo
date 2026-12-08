@@ -27,11 +27,15 @@ const bkjdToBTJD = 2454833 - 2457000
 // A long baseline retains thousands of distinct local maxima.
 const keplerPeaks = 25
 
-// quarter is one LIGHTCURVE_Qn table's metadata. PSFFraction, Crowding and
-// FluxFraction are the product's PSFFRAC, CROWDSAP and FLFRCSAP.
+// quarter is one LIGHTCURVE_Qn table's metadata. Season is the spacecraft
+// roll, which puts the star on the same pixels every fourth quarter.
+// PSFFraction, Crowding and FluxFraction are the product's PSFFRAC, CROWDSAP
+// and FLFRCSAP: the share of the star's PSF within the pixels, the share of
+// the aperture's flux from the star, and the share of the star's flux within
+// the aperture.
 type quarter struct {
-	Quarter, Rows, Channel, Module, Output, AperturePixels int
-	PSFFraction, Crowding, FluxFraction                    float64
+	Quarter, Season, Rows, Channel, Module, Output, AperturePixels int
+	PSFFraction, Crowding, FluxFraction                            float64
 }
 
 // extraction is one flux measurement of every exposure: its flux and error
@@ -188,7 +192,7 @@ func (p *keplerProduct) readQuarter(table *fits.BintableHDU, q int) error {
 	for _, v := range []struct {
 		key string
 		to  *int
-	}{{"CHANNEL", &meta.Channel}, {"MODULE", &meta.Module}, {"OUTPUT", &meta.Output}, {"NPIXSAP", &meta.AperturePixels}} {
+	}{{"SEASON", &meta.Season}, {"CHANNEL", &meta.Channel}, {"MODULE", &meta.Module}, {"OUTPUT", &meta.Output}, {"NPIXSAP", &meta.AperturePixels}} {
 		x, err := h.GetInt(v.key)
 		if err != nil {
 			return fmt.Errorf("read %s: %w", v.key, err)
