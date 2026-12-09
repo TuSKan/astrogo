@@ -42,8 +42,8 @@ func TestDifference(t *testing.T) {
 	exposure := unit.Days(exposureDays)
 
 	img, err := Difference(boxStamp(8), exposure, testEphemeris)
-	if err != nil || !slices.Equal(img.Cycles, []int{0, 1, 2}) {
-		t.Fatalf("cycles = %v (%v), want [0 1 2]", img.Cycles, err)
+	if err != nil || !slices.Equal(img.Cycles, []int{0, 1, 2}) || img.Rows != 1 || img.Columns != 2 {
+		t.Fatalf("cycles = %v on %d × %d pixels (%v), want [0 1 2] on the stamp's 1 × 2", img.Cycles, img.Rows, img.Columns, err)
 	}
 
 	// Noiseless, each event recovers the dip, to the test box's 1e-4, and

@@ -37,8 +37,9 @@ type targetPixels struct {
 	CCDColumn, CCDRow     int
 	TargetRA, TargetDec   angle.Angle
 
-	wcs   *fits.WCS
-	stamp pixel.Stamp
+	wcs     *fits.WCS
+	stamp   pixel.Stamp
+	product *kplr.TargetPixels
 }
 
 // readTPF reads a target pixel file, gzipped or not.
@@ -104,7 +105,7 @@ func (tp *targetPixels) read(px *kplr.TargetPixels) error {
 
 	tp.KIC, tp.Quarter, tp.Channel, tp.Module, tp.Output = px.KeplerID, px.Quarter, px.Channel, px.Module, px.Output
 	tp.Rows, tp.Columns, tp.CCDColumn, tp.CCDRow = px.Rows, px.Columns, px.CCDColumn, px.CCDRow
-	tp.TargetRA, tp.TargetDec, tp.wcs = *px.RA, *px.Dec, px.WCS
+	tp.TargetRA, tp.TargetDec, tp.wcs, tp.product = *px.RA, *px.Dec, px.WCS, px
 	tp.stamp = pixel.Stamp{Rows: px.Rows, Columns: px.Columns}
 
 	for i, t := range px.TimeOffsets {

@@ -14,5 +14,7 @@
 //
 // Times are [unit.Duration] offsets from the product's Origin, the BJD_TDB at
 // which Kepler's barycentric day starts, 2454833, so a light curve goes
-// straight into the timeseries packages.
+// straight into the timeseries packages. [PRF.ForStamp] blends a pixel
+// response function for one target pixel file's stamp, the PRF that
+// timeseries/pixel fits to a difference image.
 package kplr

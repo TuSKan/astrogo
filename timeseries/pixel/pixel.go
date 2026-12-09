@@ -5,7 +5,9 @@
 // centroid test) does. A difference image measures the transit's depth in
 // each pixel of a stamp. The flux-weighted centroid test measures how far the
 // stamp's light centroid moves in transit, and sets that against the shift a
-// dip on each candidate source would give.
+// dip on each candidate source would give. A [PRF] fitted to the difference
+// image weighs each candidate source by how well a dip on it, spread over the
+// pixels as the PRF spreads its light, explains the image.
 //
 // Times are [unit.Duration] offsets from an origin the caller keeps, as in
 // timeseries/vet, whose [vet.Ephemeris] gives the transits, and the package
@@ -23,12 +25,12 @@ import (
 )
 
 var (
-	// ErrInvalidInput reports a stamp, exposure, ephemeris or source position
-	// the measurement cannot use.
+	// ErrInvalidInput reports a stamp, exposure, ephemeris, source position,
+	// difference image or PRF the measurement cannot use.
 	ErrInvalidInput = errors.New("pixel: invalid input")
 
-	// ErrNotMeasured reports a stamp that does not hold the measurement:
-	// too few events, or no pixel to measure.
+	// ErrNotMeasured reports data that does not hold the measurement: too
+	// few events, no pixel to measure, or no offset a PRF fit can find.
 	ErrNotMeasured = errors.New("pixel: not measured")
 )
 

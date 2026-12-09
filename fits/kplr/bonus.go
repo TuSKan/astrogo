@@ -15,7 +15,8 @@ import (
 )
 
 // ErrInvalidProduct reports a file that is not the product a reader reads, or
-// one whose keywords or columns it cannot use.
+// one whose keywords or columns it cannot use, and a [PRF] that cannot serve a
+// stamp.
 var ErrInvalidProduct = errors.New("kplr: invalid product")
 
 // bkjd is the BJD_TDB at which Kepler's barycentric day starts.
