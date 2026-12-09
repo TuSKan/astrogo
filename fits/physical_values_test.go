@@ -3,7 +3,10 @@ package fits_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io"
 	"math"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -31,8 +34,25 @@ func samePhysical(t *testing.T, name string, got, want []float64) {
 	}
 }
 
-// physicalOfBoth checks the physical values of image i of data, read whole
-// and opened lazily, against want.
+// pixelBox is the box holding only pixel k, in storage order, of an image of
+// extents axes.
+func pixelBox(axes []int64, k int) (lower, upper []int64) {
+	lower = make([]int64, len(axes))
+	upper = make([]int64, len(axes))
+	rest := int64(k)
+
+	for i := len(axes) - 1; i >= 0; i-- {
+		lower[i] = rest % axes[i]
+		upper[i] = lower[i] + 1
+		rest /= axes[i]
+	}
+
+	return lower, upper
+}
+
+// physicalOfBoth checks the physical values of the primary image of data,
+// read whole and opened lazily, against want: the whole image, the box past
+// the first index of its slowest axis, and each pixel's own box.
 func physicalOfBoth(t *testing.T, name string, data []byte, want []float64) {
 	t.Helper()
 
@@ -42,18 +62,40 @@ func physicalOfBoth(t *testing.T, name string, data []byte, want []float64) {
 		how string
 		hdu *fits.ImageHDU
 	}{{"Read", eager}, {"ReadAt", lazy}} {
-		got, err := img.hdu.PhysicalValues()
+		axes := img.hdu.Axes
+		zero := make([]int64, len(axes))
+
+		got, err := img.hdu.PhysicalValues(zero, axes)
 		if err != nil {
 			t.Fatalf("%s, %s: %v", name, img.how, err)
 		}
 
 		samePhysical(t, name+", "+img.how, got, want)
+
+		past := slices.Clone(zero)
+		past[0] = 1
+
+		if got, err = img.hdu.PhysicalValues(past, axes); err != nil {
+			t.Fatalf("%s, %s, past the first index: %v", name, img.how, err)
+		}
+
+		samePhysical(t, name+", "+img.how+", past the first index", got, want[len(want)/int(axes[0]):])
+
+		for k := range want {
+			lower, upper := pixelBox(axes, k)
+
+			if got, err = img.hdu.PhysicalValues(lower, upper); err != nil {
+				t.Fatalf("%s, %s, pixel %d: %v", name, img.how, k, err)
+			}
+
+			samePhysical(t, fmt.Sprintf("%s, %s, pixel %d", name, img.how, k), got, want[k:k+1])
+		}
 	}
 }
 
 // TestPhysicalValues: every BITPIX gives BZERO + BSCALE·stored in storage
-// order, an integer image's BLANK gives NaN, and a floating image's BLANK
-// card is ignored, its own NaN staying NaN.
+// order, over the whole image and over a box, an integer image's BLANK gives
+// NaN, and a floating image's BLANK card is ignored, its own NaN staying NaN.
 func TestPhysicalValues(t *testing.T) {
 	t.Parallel()
 
@@ -94,9 +136,10 @@ func TestPhysicalValues(t *testing.T) {
 }
 
 // TestPhysicalValuesOfUnsignedImages: an unsigned image, stored signed and
-// offset by BZERO = 2^(n-1), has the offset applied once, so the extremes of
-// the stored range read as the extremes of the unsigned one. BLANK is a
-// stored value, and BSCALE scales the stored value.
+// offset by BZERO = 2^(n-1), has the offset applied once, over the whole image
+// and over a box, so the extremes of the stored range read as the extremes of
+// the unsigned one. BLANK is a stored value, and BSCALE scales the stored
+// value.
 func TestPhysicalValuesOfUnsignedImages(t *testing.T) {
 	t.Parallel()
 
@@ -159,7 +202,7 @@ func TestPhysicalValuesOfABuiltImage(t *testing.T) {
 	img := &fits.ImageHDU{Tensor: builtTensor(arrow.PrimitiveTypes.Float32, 3, arrow.Float32Traits.CastToBytes(floats)),
 		Axes: []int64{3}, BZero: 1}
 
-	got, err := img.PhysicalValues()
+	got, err := img.PhysicalValues([]int64{0}, img.Axes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,15 +213,15 @@ func TestPhysicalValuesOfABuiltImage(t *testing.T) {
 	img = &fits.ImageHDU{Tensor: builtTensor(arrow.PrimitiveTypes.Uint16, 3, arrow.Uint16Traits.CastToBytes(unsigned)),
 		Axes: []int64{3}}
 
-	if got, err = img.PhysicalValues(); err != nil {
+	if got, err = img.PhysicalValues([]int64{1}, img.Axes); err != nil {
 		t.Fatal(err)
 	}
 
-	samePhysical(t, "uint16, BZERO 0", got, []float64{0, 40000, 65535})
+	samePhysical(t, "uint16, BZERO 0", got, []float64{40000, 65535})
 }
 
-// TestPhysicalValuesRefusals: an image holding no pixels, and a tensor of a
-// type no FITS image stores, are ErrInvalidSection.
+// TestPhysicalValuesRefusals: an image holding no pixels, a box Section
+// refuses, and a tensor of a type no FITS image stores are ErrInvalidSection.
 func TestPhysicalValuesRefusals(t *testing.T) {
 	t.Parallel()
 
@@ -187,19 +230,52 @@ func TestPhysicalValuesRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	_, lazy := openBoth(t, primaryImage(fits.BitpixInt16, []int{3, 2}, nil, func(i int) float64 { return float64(i) }), 0)
 	int8s := []int8{1, -2}
 
 	for _, tc := range []struct {
-		name string
-		img  *fits.ImageHDU
+		name         string
+		img          *fits.ImageHDU
+		lower, upper []int64
 	}{
-		{"a zero extent", primaryImageOf(t, empty)},
-		{"no tensor", &fits.ImageHDU{Axes: []int64{2}}},
+		{"a zero extent", primaryImageOf(t, empty), []int64{0, 0}, []int64{0, 3}},
+		{"no tensor", &fits.ImageHDU{Axes: []int64{2}}, []int64{0}, []int64{2}},
 		{"int8", &fits.ImageHDU{Tensor: builtTensor(arrow.PrimitiveTypes.Int8, 2, arrow.Int8Traits.CastToBytes(int8s)),
-			Axes: []int64{2}}},
+			Axes: []int64{2}}, []int64{0}, []int64{2}},
+		{"a reversed box", lazy, []int64{1, 2}, []int64{0, 3}},
+		{"a box past the image", lazy, []int64{0, 0}, []int64{2, 4}},
+		{"a box with an axis too few", lazy, []int64{0}, []int64{2}},
 	} {
-		if _, err := tc.img.PhysicalValues(); !errors.Is(err, fits.ErrInvalidSection) {
+		if _, err := tc.img.PhysicalValues(tc.lower, tc.upper); !errors.Is(err, fits.ErrInvalidSection) {
 			t.Errorf("%s: %v, want ErrInvalidSection", tc.name, err)
 		}
 	}
+}
+
+// TestPhysicalValuesOfASourceShorterThanItsSize: a box reaching past the end
+// of a source holding less than ReadAt was told is an error wrapping
+// io.ErrUnexpectedEOF, and a box the source holds is still read.
+func TestPhysicalValuesOfASourceShorterThanItsSize(t *testing.T) {
+	t.Parallel()
+
+	data := primaryImage(fits.BitpixInt16, []int{7, 5, 3}, []string{card("BZERO", "1")},
+		func(i int) float64 { return float64(i) })
+
+	file, err := fits.ReadAt(bytes.NewReader(data[:fits.BlockSize+100]), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	img := primaryImageOf(t, file)
+
+	if _, err := img.PhysicalValues([]int64{0, 0, 0}, img.Axes); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("a box past the source's end: err %v, want io.ErrUnexpectedEOF", err)
+	}
+
+	got, err := img.PhysicalValues([]int64{0, 0, 0}, []int64{1, 1, 7})
+	if err != nil {
+		t.Fatalf("a box the source holds: %v", err)
+	}
+
+	samePhysical(t, "the first row", got, []float64{1, 2, 3, 4, 5, 6, 7})
 }

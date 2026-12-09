@@ -17,9 +17,10 @@ import (
 // Section returns the pixels of the box [lower, upper) of the image: on axis
 // i, the indices from lower[i] up to but not including upper[i], counted from
 // zero in the order of Axes, slowest-varying first. The tensor has the box's
-// shape, and the element type and stored values Tensor has for the same
-// pixels; BSCALE, BZERO and BLANK apply to it as they apply to Tensor, through
-// [ImageHDU.PhysicalValue].
+// shape, and the element type and values Tensor has for the same pixels: the
+// values the file stores, except that an unsigned image's are of the unsigned
+// type with BZERO added back. [ImageHDU.PhysicalValues] applies BSCALE, BZERO
+// and BLANK to a box.
 //
 // An image read by [ReadAt] or [OpenMmap] reads only the bytes the box covers,
 // one read per contiguous run of it, so a box spanning whole rows is fewer and

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -305,33 +304,6 @@ func TestSectionHoldsWhatTheWholeImageHolds(t *testing.T) {
 				sec.Release()
 			}
 		}
-	}
-}
-
-// TestSectionOfABlankPixelIsUndefined: BLANK applies to a section's pixels as
-// it does to the image's, through PhysicalValue.
-func TestSectionOfABlankPixelIsUndefined(t *testing.T) {
-	t.Parallel()
-
-	data := primaryImage(fits.BitpixInt16, []int{3, 2}, []string{card("BLANK", "-7"), card("BSCALE", "2")},
-		func(i int) float64 { return []float64{1, -7, 3, 4, 5, 6}[i] })
-
-	_, lazy := openBoth(t, data, 0)
-
-	sec, err := lazy.Section([]int64{0, 0}, []int64{1, 3})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sec.Release()
-
-	values := int16s(t, sec).Int16Values()
-
-	if got := lazy.PhysicalValue(float64(values[1])); !math.IsNaN(got) {
-		t.Errorf("the BLANK pixel's physical value is %v, want NaN", got)
-	}
-
-	if got := lazy.PhysicalValue(float64(values[2])); got != 6 {
-		t.Errorf("pixel 2's physical value is %v, want 2 × 3", got)
 	}
 }
 

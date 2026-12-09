@@ -139,8 +139,9 @@ func TestReadImage_BScaleBZero(t *testing.T) {
 	testutil.AssertEqual(t, "BZero", img.BZero, 100.0)
 
 	// physical = 100.0 + 2.5 * 10 = 125.0
-	physical := img.PhysicalValue(10.0)
-	testutil.AssertNear(t, "PhysicalValue", physical, 125.0, 1e-10)
+	physical, err := img.PhysicalValues([]int64{0}, img.Axes)
+	testutil.AssertNoError(t, err)
+	testutil.AssertNear(t, "PhysicalValues", physical[0], 125.0, 1e-10)
 }
 
 func TestReadImage_Blank(t *testing.T) {
@@ -161,10 +162,12 @@ func TestReadImage_Blank(t *testing.T) {
 	testutil.AssertEqual(t, "HasBlank", img.HasBlank, true)
 	testutil.AssertEqual(t, "Blank", img.Blank, int64(-32768))
 
-	// BLANK value should return NaN
-	physical := img.PhysicalValue(-32768.0)
-	if !math.IsNaN(physical) {
-		t.Errorf("expected NaN for BLANK pixel, got %f", physical)
+	// The stored BLANK reads as NaN, though the unsigned tensor holds 0.
+	physical, err := img.PhysicalValues([]int64{0}, img.Axes)
+	testutil.AssertNoError(t, err)
+
+	if !math.IsNaN(physical[0]) {
+		t.Errorf("expected NaN for BLANK pixel, got %f", physical[0])
 	}
 }
 
