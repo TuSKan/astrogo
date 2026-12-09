@@ -1,6 +1,6 @@
 # PlanetHunt TESS and Kepler light-curve search
 
-This example is unrelated to [Planethunt](https://github.com/Kuberwastaken/planethunt), an independent transit-search project; the two share only a name, and a comparison between them is under way ([#1275](https://github.com/TuSKan/astrogo/issues/1275)). The search, the timing fit and the fixed-ephemeris vetting live in astrogo's `timeseries/bls`, `timeseries/transit` and `timeseries/vet` packages. This example adds the TESS and Kepler product handling, the trial grid and the reports.
+This example is unrelated to [Planethunt](https://github.com/Kuberwastaken/planethunt), an independent transit-search project; the two share only a name, and a comparison between them is under way ([#1275](https://github.com/TuSKan/astrogo/issues/1275)). The search, the timing fit, the fixed-ephemeris vetting and the pixel-level localization live in astrogo's `timeseries/bls`, `timeseries/transit`, `timeseries/vet` and `timeseries/pixel` packages, over the light curve and ephemeris that package `timeseries` defines, and `fits/tess` and `fits/kplr` read the mission products. This example adds the choices a pipeline makes: which rows and quarters to keep, the detrending, the holdout split, the trial grid and its aliases, the Gaia neighbors, and the reports. Every file it reads may be plain or gzipped.
 
 Run the fixed version 1 search on a cached TESS SPOC light-curve FITS file. From the astrogo repository root:
 

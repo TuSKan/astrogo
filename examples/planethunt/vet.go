@@ -86,7 +86,7 @@ func eventsIn(events []vet.Event, qs []int) []vet.Event {
 // vetRows measures one extraction's usable rows, normalized and sorted by
 // time, at the ephemeris e.
 func vetRows(name string, rows []sample, exposure unit.Duration, e ephemeris) (vetExtraction, error) {
-	r, err := vet.Vet(lightCurve(rows), exposure, vetEphemeris(e), vetControls)
+	r, err := vet.Vet(lightCurve(rows, 0), exposure, e.offsets(), vetControls)
 	if err != nil {
 		return vetExtraction{}, fmt.Errorf("vet %s: %w", name, err)
 	}
