@@ -54,8 +54,8 @@ func vetTables(even, secondary float64, seed uint64) []kbonusTable {
 				depth = .01
 			}
 
-			dip := depth*boxFraction(math.Remainder(tm-201, 3.3), 3./24) +
-				secondary*boxFraction(math.Remainder(tm-201-1.65, 3.3), 3./24)
+			dip := depth*boxFraction(math.Remainder(tm-201, 3.3)) +
+				secondary*boxFraction(math.Remainder(tm-201-1.65, 3.3))
 
 			table.rows = append(table.rows, kbonusRow{Time: tm, Cadence: int32(10000*(q+1) + i),
 				Flux: scale * (1 - dip + 1e-3*rng.NormFloat64()), FluxErr: scale * 1e-3,

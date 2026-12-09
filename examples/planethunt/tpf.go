@@ -7,14 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
-	"slices"
 
 	"github.com/TuSKan/astrogo/angle"
 	"github.com/TuSKan/astrogo/fits"
 	"github.com/TuSKan/astrogo/fits/kplr"
+	"github.com/TuSKan/astrogo/timeseries/pixel"
+	"github.com/TuSKan/astrogo/unit"
 )
 
 // errTPF reports a target pixel file that lacks what the localize command
@@ -22,9 +22,9 @@ import (
 var errTPF = errors.New("invalid Kepler target pixel file")
 
 // targetPixels is one quarter of a Kepler long-cadence target pixel file, as
-// fits/kplr reads it: each pixel's calibrated flux and error at every
-// exposure with a finite time and no quality flag, where the stamp lies on
-// the CCD, and the stamp's WCS. Pixels are numbered row by row, k =
+// fits/kplr reads it: the stamp's pixels at every exposure with a finite time
+// and no quality flag, their times as offsets from BTJD 0, where the stamp
+// lies on the CCD, and the stamp's WCS. Pixels are numbered row by row, k =
 // row·Columns + column. CCDColumn and CCDRow are the CCD column and row of
 // pixel (0, 0), the aperture image's CRVAL1P and CRVAL2P, and TargetRA and
 // TargetDec the target's position, RA_OBJ and DEC_OBJ. Module and Output are
@@ -37,9 +37,8 @@ type targetPixels struct {
 	CCDColumn, CCDRow     int
 	TargetRA, TargetDec   angle.Angle
 
-	wcs         *fits.WCS
-	times       []float64
-	flux, sigma [][]float64
+	wcs   *fits.WCS
+	stamp pixel.Stamp
 }
 
 // readTPF reads a target pixel file, gzipped or not.
@@ -96,7 +95,8 @@ func gunzip(raw []byte) ([]byte, error) {
 }
 
 // read keeps the exposures with a finite time and no quality flag, their
-// times in BTJD. The localize command needs the target's position.
+// times moved to BTJD's origin. The localize command needs the target's
+// position.
 func (tp *targetPixels) read(px *kplr.TargetPixels) error {
 	if px.RA == nil || px.Dec == nil {
 		return fmt.Errorf("%w: no RA_OBJ and DEC_OBJ", errTPF)
@@ -105,16 +105,17 @@ func (tp *targetPixels) read(px *kplr.TargetPixels) error {
 	tp.KIC, tp.Quarter, tp.Channel, tp.Module, tp.Output = px.KeplerID, px.Quarter, px.Channel, px.Module, px.Output
 	tp.Rows, tp.Columns, tp.CCDColumn, tp.CCDRow = px.Rows, px.Columns, px.CCDColumn, px.CCDRow
 	tp.TargetRA, tp.TargetDec, tp.wcs = *px.RA, *px.Dec, px.WCS
+	tp.stamp = pixel.Stamp{Rows: px.Rows, Columns: px.Columns}
 
 	for i, t := range px.TimeOffsets {
-		if days := t.Days(); finite(days) && px.Quality[i] == 0 {
-			tp.times = append(tp.times, days+bkjdToBTJD)
-			tp.flux = append(tp.flux, px.Flux[i])
-			tp.sigma = append(tp.sigma, px.FluxSigma[i])
+		if finite(float64(t)) && px.Quality[i] == 0 {
+			tp.stamp.TimeOffsets = append(tp.stamp.TimeOffsets, t+unit.Days(bkjdToBTJD))
+			tp.stamp.Flux = append(tp.stamp.Flux, px.Flux[i])
+			tp.stamp.FluxSigma = append(tp.stamp.FluxSigma, px.FluxSigma[i])
 		}
 	}
 
-	if len(tp.times) == 0 {
+	if len(tp.stamp.TimeOffsets) == 0 {
 		return fmt.Errorf("%w: no exposure without a quality flag", errTPF)
 	}
 
@@ -153,23 +154,8 @@ func (v pixelValues) MarshalJSON() ([]byte, error) {
 	return b, nil
 }
 
-func nanPixels(n int) pixelValues {
-	v := make(pixelValues, n)
-	for k := range v {
-		v[k] = math.NaN()
-	}
-
-	return v
-}
-
-// differenceImage is one quarter's transit depth in each pixel, as
-// Planethunt measures it. Each predicted transit is fitted pixel by pixel,
-// and the events are combined by inverse variance. Sigma is the larger of
-// the formal error and the cluster-robust one.
-//
-// Mean is each pixel's median flux, and PointNoise its median error, at
-// least 1 e-/s. Valid marks a pixel measured in more than 90% of the
-// exposures that has a finite depth and a positive error.
+// differenceImage is a quarter's difference image as the report writes it:
+// timeseries/pixel's, with null for a pixel that has no value.
 type differenceImage struct {
 	Cycles                              []int
 	Difference, Sigma, Mean, PointNoise pixelValues
@@ -178,269 +164,14 @@ type differenceImage struct {
 	EventDepths, EventSigmas            []pixelValues
 }
 
-// differenceImageOf fits each predicted transit with at least 15 exposures
-// within 0.4 day of its midpoint, two of them overlapping the box and four
-// each more than a duration before and after it. In each pixel measured in
-// more than 90% of the exposures, it fits the event's finite exposures with
-// a positive error, if there are at least 12, with [boxDepth]: a line over
-// the window plus the box, each error raised to the pixel's point-to-point
-// scatter, 1.4826·MAD of successive differences over √2. A quarter needs two
-// events.
-func differenceImageOf(tp targetPixels, exposure float64, e ephemeris) (differenceImage, bool) {
-	period, epoch, duration := e.PeriodDays, e.MidBTJD, e.DurationHours/24
-	pixels := tp.Rows * tp.Columns
+func reportDifference(d pixel.DifferenceImage) *differenceImage {
+	img := &differenceImage{Cycles: d.Cycles, Difference: d.Depth, Sigma: d.Sigma, Mean: d.Mean, PointNoise: d.PointNoise,
+		Valid: d.Valid, ValidPixels: d.ValidPixels}
 
-	usable := make([]bool, pixels)
-
-	for k := range usable {
-		measured := 0
-
-		for _, image := range tp.flux {
-			if finite(image[k]) {
-				measured++
-			}
-		}
-
-		usable[k] = float64(measured) > .9*float64(len(tp.flux))
+	for i := range d.EventDepths {
+		img.EventDepths = append(img.EventDepths, d.EventDepths[i])
+		img.EventSigmas = append(img.EventSigmas, d.EventSigmas[i])
 	}
 
-	var cycles []int
-
-	for _, t := range tp.times {
-		if n := int(math.RoundToEven((t - epoch) / period)); !slices.Contains(cycles, n) {
-			cycles = append(cycles, n)
-		}
-	}
-
-	slices.Sort(cycles)
-
-	var img differenceImage
-
-	for _, n := range cycles {
-		depth, sigma, ok := tp.pixelEvent(usable, exposure, epoch+float64(n)*period, duration)
-		if !ok {
-			continue
-		}
-
-		img.Cycles = append(img.Cycles, n)
-		img.EventDepths = append(img.EventDepths, depth)
-		img.EventSigmas = append(img.EventSigmas, sigma)
-	}
-
-	if len(img.Cycles) < 2 {
-		return img, false
-	}
-
-	img.combine(usable)
-	img.Mean, img.PointNoise = nanPixels(pixels), nanPixels(pixels)
-
-	for k := range pixels {
-		var flux, sigma []float64
-
-		for i, image := range tp.flux {
-			if !math.IsNaN(image[k]) {
-				flux = append(flux, image[k])
-			}
-
-			if !math.IsNaN(tp.sigma[i][k]) {
-				sigma = append(sigma, tp.sigma[i][k])
-			}
-		}
-
-		if len(flux) > 0 {
-			img.Mean[k] = median(flux)
-		}
-
-		if len(sigma) > 0 {
-			img.PointNoise[k] = max(median(sigma), 1)
-		}
-	}
-
-	return img, true
-}
-
-// pixelEvent fits one predicted transit in each usable pixel.
-func (tp *targetPixels) pixelEvent(usable []bool, exposure, center, duration float64) (depth, sigma pixelValues, ok bool) {
-	var rows []int
-
-	var x, box []float64
-
-	inBox, before, after := 0, 0, 0
-
-	for i, t := range tp.times {
-		d := t - center
-		if math.Abs(d) >= .4 {
-			continue
-		}
-
-		b := max(0, min(d+exposure/2, duration/2)-max(d-exposure/2, -duration/2)) / exposure
-
-		rows, x, box = append(rows, i), append(x, d), append(box, b)
-
-		if b > 0 {
-			inBox++
-		}
-
-		if d < -duration {
-			before++
-		} else if d > duration {
-			after++
-		}
-	}
-
-	if len(rows) < 15 || inBox < 2 || before < 4 || after < 4 {
-		return nil, nil, false
-	}
-
-	depth, sigma = nanPixels(len(usable)), nanPixels(len(usable))
-
-	for k, use := range usable {
-		if !use {
-			continue
-		}
-
-		var xs, bs, ys, es []float64
-
-		for j, i := range rows {
-			if y, s := tp.flux[i][k], tp.sigma[i][k]; finite(y) && finite(s) && s > 0 {
-				xs, bs, ys, es = append(xs, x[j]), append(bs, box[j]), append(ys, y), append(es, s)
-			}
-		}
-
-		if len(ys) < 12 {
-			continue
-		}
-
-		diffs := make([]float64, len(ys)-1)
-		for j := range diffs {
-			diffs[j] = ys[j+1] - ys[j]
-		}
-
-		if d, s, _, fitted := boxDepth(xs, bs, ys, es, mad(diffs)/math.Sqrt2, .4); fitted {
-			depth[k], sigma[k] = d, s
-		}
-	}
-
-	return depth, sigma, true
-}
-
-// combine weights each pixel's events by inverse variance. The robust error
-// treats the events as independent clusters and divides by N − 1 for all N
-// events, as Planethunt does, including those that did not measure the
-// pixel.
-func (img *differenceImage) combine(usable []bool) {
-	pixels := len(usable)
-	img.Difference, img.Sigma = nanPixels(pixels), nanPixels(pixels)
-	img.Valid = make([]bool, pixels)
-	n := float64(len(img.EventDepths))
-
-	for k := range pixels {
-		var sw, swd float64
-
-		for e, depths := range img.EventDepths {
-			if s := img.EventSigmas[e][k]; !math.IsNaN(depths[k]) && !math.IsNaN(s) {
-				w := 1 / (s * s)
-				sw += w
-				swd += w * depths[k]
-			}
-		}
-
-		mu := swd / sw
-
-		var spread float64
-
-		for e, depths := range img.EventDepths {
-			if s := img.EventSigmas[e][k]; !math.IsNaN(depths[k]) && !math.IsNaN(s) {
-				a := (depths[k] - mu) * (1 / (s * s)) / sw
-				spread += a * a
-			}
-		}
-
-		sigma := max(math.Sqrt(1/sw), math.Sqrt(spread*n/(n-1)))
-		img.Difference[k], img.Sigma[k] = mu, sigma
-
-		img.Valid[k] = usable[k] && finite(mu) && finite(sigma) && sigma > 0
-		if img.Valid[k] {
-			img.ValidPixels++
-		}
-	}
-}
-
-// boxDepth fits flux = c0 + c1·x/window − depth·box by weighted least
-// squares. Each error is raised to at least floor, and a missing or
-// non-positive one is taken as floor. The depth's error is inflated by the
-// reduced χ² when that exceeds one, and a singular fit is refused.
-func boxDepth(x, box, flux, sigma []float64, floor, window float64) (depth, depthSigma, inflation float64, ok bool) {
-	var normal [3][3]float64
-
-	var rhs [3]float64
-
-	w := make([]float64, len(x))
-	for i := range x {
-		s := sigma[i]
-		if !finite(s) || s <= 0 {
-			s = floor
-		}
-
-		s = max(s, floor)
-		w[i] = 1 / (s * s)
-
-		f := [3]float64{1, x[i] / window, -box[i]}
-		for j := range 3 {
-			rhs[j] += w[i] * f[j] * flux[i]
-			for k := range 3 {
-				normal[j][k] += w[i] * f[j] * f[k]
-			}
-		}
-	}
-
-	cov, ok := invert3(normal)
-	if !ok {
-		return 0, 0, 0, false
-	}
-
-	var beta [3]float64
-
-	for j := range 3 {
-		for k := range 3 {
-			beta[j] += cov[j][k] * rhs[k]
-		}
-	}
-
-	var chi2 float64
-
-	for i := range x {
-		res := flux[i] - (beta[0] + beta[1]*x[i]/window - beta[2]*box[i])
-		chi2 += w[i] * res * res
-	}
-
-	inflation = max(1, chi2/float64(max(1, len(x)-3)))
-
-	return beta[2], math.Sqrt(cov[2][2] * inflation), inflation, true
-}
-
-// invert3 inverts a 3×3 matrix by its cofactors, refusing a singular one.
-func invert3(m [3][3]float64) ([3][3]float64, bool) {
-	var inv [3][3]float64
-
-	for i := range 3 {
-		for j := range 3 {
-			a, b := (j+1)%3, (j+2)%3
-			c, d := (i+1)%3, (i+2)%3
-			inv[i][j] = m[a][c]*m[b][d] - m[a][d]*m[b][c]
-		}
-	}
-
-	det := m[0][0]*inv[0][0] + m[0][1]*inv[1][0] + m[0][2]*inv[2][0]
-	if det == 0 || !finite(det) {
-		return inv, false
-	}
-
-	for i := range 3 {
-		for j := range 3 {
-			inv[i][j] /= det
-		}
-	}
-
-	return inv, true
+	return img
 }
