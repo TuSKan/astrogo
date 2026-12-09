@@ -11,21 +11,23 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
-	"strings"
 
+	"github.com/TuSKan/astrogo/angle"
 	"github.com/TuSKan/astrogo/fits"
+	"github.com/TuSKan/astrogo/fits/kplr"
 )
 
+// errTPF reports a target pixel file that lacks what the localize command
+// needs.
 var errTPF = errors.New("invalid Kepler target pixel file")
 
-// targetPixels is one quarter of a Kepler long-cadence target pixel file:
-// each pixel's calibrated flux and error at every exposure with a finite
-// time and no quality flag, where the stamp lies on the CCD, and the
-// stamp's WCS. Pixels are numbered row by row, k = row·Columns + column.
-// CCDColumn and CCDRow are the CCD column and row of pixel (0, 0), the
-// aperture image's CRVAL1P and CRVAL2P, and TargetRA and TargetDec the
-// target's position in degrees, RA_OBJ and DEC_OBJ. Module and Output are
+// targetPixels is one quarter of a Kepler long-cadence target pixel file, as
+// fits/kplr reads it: each pixel's calibrated flux and error at every
+// exposure with a finite time and no quality flag, where the stamp lies on
+// the CCD, and the stamp's WCS. Pixels are numbered row by row, k =
+// row·Columns + column. CCDColumn and CCDRow are the CCD column and row of
+// pixel (0, 0), the aperture image's CRVAL1P and CRVAL2P, and TargetRA and
+// TargetDec the target's position, RA_OBJ and DEC_OBJ. Module and Output are
 // the CCD output the stamp was read from, MODULE and OUTPUT.
 type targetPixels struct {
 	File                  string
@@ -33,7 +35,7 @@ type targetPixels struct {
 	Module, Output        int
 	Rows, Columns         int
 	CCDColumn, CCDRow     int
-	TargetRA, TargetDec   float64
+	TargetRA, TargetDec   angle.Angle
 
 	wcs         *fits.WCS
 	times       []float64
@@ -60,13 +62,14 @@ func readTPF(path string) (targetPixels, error) {
 		return tp, fmt.Errorf("decode %s: %w", tp.File, err)
 	}
 
-	for _, hdu := range file.HDUs {
-		if table, ok := hdu.(*fits.BintableHDU); ok && table.Batch != nil {
-			defer table.Batch.Release()
-		}
+	defer release(file)
+
+	pixels, err := kplr.ReadTargetPixels(file)
+	if err != nil {
+		return tp, fmt.Errorf("%s: %w", tp.File, err)
 	}
 
-	if err := tp.read(file); err != nil {
+	if err := tp.read(pixels); err != nil {
 		return tp, fmt.Errorf("%s: %w", tp.File, err)
 	}
 
@@ -92,124 +95,22 @@ func gunzip(raw []byte) ([]byte, error) {
 	return out, nil
 }
 
-func (tp *targetPixels) read(file *fits.File) error {
-	if len(file.HDUs) < 3 {
-		return fmt.Errorf("%w: expected a primary header, TARGETTABLES and APERTURE", errTPF)
+// read keeps the exposures with a finite time and no quality flag, their
+// times in BTJD. The localize command needs the target's position.
+func (tp *targetPixels) read(px *kplr.TargetPixels) error {
+	if px.RA == nil || px.Dec == nil {
+		return fmt.Errorf("%w: no RA_OBJ and DEC_OBJ", errTPF)
 	}
 
-	primary := file.HDUs[0].Header()
+	tp.KIC, tp.Quarter, tp.Channel, tp.Module, tp.Output = px.KeplerID, px.Quarter, px.Channel, px.Module, px.Output
+	tp.Rows, tp.Columns, tp.CCDColumn, tp.CCDRow = px.Rows, px.Columns, px.CCDColumn, px.CCDRow
+	tp.TargetRA, tp.TargetDec, tp.wcs = *px.RA, *px.Dec, px.WCS
 
-	for key, want := range map[string]string{"TELESCOP": "Kepler", "OBSMODE": "long cadence"} {
-		value, err := primary.GetString(key)
-		if err != nil || strings.TrimSpace(value) != want {
-			return fmt.Errorf("%w: %s: expected %s, got %q", errTPF, key, want, value)
-		}
-	}
-
-	for _, v := range []struct {
-		key string
-		to  *int
-	}{{"KEPLERID", &tp.KIC}, {"QUARTER", &tp.Quarter}, {"CHANNEL", &tp.Channel}, {"MODULE", &tp.Module}, {"OUTPUT", &tp.Output}} {
-		x, err := primary.GetInt(v.key)
-		if err != nil {
-			return fmt.Errorf("read %s: %w", v.key, err)
-		}
-
-		*v.to = x
-	}
-
-	for _, v := range []struct {
-		key string
-		to  *float64
-	}{{"RA_OBJ", &tp.TargetRA}, {"DEC_OBJ", &tp.TargetDec}} {
-		x, err := primary.GetFloat(v.key)
-		if err != nil || !finite(x) {
-			return fmt.Errorf("%w: invalid %s", errTPF, v.key)
-		}
-
-		*v.to = x
-	}
-
-	table, ok := file.HDUs[1].(*fits.BintableHDU)
-	if name, _ := file.HDUs[1].Header().GetString("EXTNAME"); !ok || strings.TrimSpace(name) != "TARGETTABLES" || table.Batch == nil {
-		return fmt.Errorf("%w: the first extension is not the TARGETTABLES table", errTPF)
-	}
-
-	aperture := file.HDUs[2].Header()
-	if name, _ := aperture.GetString("EXTNAME"); strings.TrimSpace(name) != "APERTURE" {
-		return fmt.Errorf("%w: the second extension is not the APERTURE image", errTPF)
-	}
-
-	if err := tp.readAperture(aperture); err != nil {
-		return err
-	}
-
-	return tp.readTable(table)
-}
-
-// readAperture reads the stamp's shape, its place on the CCD and its WCS
-// from the aperture image's header.
-func (tp *targetPixels) readAperture(h *fits.Header) error {
-	for _, v := range []struct {
-		key string
-		to  *int
-	}{{"NAXIS1", &tp.Columns}, {"NAXIS2", &tp.Rows}, {"CRVAL1P", &tp.CCDColumn}, {"CRVAL2P", &tp.CCDRow}} {
-		x, err := h.GetInt(v.key)
-		if err != nil {
-			return fmt.Errorf("read APERTURE %s: %w", v.key, err)
-		}
-
-		*v.to = x
-	}
-
-	if tp.Rows < 1 || tp.Columns < 1 {
-		return fmt.Errorf("%w: an empty stamp", errTPF)
-	}
-
-	wcs, err := fits.ExtractWCS(h)
-	if err != nil {
-		return fmt.Errorf("read the stamp's WCS: %w", err)
-	}
-
-	tp.wcs = wcs
-
-	return nil
-}
-
-// readTable reads the exposures with a finite time and no quality flag.
-func (tp *targetPixels) readTable(table *fits.BintableHDU) error {
-	units := map[string]string{"TIME": "BJD - 2454833", "FLUX": "e-/s", "FLUX_ERR": "e-/s"}
-	for col, want := range units {
-		u, err := table.ColumnUnit(col)
-		if err != nil || u != want {
-			return fmt.Errorf("%w: %s: expected unit %q, got %q", errTPF, col, want, u)
-		}
-	}
-
-	times, err := table.GetFloatColumn("TIME")
-	if err != nil {
-		return fmt.Errorf("read column TIME: %w", err)
-	}
-
-	quality, err := table.GetFloatColumn("QUALITY")
-	if err != nil {
-		return fmt.Errorf("read column QUALITY: %w", err)
-	}
-
-	images := map[string][][]float64{}
-
-	for _, name := range []string{"FLUX", "FLUX_ERR"} {
-		images[name], err = tp.imageColumn(table, name)
-		if err != nil {
-			return err
-		}
-	}
-
-	for i, t := range times {
-		if finite(t) && quality[i] == 0 {
-			tp.times = append(tp.times, t+bkjdToBTJD)
-			tp.flux = append(tp.flux, images["FLUX"][i])
-			tp.sigma = append(tp.sigma, images["FLUX_ERR"][i])
+	for i, t := range px.TimeOffsets {
+		if days := t.Days(); finite(days) && px.Quality[i] == 0 {
+			tp.times = append(tp.times, days+bkjdToBTJD)
+			tp.flux = append(tp.flux, px.Flux[i])
+			tp.sigma = append(tp.sigma, px.FluxSigma[i])
 		}
 	}
 
@@ -218,52 +119,6 @@ func (tp *targetPixels) readTable(table *fits.BintableHDU) error {
 	}
 
 	return nil
-}
-
-// imageColumn reads a column holding one image of the stamp per row, as
-// float64 with NaN for an undefined pixel. Its TFORMn must be one 32-bit
-// float per pixel of the stamp, and its TDIMn the aperture image's shape,
-// columns first.
-func (tp *targetPixels) imageColumn(table *fits.BintableHDU, name string) ([][]float64, error) {
-	h := table.Header()
-
-	fields, err := h.GetInt("TFIELDS")
-	if err != nil {
-		return nil, fmt.Errorf("read TFIELDS: %w", err)
-	}
-
-	index := -1
-
-	for i := 1; i <= fields; i++ {
-		if s, err := h.GetString("TTYPE" + strconv.Itoa(i)); err == nil && strings.TrimSpace(s) == name {
-			index = i
-
-			break
-		}
-	}
-
-	if index < 0 {
-		return nil, fmt.Errorf("%w: no %s column", errTPF, name)
-	}
-
-	n := strconv.Itoa(index)
-
-	form := strconv.Itoa(tp.Rows*tp.Columns) + "E"
-	if got, err := h.GetString("TFORM" + n); err != nil || strings.TrimSpace(got) != form {
-		return nil, fmt.Errorf("%w: %s: expected TFORM %s, got %q", errTPF, name, form, got)
-	}
-
-	dim := fmt.Sprintf("(%d,%d)", tp.Columns, tp.Rows)
-	if got, err := h.GetString("TDIM" + n); err != nil || strings.ReplaceAll(got, " ", "") != dim {
-		return nil, fmt.Errorf("%w: %s: expected TDIM %s, got %q", errTPF, name, dim, got)
-	}
-
-	images, err := table.GetFloatVectorColumn(name)
-	if err != nil {
-		return nil, fmt.Errorf("read column %s: %w", name, err)
-	}
-
-	return images, nil
 }
 
 // pixel returns the 0-based column and row of a position in degrees, as

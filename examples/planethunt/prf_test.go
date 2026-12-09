@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/TuSKan/astrogo/fits/kplr"
 )
 
 // TestBicubicReproducesBicubics: an interpolating spline with FITPACK's
@@ -141,7 +143,7 @@ var prfCorners = [5][2]float64{{11.99, 19.99}, {11.99, 1042.99}, {1110.99, 1042.
 // point i, j holding value(k, u, v) at u rows and v columns from the
 // grid's center.
 func newPRFFixture(rows, cols int, step [2]float64, value func(k int, u, v float64) float64) prfFixture {
-	f := prfFixture{primary: [][2]string{{"MODULE", "3"}, {"OUTPUT", "2"}, {"CHANNEL", "6"}}, rows: rows, cols: cols}
+	f := prfFixture{primary: [][2]string{{"MODULE", "3"}, {"OUTPUT", "2"}, {"CHANNEL", "6"}, {"TELESCOP", "'Kepler'"}}, rows: rows, cols: cols}
 
 	for k := range f.images {
 		f.images[k] = [][2]string{{"CRVAL1P", fmt.Sprint(prfCorners[k][0])}, {"CRVAL2P", fmt.Sprint(prfCorners[k][1])},
@@ -219,11 +221,13 @@ func writePRF(t *testing.T, dir string, f prfFixture, gzipped bool) {
 func fixtureCalibration(f prfFixture, step [2]float64) *prfCalibration {
 	c := &prfCalibration{File: prfName(3, 2), Module: 3, Output: 2, Channel: 6, Rows: f.rows, Columns: f.cols, Step: step}
 
-	for k := range c.images {
-		c.images[k] = prfImage{column: prfCorners[k][0], row: prfCorners[k][1], values: make([]float64, len(f.values[k]))}
+	for k := range f.values {
+		img := kplr.PRFImage{Column: prfCorners[k][0], Row: prfCorners[k][1], Values: make([]float64, len(f.values[k]))}
 		for i, v := range f.values[k] {
-			c.images[k].values[i] = float64(v)
+			img.Values[i] = float64(v)
 		}
+
+		c.images = append(c.images, img)
 	}
 
 	return c
@@ -256,49 +260,43 @@ func TestReadPRF(t *testing.T) {
 			t.Errorf("gzipped %v: %+v", gzipped, c)
 		}
 
+		if len(c.images) != 5 {
+			t.Fatalf("gzipped %v: %d images, want 5", gzipped, len(c.images))
+		}
+
 		for k, img := range c.images {
-			if img.column != prfCorners[k][0] || img.row != prfCorners[k][1] || len(img.values) != 41*51 ||
-				img.values[20*51+25+k] != float64(f.values[k][20*51+25+k]) {
-				t.Errorf("gzipped %v: image %d at %g, %g", gzipped, k, img.column, img.row)
+			if img.Column != prfCorners[k][0] || img.Row != prfCorners[k][1] || len(img.Values) != 41*51 ||
+				img.Values[20*51+25+k] != float64(f.values[k][20*51+25+k]) {
+				t.Errorf("gzipped %v: image %d at %g, %g", gzipped, k, img.Column, img.Row)
 			}
 		}
 	}
 }
 
+// TestReadPRFRefusals: a file for another output than the stamp's is
+// refused here, and what fits/kplr refuses comes back as its error.
 func TestReadPRFRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		change func(*prfFixture)
+		want   error
 	}{
-		{"another module", func(f *prfFixture) { f.primary[0][1] = "4" }},
-		{"no CHANNEL", func(f *prfFixture) { f.primary = f.primary[:2] }},
-		{"no CRVAL2P", func(f *prfFixture) { f.images[3] = slices.Delete(f.images[3], 1, 2) }},
-		{"a zero step", func(f *prfFixture) { f.images[0][2][1] = "0" }},
-		{"another step", func(f *prfFixture) { f.images[4][3][1] = "0.3" }},
-		{"a NaN pixel", func(f *prfFixture) { f.values[2][7] = float32(math.NaN()) }},
+		{"another module", func(f *prfFixture) { f.primary[0][1] = "4" }, errPRF},
+		{"another channel", func(f *prfFixture) { f.primary[2][1] = "7" }, errPRF},
+		{"a NaN pixel", func(f *prfFixture) { f.values[2][7] = float32(math.NaN()) }, kplr.ErrInvalidProduct},
 	} {
 		dir := t.TempDir()
 		f := newPRFFixture(9, 11, [2]float64{.5, .5}, skewedPRF)
 		tc.change(&f)
 		writePRF(t, dir, f, false)
 
-		if _, err := readPRF(dir, 3, 2, 6); !errors.Is(err, errPRF) {
-			t.Errorf("%s: %v, want errPRF", tc.name, err)
+		if _, err := readPRF(dir, 3, 2, 6); !errors.Is(err, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.name, err, tc.want)
 		}
 	}
 
 	if _, err := readPRF(t.TempDir(), 3, 2, 6); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("no file: %v", err)
-	}
-
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, prfName(3, 2)), []byte(fitsHeader([][2]string{{"SIMPLE", "T"}, {"BITPIX", "8"},
-		{"NAXIS", "0"}, {"MODULE", "3"}, {"OUTPUT", "2"}, {"CHANNEL", "6"}})), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := readPRF(dir, 3, 2, 6); !errors.Is(err, errPRF) {
-		t.Errorf("no images: %v", err)
 	}
 }
 
@@ -319,7 +317,7 @@ func TestForStampBlendsTheImages(t *testing.T) {
 		{"a stamp near the fifth image", [2]int{546, 509}, [2]int{7, 5}, prfCorners[4]},
 		{"a stamp centered on the fifth image", [2]int{546, 509}, [2]int{7, 5}, [2]float64{549.5, 511.5}},
 	} {
-		c.images[4].column, c.images[4].row = tc.fifth[0], tc.fifth[1]
+		c.images[4].Column, c.images[4].Row = tc.fifth[0], tc.fifth[1]
 		corners := prfCorners
 		corners[4] = tc.fifth
 
@@ -337,7 +335,7 @@ func TestForStampBlendsTheImages(t *testing.T) {
 
 		for k, img := range c.images {
 			w := 1 / max(math.Hypot(column-corners[k][0], row-corners[k][1]), 1e-6)
-			for i, v := range img.values {
+			for i, v := range img.Values {
 				blend[i] += w * v
 			}
 		}

@@ -11,6 +11,7 @@ import (
 	"sort"
 
 	"github.com/TuSKan/astrogo/fits"
+	"github.com/TuSKan/astrogo/fits/kplr"
 )
 
 var errPRF = errors.New("invalid Kepler PRF")
@@ -238,22 +239,16 @@ func prfName(module, output int) string {
 	return fmt.Sprintf("kplr%02d.%d_2011265_prf.fits", module, output)
 }
 
-// prfImage is one of a PRF file's five images, measured with the PRF at CCD
-// column and row CRVAL1P and CRVAL2P, its values row by row.
-type prfImage struct {
-	column, row float64
-	values      []float64
-}
-
-// prfCalibration is a module output's pixel response function: five images
-// on one grid of Rows × Columns, Step CCD pixels apart in each, measured
-// near the output's four corners and its center.
+// prfCalibration is a module output's pixel response function, as fits/kplr
+// reads it: images on one grid of Rows × Columns, Step CCD pixels apart in
+// each, columns first, measured near the output's four corners and its
+// center.
 type prfCalibration struct {
 	File                    string
 	Module, Output, Channel int
 	Rows, Columns           int
 	Step                    [2]float64
-	images                  [5]prfImage
+	images                  []kplr.PRFImage
 }
 
 // readPRF reads the PRF of a module's output from dir, gzipped or not, and
@@ -277,79 +272,23 @@ func readPRF(dir string, module, output, channel int) (*prfCalibration, error) {
 		return nil, fmt.Errorf("decode %s: %w", c.File, err)
 	}
 
-	if err := c.read(file); err != nil {
+	p, err := kplr.ReadPRF(file)
+	if err != nil {
 		return nil, fmt.Errorf("%s: %w", c.File, err)
 	}
 
+	for _, v := range []struct {
+		key       string
+		got, want int
+	}{{"MODULE", p.Module, module}, {"OUTPUT", p.Output, output}, {"CHANNEL", p.Channel, channel}} {
+		if v.got != v.want {
+			return nil, fmt.Errorf("%s: %w: %s is %d, the target pixel file's is %d", c.File, errPRF, v.key, v.got, v.want)
+		}
+	}
+
+	c.Rows, c.Columns, c.Step, c.images = p.Rows, p.Columns, [2]float64{p.ColumnStep, p.RowStep}, p.Images
+
 	return c, nil
-}
-
-func (c *prfCalibration) read(file *fits.File) error {
-	if len(file.HDUs) < 6 {
-		return fmt.Errorf("%w: %d HDUs, expected a primary header and five images", errPRF, len(file.HDUs))
-	}
-
-	primary := file.HDUs[0].Header()
-
-	for key, want := range map[string]int{"MODULE": c.Module, "OUTPUT": c.Output, "CHANNEL": c.Channel} {
-		got, err := primary.GetInt(key)
-		if err != nil || got != want {
-			return fmt.Errorf("%w: %s is %d, the target pixel file's is %d", errPRF, key, got, want)
-		}
-	}
-
-	for k := range c.images {
-		if err := c.readImage(k, file.HDUs[k+1]); err != nil {
-			return fmt.Errorf("image %d: %w", k+1, err)
-		}
-	}
-
-	return nil
-}
-
-// readImage reads image k, which must share the first image's grid.
-func (c *prfCalibration) readImage(k int, hdu fits.HDU) error {
-	img, ok := hdu.(*fits.ImageHDU)
-	if !ok || len(img.Axes) != 2 {
-		return fmt.Errorf("%w: not a two-dimensional image", errPRF)
-	}
-
-	h := img.Header()
-	keys := map[string]float64{}
-
-	for _, key := range []string{"CRVAL1P", "CRVAL2P", "CDELT1P", "CDELT2P"} {
-		v, err := h.GetFloat(key)
-		if err != nil || !finite(v) {
-			return fmt.Errorf("%w: invalid %s", errPRF, key)
-		}
-
-		keys[key] = v
-	}
-
-	rows, cols, step := int(img.Axes[0]), int(img.Axes[1]), [2]float64{keys["CDELT1P"], keys["CDELT2P"]}
-	if step[0] <= 0 || step[1] <= 0 {
-		return fmt.Errorf("%w: a step of %g × %g pixels", errPRF, step[0], step[1])
-	}
-
-	if k == 0 {
-		c.Rows, c.Columns, c.Step = rows, cols, step
-	} else if rows != c.Rows || cols != c.Columns || step != c.Step {
-		return fmt.Errorf("%w: a grid of %d × %d by %g × %g, not the first image's %d × %d by %g × %g",
-			errPRF, rows, cols, step[0], step[1], c.Rows, c.Columns, c.Step[0], c.Step[1])
-	}
-
-	values, err := img.PhysicalValues(make([]int64, len(img.Axes)), img.Axes)
-	if err != nil {
-		return fmt.Errorf("read the pixels: %w", err)
-	}
-
-	if slices.ContainsFunc(values, notFinite) {
-		return fmt.Errorf("%w: a pixel is not finite", errPRF)
-	}
-
-	c.images[k] = prfImage{column: keys["CRVAL1P"], row: keys["CRVAL2P"], values: values}
-
-	return nil
 }
 
 // stampPRF is the PRF for one stamp, Rows × Columns pixels.
@@ -369,10 +308,10 @@ func (c *prfCalibration) forStamp(tp targetPixels) (stampPRF, error) {
 	blend := make([]float64, c.Rows*c.Columns)
 
 	for _, img := range c.images {
-		d := math.Sqrt((column-img.column)*(column-img.column) + (row-img.row)*(row-img.row))
+		d := math.Sqrt((column-img.Column)*(column-img.Column) + (row-img.Row)*(row-img.Row))
 		d = max(d, 1e-6)
 
-		for k, v := range img.values {
+		for k, v := range img.Values {
 			blend[k] += v / d
 		}
 	}

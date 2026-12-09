@@ -190,7 +190,7 @@ func gaiaNeighbors(ctx context.Context, gaia resolve.ConeSearcher, p keplerProdu
 		return nil, fmt.Errorf("%w: %s is not among the %d sources within %.0f″ of the star", errNeighbors, p.GaiaID, len(found), neighborRadius.Arcseconds())
 	}
 
-	targetAt := coord.NewICRS(angle.Deg(tp.TargetRA), angle.Deg(tp.TargetDec))
+	targetAt := coord.NewICRS(tp.TargetRA, tp.TargetDec)
 	target, nearest := -1, targetMatch.Degrees()
 	neighbors := make([]neighbor, len(found))
 
