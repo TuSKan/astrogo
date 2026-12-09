@@ -1,7 +1,6 @@
 package horizons
 
 import (
-	"bufio"
 	"regexp"
 	"strings"
 
@@ -239,7 +238,8 @@ func parseSmallBodyIndexTable(data string) ([]resolve.Target, bool) {
 // readTable reads the first table in data: a header line, a separator line
 // of one dash run per column, and the rows below it up to the first blank
 // line. It returns the header and each row split into one trimmed cell per
-// column, and found is false when data has no separator line.
+// column, and found is false when data has no separator line. A line of
+// any length is read whole, so a long row neither ends the table nor is cut.
 //
 // A cell runs from the start of its column's dashes to the start of the
 // next column's, not to the end of its own dashes. Horizons lets a long
@@ -249,15 +249,13 @@ func parseSmallBodyIndexTable(data string) ([]resolve.Target, bool) {
 // cell starts at the line's beginning, since IDs are right-aligned, and the
 // last runs to the line's end.
 func readTable(data string) (header []string, rows [][]string, found bool) {
-	scanner := bufio.NewScanner(strings.NewReader(data))
-
 	var (
 		previous string
 		starts   []int
 	)
 
-	for scanner.Scan() {
-		line := scanner.Text()
+	for line := range strings.Lines(data) {
+		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 
 		if starts == nil {
 			if isSeparator(line) {

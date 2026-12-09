@@ -1,6 +1,7 @@
 package horizons
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"os"
@@ -224,6 +225,57 @@ func TestSearchRanksTheWholeTable(t *testing.T) {
 			testutil.AssertNoError(t, err)
 			testutil.AssertEqual(t, "Resolve ID", best.ID, tt.want)
 		})
+	}
+}
+
+// TestLongLineDoesNotEndTheTable: a row longer than a bufio.Scanner token
+// once ended the table there without an error, dropping every row after it.
+func TestLongLineDoesNotEndTheTable(t *testing.T) {
+	result := readFixture(t, "iss.txt")
+
+	const row = "      807  Larissa                                         NVII                 \n"
+	if strings.Count(result, row) != 1 {
+		t.Fatalf("fixture iss.txt does not contain %q exactly once", row)
+	}
+
+	long := strings.Replace(result, row, strings.TrimSuffix(row, "\n")+strings.Repeat(" ", bufio.MaxScanTokenSize)+"\n", 1)
+	got := resolveAll(t, "ISS", long)
+
+	if want := statedMatches(t, result); len(got) != want {
+		t.Fatalf("read %d rows, Horizons lists %d", len(got), want)
+	}
+
+	larissa := findID(t, got, "807")
+	testutil.AssertEqual(t, "807 Name", larissa.Name, "Larissa")
+
+	if !slices.Equal(larissa.Aliases, []string{"NVII"}) {
+		t.Errorf("807 Aliases = %q, want [NVII]", larissa.Aliases)
+	}
+
+	testutil.AssertEqual(t, "Psyche Name", findID(t, got, "2000016").Name, "Psyche (mission target)")
+}
+
+// TestCRLFTableReadsAsLF: a table whose lines end in "\r\n" reads as the
+// same table with "\n", since a separator line ending in "\r" is otherwise
+// no separator.
+func TestCRLFTableReadsAsLF(t *testing.T) {
+	result := readFixture(t, "iss.txt")
+	if strings.Contains(result, "\r") {
+		t.Fatal("fixture iss.txt already holds a carriage return")
+	}
+
+	want := resolveAll(t, "ISS", result)
+	got := resolveAll(t, "ISS", strings.ReplaceAll(result, "\n", "\r\n"))
+
+	if len(got) != len(want) {
+		t.Fatalf("read %d rows with CRLF, %d with LF", len(got), len(want))
+	}
+
+	for i := range want {
+		if got[i].ID != want[i].ID || got[i].Name != want[i].Name || got[i].Designation != want[i].Designation ||
+			!slices.Equal(got[i].Aliases, want[i].Aliases) {
+			t.Errorf("row %d with CRLF = %+v, want %+v", i, got[i], want[i])
+		}
 	}
 }
 

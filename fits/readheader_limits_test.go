@@ -20,10 +20,12 @@ func distinctCards(t *testing.T, n int, trailer string) []byte {
 
 	for i := range n {
 		card := fmt.Sprintf("K%07d= %20d / filler", i, i)
-		b.WriteString(card + strings.Repeat(" ", CardSize-len(card)))
+		b.WriteString(card)
+		b.WriteString(strings.Repeat(" ", CardSize-len(card)))
 	}
 
-	b.WriteString(trailer + strings.Repeat(" ", CardSize-len(trailer)))
+	b.WriteString(trailer)
+	b.WriteString(strings.Repeat(" ", CardSize-len(trailer)))
 
 	out := b.String()
 	if pad := len(out) % BlockSize; pad != 0 {
@@ -78,7 +80,8 @@ func TestBlankPaddingDoesNotCountAsCards(t *testing.T) {
 	var b strings.Builder
 
 	b.WriteString(strings.Repeat(" ", blanks))
-	b.WriteString("END" + strings.Repeat(" ", CardSize-3))
+	b.WriteString("END")
+	b.WriteString(strings.Repeat(" ", CardSize-3))
 
 	out := b.String()
 	if pad := len(out) % BlockSize; pad != 0 {

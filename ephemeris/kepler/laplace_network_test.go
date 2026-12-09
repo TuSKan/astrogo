@@ -97,6 +97,10 @@ func jovicentric(t *testing.T, naif int, startTDB, stopTDB, step string) map[flo
 		out[jd] = vector.V3(v[0], v[1], v[2])
 	}
 
+	if err := sc.Err(); err != nil {
+		t.Fatalf("read Horizons vectors: %v", err)
+	}
+
 	return out
 }
 

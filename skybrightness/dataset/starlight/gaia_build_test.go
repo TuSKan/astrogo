@@ -59,7 +59,8 @@ func fakeArchive(
 		b.WriteString("hpx,n,ncolour")
 
 		for _, band := range bands {
-			b.WriteString("," + strings.ToLower(columnName(band)))
+			b.WriteByte(',')
+			b.WriteString(strings.ToLower(columnName(band)))
 		}
 
 		b.WriteString("\n")
@@ -72,7 +73,8 @@ func fakeArchive(
 				fmt.Fprintf(&b, "%d,10,10", pixel)
 
 				for range bands {
-					b.WriteString("," + flux(pixel))
+					b.WriteByte(',')
+					b.WriteString(flux(pixel))
 				}
 
 				b.WriteString("\n")

@@ -30,7 +30,8 @@ func header(cards ...string) []byte {
 	var b bytes.Buffer
 
 	for _, c := range append(cards, "END") {
-		b.WriteString(c + strings.Repeat(" ", fits.CardSize-len(c)))
+		b.WriteString(c)
+		b.WriteString(strings.Repeat(" ", fits.CardSize-len(c)))
 	}
 
 	padBlock(&b)

@@ -389,6 +389,10 @@ func parseHorizonsRows(t *testing.T, what, text string, jds []string, width int)
 		rows = append(rows, row)
 	}
 
+	if err := sc.Err(); err != nil {
+		t.Fatalf("Horizons, %s: read response: %v", what, err)
+	}
+
 	if len(rows) != len(jds) {
 		t.Fatalf("Horizons, %s: %d rows for %d times\n%s", what, len(rows), len(jds), text[:min(len(text), 2000)])
 	}

@@ -105,11 +105,10 @@ func leakCheck(code int, probe func() (string, error)) int {
 	}
 
 	if leaked != "" {
-		_, _ = os.Stderr.WriteString("the runtime proved these goroutines leaked:\n" +
-			leaked +
-			"\nEach is blocked on something nothing else can reach, so it can never " +
-			"resume. Something started work and did not wait for it, or a client was " +
-			"not closed.\n")
+		_, _ = fmt.Fprintf(os.Stderr, "the runtime proved these goroutines leaked:\n%s"+
+			"\nEach is blocked on something nothing else can reach, so it can never "+
+			"resume. Something started work and did not wait for it, or a client was "+
+			"not closed.\n", leaked)
 
 		return 1
 	}

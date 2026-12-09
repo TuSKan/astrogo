@@ -298,7 +298,9 @@ func firstBlock(raw []byte) string {
 			continue
 		}
 
-		b.WriteString("  " + line + "\n")
+		b.WriteString("  ")
+		b.WriteString(line)
+		b.WriteByte('\n')
 	}
 
 	return b.String()

@@ -371,6 +371,10 @@ func modulePath(t *testing.T, root string) string {
 		}
 	}
 
+	if err := s.Err(); err != nil {
+		t.Fatalf("read go.mod: %v", err)
+	}
+
 	t.Fatal("go.mod declares no module")
 
 	return ""

@@ -72,7 +72,8 @@ func writeSPOC(t *testing.T, scale string, cadenceDays float64, rows [][5]float6
 	var columns strings.Builder
 
 	for i, c := range []string{"PDCSAP_FLUX_ERR", "QUALITY", "TIME", "CADENCENO", "PDCSAP_FLUX"} {
-		columns.WriteString(card(fmt.Sprintf("TTYPE%d", i+1), "'"+c+"'") + card(fmt.Sprintf("TFORM%d", i+1), "'D'"))
+		columns.WriteString(card(fmt.Sprintf("TTYPE%d", i+1), "'"+c+"'"))
+		columns.WriteString(card(fmt.Sprintf("TFORM%d", i+1), "'D'"))
 	}
 
 	h += columns.String()
@@ -80,7 +81,8 @@ func writeSPOC(t *testing.T, scale string, cadenceDays float64, rows [][5]float6
 	h += card("TUNIT1", "'e-/s'") + card("TUNIT3", "'BJD - 2457000, days'") + card("TUNIT5", "'e-/s'")
 
 	var data bytes.Buffer
-	data.WriteString(primary + header(h))
+	data.WriteString(primary)
+	data.WriteString(header(h))
 
 	for _, row := range rows {
 		if err := binary.Write(&data, binary.BigEndian, row); err != nil {

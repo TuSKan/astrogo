@@ -57,7 +57,8 @@ func buildFITS(t *testing.T, bitpix int, naxis []int, keys map[string]string, or
 		t.Helper()
 
 		line := fmt.Sprintf("%-8s= %20s", k, v)
-		head.WriteString(line + strings.Repeat(" ", fitsCard-len(line)))
+		head.WriteString(line)
+		head.WriteString(strings.Repeat(" ", fitsCard-len(line)))
 	}
 
 	card("SIMPLE", "T")
@@ -74,7 +75,8 @@ func buildFITS(t *testing.T, bitpix int, naxis []int, keys map[string]string, or
 		}
 	}
 
-	head.WriteString("END" + strings.Repeat(" ", fitsCard-3))
+	head.WriteString("END")
+	head.WriteString(strings.Repeat(" ", fitsCard-3))
 
 	for head.Len()%fitsBlock != 0 {
 		head.WriteString(strings.Repeat(" ", fitsCard))

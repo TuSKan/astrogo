@@ -35,7 +35,11 @@ func voTable(params map[string]string, rows [][2]float64, paramsInTable bool) st
 
 	writeParams := func() {
 		for name, value := range params {
-			b.WriteString(`<PARAM name="` + name + `" value="` + value + `"/>`)
+			b.WriteString(`<PARAM name="`)
+			b.WriteString(name)
+			b.WriteString(`" value="`)
+			b.WriteString(value)
+			b.WriteString(`"/>`)
 		}
 	}
 
@@ -55,7 +59,11 @@ func voTable(params map[string]string, rows [][2]float64, paramsInTable bool) st
 		`<FIELD name="Transmission" datatype="double"/><DATA><TABLEDATA>`)
 
 	for _, r := range rows {
-		b.WriteString(`<TR><TD>` + ftoa(r[0]) + `</TD><TD>` + ftoa(r[1]) + `</TD></TR>`)
+		b.WriteString(`<TR><TD>`)
+		b.WriteString(ftoa(r[0]))
+		b.WriteString(`</TD><TD>`)
+		b.WriteString(ftoa(r[1]))
+		b.WriteString(`</TD></TR>`)
 	}
 
 	b.WriteString(`</TABLEDATA></DATA></TABLE></RESOURCE></VOTABLE>`)
