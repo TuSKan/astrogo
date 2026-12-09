@@ -10,6 +10,64 @@ import (
 	"testing"
 )
 
+// invert3 inverts a 3×3 matrix by its cofactors, refusing a singular one: the
+// normal equations' solution TestWeightedFit checks the QR fit against.
+func invert3(m [3][3]float64) ([3][3]float64, bool) {
+	var inv [3][3]float64
+
+	for i := range 3 {
+		for j := range 3 {
+			a, b := (j+1)%3, (j+2)%3
+			c, d := (i+1)%3, (i+2)%3
+			inv[i][j] = m[a][c]*m[b][d] - m[a][d]*m[b][c]
+		}
+	}
+
+	det := m[0][0]*inv[0][0] + m[0][1]*inv[1][0] + m[0][2]*inv[2][0]
+	if det == 0 || !finite(det) {
+		return inv, false
+	}
+
+	for i := range 3 {
+		for j := range 3 {
+			inv[i][j] /= det
+		}
+	}
+
+	return inv, true
+}
+
+func TestInvert3(t *testing.T) {
+	m := [3][3]float64{{4, 7, 2}, {3, 6, 1}, {2, 5, 3}}
+
+	inv, ok := invert3(m)
+	if !ok {
+		t.Fatal("a regular matrix was refused")
+	}
+
+	for i := range 3 {
+		for j := range 3 {
+			var s float64
+			for k := range 3 {
+				s += m[i][k] * inv[k][j]
+			}
+
+			want := 0.
+			if i == j {
+				want = 1
+			}
+
+			if math.Abs(s-want) > 1e-12 {
+				t.Errorf("(M M⁻¹)[%d][%d] = %v, want %v", i, j, s, want)
+			}
+		}
+	}
+
+	if _, ok := invert3([3][3]float64{{1, 2, 3}, {2, 4, 6}, {1, 1, 1}}); ok {
+		t.Error("a singular matrix was inverted")
+	}
+}
+
 // TestWeightedFit: the QR fit is the weighted normal equations' solution,
 // over the valid rows only, with their inverse for the covariance and the
 // residuals as (model − data)/σ.
@@ -153,7 +211,7 @@ func TestPRFQuarterOfRecoversTheSources(t *testing.T) {
 	scene := func(z [2]float64, target float64) differenceImage {
 		ts := p.template(2.3+z[0], 2.6+z[1])
 		tt := p.template(4.1+z[0], 3.2+z[1])
-		img := differenceImage{Mean: nanPixels(42), PointNoise: nanPixels(42), Difference: nanPixels(42), Sigma: nanPixels(42),
+		img := differenceImage{Mean: make(pixelValues, 42), PointNoise: make(pixelValues, 42), Difference: make(pixelValues, 42), Sigma: make(pixelValues, 42),
 			Valid: make([]bool, 42)}
 
 		for k := range 42 {

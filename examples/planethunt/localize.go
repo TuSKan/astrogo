@@ -14,6 +14,7 @@ import (
 	"github.com/TuSKan/astrogo/catalog/resolve"
 	"github.com/TuSKan/astrogo/coord"
 	"github.com/TuSKan/astrogo/epoch"
+	"github.com/TuSKan/astrogo/timeseries/pixel"
 	"github.com/TuSKan/astrogo/unit"
 )
 
@@ -112,7 +113,7 @@ func localizeCommand(ctx context.Context, gaia resolve.ConeSearcher, prf *prfLib
 	}
 
 	r := localizeReport{Product: p, Ephemeris: e, Neighbors: neighbors}
-	exposure := p.ExposureSeconds / 86400
+	exposure := unit.Seconds(p.ExposureSeconds)
 
 	for _, tp := range pixels {
 		q, err := localizeQuarterOf(tp, neighbors, exposure, e, prf)
@@ -225,37 +226,48 @@ func gaiaNeighbors(ctx context.Context, gaia resolve.ConeSearcher, p keplerProdu
 }
 
 // localizeQuarterOf places the neighbors on one quarter's stamp, at its
-// median exposure time, and measures the quarter, with prf if it is given.
-func localizeQuarterOf(tp targetPixels, neighbors []neighbor, exposure float64, e ephemeris, prf *prfLibrary) (localizeQuarter, error) {
+// median exposure time, and measures the quarter with timeseries/pixel, and
+// with prf if it is given. A quarter with too few events for a measurement
+// goes without it.
+func localizeQuarterOf(tp targetPixels, neighbors []neighbor, exposure unit.Duration, e ephemeris, prf *prfLibrary) (localizeQuarter, error) {
 	q := localizeQuarter{File: tp.File, Quarter: tp.Quarter, Channel: tp.Channel, Rows: tp.Rows, Columns: tp.Columns,
-		CCDColumn: tp.CCDColumn, CCDRow: tp.CCDRow, Exposures: len(tp.times)}
+		CCDColumn: tp.CCDColumn, CCDRow: tp.CCDRow, Exposures: len(tp.stamp.TimeOffsets)}
 
-	when := epoch.FromJDParts(2457000, median(tp.times), epoch.TDB)
+	days := make([]float64, len(tp.stamp.TimeOffsets))
+	for i, t := range tp.stamp.TimeOffsets {
+		days[i] = t.Days()
+	}
+
+	when := epoch.FromJDParts(2457000, median(days), epoch.TDB)
+	places := make([][2]float64, 0, len(neighbors))
 
 	for _, n := range neighbors {
-		at, err := coord.PropagateEpoch(n.position, when)
+		moved, err := coord.PropagateEpoch(n.position, when)
 		if err != nil {
 			return q, fmt.Errorf("move %s to quarter %d: %w", n.Designation, tp.Quarter, err)
 		}
 
-		pixel, err := tp.pixel(at.RA().Degrees(), at.Dec().Degrees())
+		at, err := tp.pixel(moved.RA().Degrees(), moved.Dec().Degrees())
 		if err != nil {
 			return q, err
 		}
 
-		q.Sources = append(q.Sources, sourcePixel{n.Designation, pixel})
+		q.Sources = append(q.Sources, sourcePixel{n.Designation, at})
+		places = append(places, at)
 	}
 
-	if img, ok := differenceImageOf(tp, exposure, e); ok {
-		q.Difference = &img
+	d, err := pixel.Difference(tp.stamp, exposure, vetEphemeris(e))
+	if err == nil {
+		q.Difference = reportDifference(d)
+	} else if !errors.Is(err, pixel.ErrNotMeasured) {
+		return q, fmt.Errorf("quarter %d: %w", tp.Quarter, err)
 	}
 
-	if c, ok := centroidShiftOf(tp, e); ok {
-		for _, s := range q.Sources {
-			c.addSource(s.Designation, s.Pixel)
-		}
-
-		q.Centroid = &c
+	c, err := pixel.Centroid(tp.stamp, vetEphemeris(e), places)
+	if err == nil {
+		q.Centroid = reportCentroid(c, q.Sources)
+	} else if !errors.Is(err, pixel.ErrNotMeasured) {
+		return q, fmt.Errorf("quarter %d: %w", tp.Quarter, err)
 	}
 
 	if prf != nil && q.Difference != nil {

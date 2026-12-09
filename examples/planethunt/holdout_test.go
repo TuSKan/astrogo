@@ -98,37 +98,6 @@ func TestNormalized(t *testing.T) {
 	}
 }
 
-func TestInvert3(t *testing.T) {
-	m := [3][3]float64{{4, 7, 2}, {3, 6, 1}, {2, 5, 3}}
-
-	inv, ok := invert3(m)
-	if !ok {
-		t.Fatal("a regular matrix was refused")
-	}
-
-	for i := range 3 {
-		for j := range 3 {
-			var s float64
-			for k := range 3 {
-				s += m[i][k] * inv[k][j]
-			}
-
-			want := 0.
-			if i == j {
-				want = 1
-			}
-
-			if math.Abs(s-want) > 1e-12 {
-				t.Errorf("(M M⁻¹)[%d][%d] = %v, want %v", i, j, s, want)
-			}
-		}
-	}
-
-	if _, ok := invert3([3][3]float64{{1, 2, 3}, {2, 4, 6}, {1, 1, 1}}); ok {
-		t.Error("a singular matrix was inverted")
-	}
-}
-
 // phase is t's offset in days from the nearest midpoint of e, in
 // [−P/2, P/2), taking the remainder toward minus infinity as Python does.
 func phase(t float64, e ephemeris) float64 {
@@ -141,10 +110,10 @@ func phase(t float64, e ephemeris) float64 {
 }
 
 // boxFraction is the fraction of a long-cadence Kepler exposure centered at
-// x that a box of the given duration centered at zero covers, by sampling,
-// independently of timeseries/vet's overlap formula.
-func boxFraction(x, duration float64) float64 {
-	const n, exposure = 10000, 1765.464 / 86400
+// x that the fixtures' three-hour transit, centered at zero, covers, by
+// sampling, independently of timeseries/vet's overlap formula.
+func boxFraction(x float64) float64 {
+	const n, exposure, duration = 10000, 1765.464 / 86400, 3. / 24
 
 	in := 0
 
@@ -174,7 +143,7 @@ func holdoutTables() []kbonusTable {
 		scale := 1000 * float64(q+1)
 
 		for i, tm := 0, start; tm < start+8; i, tm = i+1, tm+exposure {
-			dip := 1 - .01*boxFraction(math.Remainder(tm-201, 3.3), 3./24)
+			dip := 1 - .01*boxFraction(math.Remainder(tm-201, 3.3))
 			table.rows = append(table.rows, kbonusRow{Time: tm, Cadence: int32(10000*(q+1) + i),
 				Flux: scale * (dip + 1e-3*rng.NormFloat64()), FluxErr: scale * 2e-4,
 				SAPFlux: .9 * scale * (dip + 1e-3*rng.NormFloat64()), SAPErr: .9 * scale * 5e-3})
