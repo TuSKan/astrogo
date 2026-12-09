@@ -33,7 +33,10 @@ type ImageHDU struct {
 	// Tensor holds the pixels of an image read by [Read], [Open] or
 	// [ReadImage], or built by a caller to write. It is nil for an image read
 	// by [ReadAt] or [OpenMmap], whose pixels stay in the source until
-	// [ImageHDU.Section] reads them.
+	// [ImageHDU.Section] reads them. It holds the values the file stores,
+	// except that an unsigned image's, BITPIX 16, 32 or 64 with BZERO
+	// 2^(n-1), are of the unsigned type with BZERO added back;
+	// [ImageHDU.PhysicalValues] applies BSCALE, BZERO and BLANK.
 	Tensor   tensor.Interface
 	Axes     []int64
 	Bitpix   int
@@ -214,7 +217,7 @@ func imageFormat(bitpix int, bzero float64) (pixelFormat, error) {
 // in place: big-endian to native order, and for unsigned data the BZERO added
 // back. The stored values are signed; adding BZERO back is what makes them the
 // unsigned values they were written from. Done here, on the raw buffer,
-// rather than left to PhysicalValue, so the tensor a caller receives has the
+// rather than left to PhysicalValues, so the tensor a caller receives has the
 // type and the values the file describes.
 func (f pixelFormat) decode(raw []byte) {
 	swapBigEndianToNative(raw, int(f.bytes))
@@ -248,42 +251,28 @@ func swapBigEndianToNative(buf []byte, bytesPerPixel int) {
 	}
 }
 
-// PhysicalValue applies the BSCALE/BZERO linear calibration transform to a stored pixel value:
+// PhysicalValues returns the physical values of the pixels in the box
+// [lower, upper) of the image, bounded and ordered as [ImageHDU.Section]
+// bounds and orders them: BZERO + BSCALE·stored, with NaN for a pixel of an
+// integer image holding BLANK. The box from zero on every axis up to Axes is
+// the whole image. A BSCALE of 0 is taken for 1, as the writer takes it, and
+// a floating image's BLANK, which FITS reserves for integer images, is
+// ignored.
 //
-//	physical = BZero + BScale * stored
+// An unsigned image, whose Tensor and sections hold its stored values with
+// BZERO already added back, has BZERO applied once: BSCALE 1 leaves the
+// values as they are, and BLANK is compared with the stored value. An
+// unsigned Tensor a caller built with some other BZERO is taken as the writer
+// takes it, as holding the physical values.
 //
-// If the stored value matches the BLANK sentinel (integer BITPIX only, when HasBlank is true),
-// NaN is returned to indicate an undefined pixel.
-func (img *ImageHDU) PhysicalValue(stored float64) float64 {
-	if img.HasBlank && int64(stored) == img.Blank {
-		return math.NaN()
-	}
-
-	return img.BZero + img.BScale*stored
-}
-
-// PhysicalValues returns every pixel of the image as its physical value,
-// BZERO + BSCALE·stored, in the order of Axes, slowest-varying first, with
-// NaN for a pixel of an integer image holding BLANK. A BSCALE of 0 is taken
-// for 1, as the writer takes it, and a floating image's BLANK, which FITS
-// reserves for integer images, is ignored.
+// An image read by [ReadAt] or [OpenMmap] reads only the bytes the box
+// covers, as Section does. A box Section refuses is [ErrInvalidSection], and
+// so is a Tensor of a type no FITS image stores; a source too short for the
+// box is an error wrapping [io.ErrUnexpectedEOF].
 //
-// The Tensor of an unsigned image holds its stored values with BZERO already
-// added back, and BZERO is applied once: BSCALE 1 leaves the values as they
-// are. An unsigned Tensor a caller built with some other BZERO is taken as
-// the writer takes it, as holding the physical values.
-//
-// An image read by [ReadAt] or [OpenMmap] reads its whole payload. An image
-// that holds no pixels, or whose Tensor is not row-major, describes more
-// pixels than its buffer holds or holds a type no FITS image stores, is
-// [ErrInvalidSection].
-func (img *ImageHDU) PhysicalValues() ([]float64, error) {
-	_, _, dims, _, err := img.pixels()
-	if err != nil {
-		return nil, err
-	}
-
-	all, err := img.Section(make([]int64, len(dims)), dims)
+// Any number of goroutines may take the physical values of one image at once.
+func (img *ImageHDU) PhysicalValues(lower, upper []int64) ([]float64, error) {
+	all, err := img.Section(lower, upper)
 	if err != nil {
 		return nil, err
 	}

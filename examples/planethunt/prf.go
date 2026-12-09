@@ -338,7 +338,7 @@ func (c *prfCalibration) readImage(k int, hdu fits.HDU) error {
 			errPRF, rows, cols, step[0], step[1], c.Rows, c.Columns, c.Step[0], c.Step[1])
 	}
 
-	values, err := img.PhysicalValues()
+	values, err := img.PhysicalValues(make([]int64, len(img.Axes)), img.Axes)
 	if err != nil {
 		return fmt.Errorf("read the pixels: %w", err)
 	}

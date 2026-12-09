@@ -7,8 +7,6 @@ import (
 	"math"
 	"strings"
 
-	"github.com/apache/arrow-go/v18/arrow/tensor"
-
 	"github.com/TuSKan/astrogo/angle"
 
 	"github.com/TuSKan/astrogo/fits"
@@ -184,7 +182,7 @@ func fromImage(img *fits.ImageHDU, name string) (*hemisphere, error) {
 
 	width, height := naxis1, naxis2
 
-	values, err := pixels(img)
+	values, err := img.PhysicalValues(make([]int64, len(img.Axes)), img.Axes)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s: %w", ErrSFD, name, err)
 	}
@@ -198,40 +196,6 @@ func fromImage(img *fits.ImageHDU, name string) (*hemisphere, error) {
 		values: values, width: width, height: height,
 		nsgp: nsgp, scale: scale, crpix1: crpix1, crpix2: crpix2,
 	}, nil
-}
-
-// pixels reads the image payload as physical values.
-//
-// The decoder maps a FITS image onto an Arrow tensor whose element type
-// follows BITPIX, so the stored values arrive typed. Only the two floating
-// forms are handled: SFD is BITPIX -32 and an integer form would need BSCALE
-// and BZERO applied per pixel, which is a different enough path that guessing
-// at it would be worse than saying so.
-func pixels(img *fits.ImageHDU) ([]float64, error) {
-	switch t := img.Tensor.(type) {
-	case *tensor.Float32:
-		raw := t.Float32Values()
-
-		out := make([]float64, len(raw))
-		for i, v := range raw {
-			out[i] = img.PhysicalValue(float64(v))
-		}
-
-		return out, nil
-
-	case *tensor.Float64:
-		raw := t.Float64Values()
-
-		out := make([]float64, len(raw))
-		for i, v := range raw {
-			out[i] = img.PhysicalValue(v)
-		}
-
-		return out, nil
-
-	default:
-		return nil, fmt.Errorf("%w: BITPIX %d is not a floating image", ErrSFD, img.Bitpix)
-	}
 }
 
 // IntensityAt returns the 100 micron intensity toward a galactic direction, in

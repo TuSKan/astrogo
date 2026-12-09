@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/TuSKan/astrogo/fits"
 	"github.com/TuSKan/astrogo/internal/testutil"
 	"github.com/TuSKan/astrogo/remote"
 )
@@ -47,7 +49,7 @@ func sfdHeader(nsgp string) map[string]string {
 // they are written first and the rest follow in the order given.
 //
 // bitpix decides how each value is encoded: -32 and -64 are the two floating
-// forms SFD uses and pixels accepts, 16 the integer form it refuses.
+// forms SFD uses, 16 an integer form calibrated by BSCALE and BZERO.
 func buildFITS(t *testing.T, bitpix int, naxis []int, keys map[string]string, order []string, data []float64) []byte {
 	t.Helper()
 
@@ -309,22 +311,43 @@ func TestSFDOpenReadsAFloat64Image(t *testing.T) {
 	}
 }
 
-// TestSFDOpenRefusesAnIntegerImage: an integer BITPIX would need BSCALE and
-// BZERO applied per pixel, and the package says so rather than guessing. The
-// refusal is the point — reading the raw integers as physical values would
-// produce a map that is wrong by whatever scaling the file declares, silently.
-func TestSFDOpenRefusesAnIntegerImage(t *testing.T) {
-	north := buildFITS(t, 16, []int{2, 2}, sfdHeader("1"), keyOrder, []float64{1, 2, 3, 4})
+// TestSFDOpenCalibratesAnIntegerImage: an integer BITPIX reads as the
+// physical values BSCALE, BZERO and BLANK make of it. Reading the raw integers
+// instead would produce a map wrong by whatever scaling the file declares,
+// silently.
+func TestSFDOpenCalibratesAnIntegerImage(t *testing.T) {
+	keys := sfdHeader("1")
+	keys["BSCALE"], keys["BZERO"], keys["BLANK"] = "0.5", "10", "-7"
+	north := buildFITS(t, 16, []int{2, 2}, keys, append(slices.Clone(keyOrder), "BSCALE", "BZERO", "BLANK"),
+		[]float64{1, 2, 3, -7})
 
 	serveSFD(t, north, hemisphereFITS(t, "-1", [4]float64{5, 6, 7, 8}))
 
-	_, err := Open(context.Background())
-	if !errors.Is(err, ErrSFD) {
-		t.Fatalf("err = %v, want ErrSFD", err)
+	sfd, err := Open(context.Background())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
 	}
 
-	if !strings.Contains(err.Error(), "floating") {
-		t.Errorf("the error does not say why an integer image is refused: %v", err)
+	for i, want := range []float64{10.5, 11, 11.5} {
+		if sfd.north.values[i] != want {
+			t.Errorf("north pixel %d = %v, want %v", i, sfd.north.values[i], want)
+		}
+	}
+
+	if !math.IsNaN(sfd.north.values[3]) {
+		t.Errorf("the BLANK pixel = %v, want NaN", sfd.north.values[3])
+	}
+}
+
+// TestSFDOpenRefusesAnImageWithNoPixels: a hemisphere whose header declares
+// an empty axis holds no map, and Open says so rather than serving one.
+func TestSFDOpenRefusesAnImageWithNoPixels(t *testing.T) {
+	north := buildFITS(t, -32, []int{2, 0}, sfdHeader("1"), keyOrder, nil)
+
+	serveSFD(t, north, hemisphereFITS(t, "-1", [4]float64{5, 6, 7, 8}))
+
+	if _, err := Open(context.Background()); !errors.Is(err, ErrSFD) || !errors.Is(err, fits.ErrInvalidSection) {
+		t.Errorf("err = %v, want ErrSFD wrapping fits.ErrInvalidSection", err)
 	}
 }
 
