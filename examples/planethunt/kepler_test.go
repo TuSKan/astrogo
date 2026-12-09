@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/TuSKan/astrogo/fits/kplr"
 	"github.com/TuSKan/astrogo/timeseries/bls"
 	"github.com/TuSKan/astrogo/unit"
 )
@@ -228,8 +229,8 @@ func TestKBONUSRefusesWhatItCannotRead(t *testing.T) {
 		{"no quarter tables", kbonusPrimary(), "BJD - 2454833", []kbonusTable{kbonusFixture()[0]}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := readKepler(writeKBONUS(t, tc.primary, tc.timeUnit, tc.tables...)); err == nil {
-				t.Fatal("read an unsupported product")
+			if _, err := readKepler(writeKBONUS(t, tc.primary, tc.timeUnit, tc.tables...)); !errors.Is(err, kplr.ErrInvalidProduct) {
+				t.Fatalf("error %v, want kplr.ErrInvalidProduct", err)
 			}
 		})
 	}

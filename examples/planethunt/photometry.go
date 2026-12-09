@@ -3,18 +3,15 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/TuSKan/astrogo/fits"
+	"github.com/TuSKan/astrogo/fits/tess"
 )
-
-var errProduct = errors.New("invalid SPOC product")
 
 // sample is one accepted exposure. Row is one-based within its table; a
 // Kepler product has a table per quarter, so Quarter completes the row's
@@ -48,6 +45,18 @@ type product struct {
 
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
+// release frees the Arrow batches of a file's tables.
+func release(file *fits.File) {
+	for _, hdu := range file.HDUs {
+		if table, ok := hdu.(*fits.BintableHDU); ok && table.Batch != nil {
+			table.Batch.Release()
+		}
+	}
+}
+
+// readProduct reads a SPOC light curve through fits/tess and applies the
+// example's row rules. The light curve's origin is BTJD 0, so a time offset
+// in days is the row's BTJD.
 func readProduct(path string) (product, error) {
 	var p product
 
@@ -61,134 +70,34 @@ func readProduct(path string) (product, error) {
 		return p, fmt.Errorf("decode FITS: %w", err)
 	}
 
-	p.File = filepath.Base(path)
+	defer release(file)
 
-	p.SHA256 = fmt.Sprintf("%x", sha256.Sum256(raw))
-	if len(file.HDUs) == 0 {
-		return p, fmt.Errorf("%w: empty FITS file", errProduct)
+	lc, err := tess.ReadLightCurve(file)
+	if err != nil {
+		return p, fmt.Errorf("read SPOC light curve: %w", err)
 	}
 
-	primary := file.HDUs[0].Header()
-
-	scope, err := primary.GetString("TELESCOP")
-	if err != nil || strings.TrimSpace(scope) != "TESS" {
-		return p, fmt.Errorf("%w: expected a TESS primary header", errProduct)
+	p = product{
+		File: filepath.Base(path), SHA256: fmt.Sprintf("%x", sha256.Sum256(raw)),
+		TIC: lc.TIC, Sector: lc.Sector, Rows: len(lc.TimeOffsets), DataRelease: lc.DataRelease, ProcessingVersion: lc.ProcessingVersion,
+		ReferenceBJD: lc.Origin.JD(), CadenceDays: lc.Cadence.Days(),
 	}
 
-	if p.TIC, err = primary.GetInt("TICID"); err != nil {
-		return p, fmt.Errorf("read TICID: %w", err)
-	}
-
-	if p.Sector, err = primary.GetInt("SECTOR"); err != nil {
-		return p, fmt.Errorf("read SECTOR: %w", err)
-	}
-
-	if p.DataRelease, err = primary.GetInt("DATA_REL"); err != nil {
-		return p, fmt.Errorf("read DATA_REL: %w", err)
-	}
-
-	if p.ProcessingVersion, err = primary.GetString("PROCVER"); err != nil {
-		return p, fmt.Errorf("read PROCVER: %w", err)
-	}
-
-	p.ProcessingVersion = strings.TrimSpace(p.ProcessingVersion)
-
-	var lc *fits.BintableHDU
-
-	for _, hdu := range file.HDUs {
-		if table, ok := hdu.(*fits.BintableHDU); ok {
-			if table.Batch != nil {
-				defer table.Batch.Release()
-			}
-
-			name, _ := table.Header().GetString("EXTNAME")
-			if strings.TrimSpace(name) == "LIGHTCURVE" {
-				if lc != nil {
-					return p, fmt.Errorf("%w: ambiguous LIGHTCURVE extensions", errProduct)
-				}
-
-				lc = table
-			}
-		}
-	}
-
-	if lc == nil {
-		return p, fmt.Errorf("%w: missing LIGHTCURVE binary table", errProduct)
-	}
-
-	h := lc.Header()
-	for key, want := range map[string]string{"TIMESYS": "TDB", "TIMEREF": "SOLARSYSTEM", "TIMEUNIT": "d"} {
-		value, getErr := h.GetString(key)
-		if getErr != nil || strings.TrimSpace(value) != want {
-			return p, fmt.Errorf("%w: %s: expected %s, got %q", errProduct, key, want, value)
-		}
-	}
-
-	if mid, e := h.GetFloat("TIMEPIXR"); e != nil || mid != .5 {
-		return p, fmt.Errorf("%w: expected mid-exposure timestamps", errProduct)
-	}
-
-	if zero, e := h.GetFloat("TIMEZERO"); !errors.Is(e, fits.ErrKeyNotFound) && (e != nil || zero != 0) {
-		return p, fmt.Errorf("%w: unsupported TIMEZERO offset", errProduct)
-	}
-
-	i, e := h.GetInt("BJDREFI")
-	if e != nil {
-		return p, fmt.Errorf("read BJDREFI: %w", e)
-	}
-
-	frac, e := h.GetFloat("BJDREFF")
-	if e != nil {
-		return p, fmt.Errorf("read BJDREFF: %w", e)
-	}
-
-	if i != 2457000 || frac != 0 {
-		return p, fmt.Errorf("%w: expected the SPOC BTJD reference of 2457000", errProduct)
-	}
-
-	p.ReferenceBJD = float64(i) + frac
-
-	p.CadenceDays, err = h.GetFloat("TIMEDEL")
-	if err != nil || !finite(p.CadenceDays) || p.CadenceDays <= 0 {
-		return p, fmt.Errorf("%w: invalid TIMEDEL", errProduct)
-	}
-
-	for col, want := range map[string]string{"TIME": "BJD - 2457000, days", "PDCSAP_FLUX": "e-/s", "PDCSAP_FLUX_ERR": "e-/s"} {
-		u, e := lc.ColumnUnit(col)
-		if e != nil || u != want {
-			return p, fmt.Errorf("%w: %s: expected unit %q, got %q", errProduct, col, want, u)
-		}
-	}
-
-	var cols [][]float64
-
-	for _, name := range []string{"TIME", "PDCSAP_FLUX", "PDCSAP_FLUX_ERR", "QUALITY", "CADENCENO"} {
-		col, e := lc.GetFloatColumn(name)
-		if e != nil {
-			return p, fmt.Errorf("read column %s: %w", name, e)
-		}
-
-		cols = append(cols, col)
-	}
-
-	p.Rows = len(cols[0])
-	for j, t := range cols[0] {
-		f, sig, q, cad := cols[1][j], cols[2][j], cols[3][j], cols[4][j]
+	for j, t := range lc.TimeOffsets {
+		f, sig, q, cad := lc.Flux[j], lc.FluxSigma[j], lc.Quality[j], lc.Cadences[j]
 
 		var reason string
 
 		switch {
-		case !finite(q):
-			reason = "missing quality"
 		case q != 0:
-			reason = fmt.Sprintf("quality mask %g", q)
-		case !finite(t):
+			reason = fmt.Sprintf("quality mask %d", q)
+		case !finite(t.Days()):
 			reason = "invalid time"
 		case !finite(f):
 			reason = "invalid flux"
 		case !finite(sig) || sig <= 0:
 			reason = "invalid uncertainty"
-		case !finite(cad) || cad < 0 || math.Trunc(cad) != cad || cad > math.MaxInt32:
+		case cad < 0:
 			reason = "invalid cadence number"
 		}
 
@@ -197,7 +106,7 @@ func readProduct(path string) (product, error) {
 			continue
 		}
 
-		p.Accepted = append(p.Accepted, sample{Row: j + 1, Cadence: int(cad), TimeBTJD: t, Flux: f, Sigma: sig})
+		p.Accepted = append(p.Accepted, sample{Row: j + 1, Cadence: cad, TimeBTJD: t.Days(), Flux: f, Sigma: sig})
 	}
 
 	return p, nil
