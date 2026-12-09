@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/TuSKan/astrogo/timeseries"
 	"github.com/TuSKan/astrogo/timeseries/vet"
 	"github.com/TuSKan/astrogo/unit"
 )
@@ -171,8 +172,8 @@ func normalized(rows []sample) []sample {
 
 // lightCurve is rows, sorted by time, as timeseries/vet takes them: times
 // since BTJD 0, and each row's quarter as its segment.
-func lightCurve(rows []sample) vet.LightCurve {
-	lc := vet.LightCurve{
+func lightCurve(rows []sample) timeseries.LightCurve {
+	lc := timeseries.LightCurve{
 		TimeOffsets: make([]unit.Duration, len(rows)),
 		Flux:        make([]float64, len(rows)),
 		FluxSigma:   make([]float64, len(rows)),
@@ -187,8 +188,8 @@ func lightCurve(rows []sample) vet.LightCurve {
 }
 
 // vetEphemeris is e as timeseries/vet takes it, its midpoint since BTJD 0.
-func vetEphemeris(e ephemeris) vet.Ephemeris {
-	return vet.Ephemeris{Period: unit.Days(e.PeriodDays), Midpoint: unit.Days(e.MidBTJD), Duration: unit.Hours(e.DurationHours)}
+func vetEphemeris(e ephemeris) timeseries.Ephemeris {
+	return timeseries.Ephemeris{Period: unit.Days(e.PeriodDays), Midpoint: unit.Days(e.MidBTJD), Duration: unit.Hours(e.DurationHours)}
 }
 
 func transitEvents(events []vet.Event) []transitEvent {

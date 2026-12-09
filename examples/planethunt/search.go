@@ -10,6 +10,7 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/TuSKan/astrogo/timeseries"
 	"github.com/TuSKan/astrogo/timeseries/bls"
 	"github.com/TuSKan/astrogo/unit"
 )
@@ -129,7 +130,7 @@ func search(rows []sample) (settings, []peak, error) {
 	grid.Periods = append(grid.Periods, unit.Days(upper))
 	cfg.TrialCount = len(grid.Periods)
 
-	var c bls.LightCurve
+	var c timeseries.LightCurve
 	for _, r := range rows {
 		c.TimeOffsets = append(c.TimeOffsets, unit.Days(r.TimeBTJD-first))
 		c.Flux = append(c.Flux, r.Flux)
@@ -145,7 +146,7 @@ func search(rows []sample) (settings, []peak, error) {
 
 	result := make([]peak, 0, len(ranked))
 	for _, t := range ranked {
-		p := peak{PeriodDays: t.Period.Days(), DurationHours: t.Duration.Hours(), MidBTJD: first + t.MidpointOffset.Days(), Depth: t.Depth, DepthSigma: t.DepthSigma, Power: t.Power}
+		p := peak{PeriodDays: t.Period.Days(), DurationHours: t.Duration.Hours(), MidBTJD: first + t.Midpoint.Days(), Depth: t.Depth, DepthSigma: t.DepthSigma, Power: t.Power}
 		p.SampledCycles = sampledCycles(rows, p)
 		result = append(result, p)
 	}
@@ -157,7 +158,7 @@ func search(rows []sample) (settings, []peak, error) {
 // them concurrently. A trial depends only on its own period, the data and
 // the durations, so the result is the same as one bls.Search call over the
 // whole grid, in the same order.
-func searchTrials(c bls.LightCurve, grid bls.Grid, workers int) ([]bls.Trial, error) {
+func searchTrials(c timeseries.LightCurve, grid bls.Grid, workers int) ([]bls.Trial, error) {
 	n := len(grid.Periods)
 	size := max(1, (n+workers-1)/max(1, workers))
 	parts := make([][]bls.Trial, (n+size-1)/size)

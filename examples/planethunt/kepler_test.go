@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/TuSKan/astrogo/fits/kplr"
+	"github.com/TuSKan/astrogo/timeseries"
 	"github.com/TuSKan/astrogo/timeseries/bls"
 	"github.com/TuSKan/astrogo/unit"
 )
@@ -381,7 +382,7 @@ func TestLabelAliases(t *testing.T) {
 func TestSearchTrialsMatchOneCall(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1, 2))
 
-	var c bls.LightCurve
+	var c timeseries.LightCurve
 
 	for i := range 400 {
 		tm := float64(i) * .05

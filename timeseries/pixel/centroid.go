@@ -5,8 +5,8 @@ import (
 	"math"
 	"slices"
 
+	"github.com/TuSKan/astrogo/timeseries"
 	"github.com/TuSKan/astrogo/timeseries/internal/boxfit"
-	"github.com/TuSKan/astrogo/timeseries/vet"
 	"github.com/TuSKan/astrogo/unit"
 )
 
@@ -53,7 +53,7 @@ type SourceShift struct {
 // It returns an error wrapping [ErrInvalidInput] for a stamp, ephemeris or
 // source position it cannot use, and one wrapping [ErrNotMeasured] for no
 // pixel to sum or fewer than three events.
-func Centroid(s Stamp, e vet.Ephemeris, sources [][2]float64) (CentroidShift, error) {
+func Centroid(s Stamp, e timeseries.Ephemeris, sources [][2]float64) (CentroidShift, error) {
 	if err := check(s, e); err != nil {
 		return CentroidShift{}, err
 	}
@@ -141,15 +141,15 @@ func summed(s Stamp) []int {
 }
 
 // centroidEvents measures each transit's fractional dip and centroid shift.
-func centroidEvents(times []unit.Duration, e vet.Ephemeris, normalized, cx, cy []float64) (depths, shiftX, shiftY []float64) {
+func centroidEvents(times []unit.Duration, e timeseries.Ephemeris, normalized, cx, cy []float64) (depths, shiftX, shiftY []float64) {
 	n := len(times)
 	cycle, offset := make([]int, n), make([]float64, n)
 
 	var cycles []int
 
 	for i, t := range times {
-		cycle[i] = cycleOf(t, e)
-		offset[i] = float64(t - (e.Midpoint + unit.Duration(cycle[i])*e.Period))
+		cycle[i] = e.Cycle(t)
+		offset[i] = float64(t - e.Predicted(cycle[i]))
 
 		if !slices.Contains(cycles, cycle[i]) {
 			cycles = append(cycles, cycle[i])

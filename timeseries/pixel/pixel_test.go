@@ -6,18 +6,18 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/TuSKan/astrogo/timeseries/vet"
+	"github.com/TuSKan/astrogo/timeseries"
 	"github.com/TuSKan/astrogo/unit"
 )
 
 // testEphemeris has a transit of 3 hours at day 201, every 3.3 days.
-var testEphemeris = vet.Ephemeris{Period: unit.Days(3.3), Midpoint: unit.Days(201), Duration: unit.Hours(3)}
+var testEphemeris = timeseries.Ephemeris{Period: unit.Days(3.3), Midpoint: unit.Days(201), Duration: unit.Hours(3)}
 
 // exposureDays is a Kepler long-cadence exposure, in days.
 const exposureDays = 1765.464 / 86400
 
 // phaseDays is day t's offset in days from the nearest transit of e.
-func phaseDays(t float64, e vet.Ephemeris) float64 {
+func phaseDays(t float64, e timeseries.Ephemeris) float64 {
 	period, mid := e.Period.Days(), e.Midpoint.Days()
 
 	m := math.Mod(t-mid+period/2, period)
@@ -101,7 +101,7 @@ func TestRefusals(t *testing.T) {
 		return s
 	}
 
-	ephemeris := func(f func(e *vet.Ephemeris)) vet.Ephemeris {
+	ephemeris := func(f func(e *timeseries.Ephemeris)) timeseries.Ephemeris {
 		e := testEphemeris
 		f(&e)
 
@@ -111,7 +111,7 @@ func TestRefusals(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		s    Stamp
-		e    vet.Ephemeris
+		e    timeseries.Ephemeris
 	}{
 		{"no rows", edit(func(s *Stamp) { s.Rows = 0 }), testEphemeris},
 		{"negative columns", edit(func(s *Stamp) { s.Columns = -2 }), testEphemeris},
@@ -124,11 +124,11 @@ func TestRefusals(t *testing.T) {
 		{"an error image of the wrong size", edit(func(s *Stamp) { s.FluxSigma[7] = append(s.FluxSigma[7], 1) }), testEphemeris},
 		{"an infinite flux", edit(func(s *Stamp) { s.Flux[9][1] = math.Inf(-1) }), testEphemeris},
 		{"an infinite error", edit(func(s *Stamp) { s.FluxSigma[9][0] = math.Inf(1) }), testEphemeris},
-		{"no duration", good, ephemeris(func(e *vet.Ephemeris) { e.Duration = 0 })},
-		{"a duration of 0.23 period", good, ephemeris(func(e *vet.Ephemeris) { e.Duration = .23 * e.Period })},
-		{"a NaN period", good, ephemeris(func(e *vet.Ephemeris) { e.Period = unit.Duration(math.NaN()) })},
-		{"an infinite period", good, ephemeris(func(e *vet.Ephemeris) { e.Period = unit.Duration(math.Inf(1)) })},
-		{"a NaN midpoint", good, ephemeris(func(e *vet.Ephemeris) { e.Midpoint = unit.Duration(math.NaN()) })},
+		{"no duration", good, ephemeris(func(e *timeseries.Ephemeris) { e.Duration = 0 })},
+		{"a duration of 0.23 period", good, ephemeris(func(e *timeseries.Ephemeris) { e.Duration = .23 * e.Period })},
+		{"a NaN period", good, ephemeris(func(e *timeseries.Ephemeris) { e.Period = unit.Duration(math.NaN()) })},
+		{"an infinite period", good, ephemeris(func(e *timeseries.Ephemeris) { e.Period = unit.Duration(math.Inf(1)) })},
+		{"a NaN midpoint", good, ephemeris(func(e *timeseries.Ephemeris) { e.Midpoint = unit.Duration(math.NaN()) })},
 	} {
 		_, errD := Difference(c.s, exposure, c.e)
 		_, errC := Centroid(c.s, c.e, nil)
@@ -162,17 +162,6 @@ func TestRefusals(t *testing.T) {
 			t.Errorf("a source at %v: error %v, want ErrInvalidInput", at, err)
 		} else {
 			t.Logf("a source at %v: %v", at, err)
-		}
-	}
-}
-
-func TestCycleOf(t *testing.T) {
-	for _, c := range []struct {
-		day  float64
-		want int
-	}{{201, 0}, {202.64, 0}, {202.66, 1}, {199.36, 0}, {199.34, -1}, {211, 3}} {
-		if got := cycleOf(unit.Days(c.day), testEphemeris); got != c.want {
-			t.Errorf("cycleOf(day %g) = %d, want %d", c.day, got, c.want)
 		}
 	}
 }
