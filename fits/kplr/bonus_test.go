@@ -295,6 +295,7 @@ func TestReadBonusLightCurveRefuses(t *testing.T) {
 		{"no Kepler ID", drop(primary(), "KEPLERID"), []table{q1}},
 		{"no exposure time", drop(primary(), "XPOSURE"), []table{q1}},
 		{"a zero exposure time", edit(primary(), "XPOSURE", "0"), []table{q1}},
+		{"an infinite exposure time", edit(primary(), "XPOSURE", "Inf"), []table{q1}},
 		{"no processing version", drop(primary(), "PROCVER"), []table{q1}},
 		{"TESS time reference", primary(), []table{with(func(t *table) { t.columns = columns("BJD - 2457000") })}},
 		{"flux in another unit", primary(), []table{with(func(t *table) { t.columns[5].unit = "ADU" })}},
@@ -302,6 +303,7 @@ func TestReadBonusLightCurveRefuses(t *testing.T) {
 		{"quarter disagrees with name", primary(), []table{with(func(t *table) { t.name = "LIGHTCURVE_Q3" })}},
 		{"repeated quarter", primary(), []table{q1, q1}},
 		{"no PSF fraction", primary(), []table{with(func(t *table) { t.cards = drop(t.cards, "PSFFRAC") })}},
+		{"a PSF fraction that is not a number", primary(), []table{with(func(t *table) { t.cards = edit(t.cards, "PSFFRAC", "NaN") })}},
 		{"no season", primary(), []table{with(func(t *table) { t.cards = drop(t.cards, "SEASON") })}},
 		{"no aperture error column", primary(), []table{with(func(t *table) {
 			t.columns = t.columns[:6]

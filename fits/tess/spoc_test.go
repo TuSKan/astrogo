@@ -232,6 +232,7 @@ func TestReadLightCurveRefuses(t *testing.T) {
 		{"a fractional reference", primary(), []table{with(func(t *table) { t.cards = edit(t.cards, "BJDREFF", "0.5") })}},
 		{"no cadence", primary(), []table{with(func(t *table) { t.cards = drop(t.cards, "TIMEDEL") })}},
 		{"a negative cadence", primary(), []table{with(func(t *table) { t.cards = edit(t.cards, "TIMEDEL", "-1") })}},
+		{"an infinite cadence", primary(), []table{with(func(t *table) { t.cards = edit(t.cards, "TIMEDEL", "Inf") })}},
 		{"time in another unit", primary(), []table{with(func(t *table) { t.columns[2].unit = "BJD - 2454833" })}},
 		{"flux in another unit", primary(), []table{with(func(t *table) { t.columns[4].unit = "ADU" })}},
 		{"no flux error column", primary(), []table{with(func(t *table) {

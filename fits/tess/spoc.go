@@ -169,18 +169,7 @@ func (lc *LightCurve) readTable(table *fits.BintableHDU) error {
 
 	lc.Cadence = unit.Days(cadence)
 
-	for _, kv := range [][2]string{{"TIME", "BJD - 2457000, days"}, {"PDCSAP_FLUX", "e-/s"}, {"PDCSAP_FLUX_ERR", "e-/s"}} {
-		u, err := table.ColumnUnit(kv[0])
-		if err != nil {
-			return fmt.Errorf("%w: column %s: %w", ErrInvalidProduct, kv[0], err)
-		}
-
-		if u != kv[1] {
-			return fmt.Errorf("%w: %s: expected unit %q, got %q", ErrInvalidProduct, kv[0], kv[1], u)
-		}
-	}
-
-	days, err := floats(table, "TIME")
+	days, err := column(table, "TIME", "BJD - 2457000, days")
 	if err != nil {
 		return err
 	}
@@ -198,13 +187,28 @@ func (lc *LightCurve) readTable(table *fits.BintableHDU) error {
 		return err
 	}
 
-	if lc.Flux, err = floats(table, "PDCSAP_FLUX"); err != nil {
+	if lc.Flux, err = column(table, "PDCSAP_FLUX", "e-/s"); err != nil {
 		return err
 	}
 
-	lc.FluxSigma, err = floats(table, "PDCSAP_FLUX_ERR")
+	lc.FluxSigma, err = column(table, "PDCSAP_FLUX_ERR", "e-/s")
 
 	return err
+}
+
+// column reads a column whose unit must be want, refusing a missing column or
+// another unit.
+func column(table *fits.BintableHDU, name, want string) ([]float64, error) {
+	u, err := table.ColumnUnit(name)
+	if err != nil {
+		return nil, fmt.Errorf("%w: column %s: %w", ErrInvalidProduct, name, err)
+	}
+
+	if u != want {
+		return nil, fmt.Errorf("%w: %s: expected unit %q, got %q", ErrInvalidProduct, name, want, u)
+	}
+
+	return floats(table, name)
 }
 
 // floats reads a column, refusing a missing one as an invalid product.

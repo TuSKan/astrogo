@@ -220,18 +220,7 @@ func (lc *BonusLightCurve) readQuarter(table *fits.BintableHDU, q int) error {
 		*v.to = x
 	}
 
-	for _, kv := range [][2]string{{"TIME", "BJD - 2454833"}, {"FLUX", "e-/s"}, {"FLUX_ERR", "e-/s"}, {"SAP_FLUX", "e-/s"}, {"SAP_FLUX_ERR", "e-/s"}} {
-		u, err := table.ColumnUnit(kv[0])
-		if err != nil {
-			return fmt.Errorf("%w: column %s: %w", ErrInvalidProduct, kv[0], err)
-		}
-
-		if u != kv[1] {
-			return fmt.Errorf("%w: %s: expected unit %q, got %q", ErrInvalidProduct, kv[0], kv[1], u)
-		}
-	}
-
-	days, err := floats(table, "TIME")
+	days, err := column(table, "TIME", "BJD - 2454833")
 	if err != nil {
 		return err
 	}
@@ -250,13 +239,13 @@ func (lc *BonusLightCurve) readQuarter(table *fits.BintableHDU, q int) error {
 	}
 
 	for _, v := range []struct {
-		to     *[]float64
-		column string
+		to   *[]float64
+		name string
 	}{
 		{&bq.PSF.Flux, "FLUX"}, {&bq.PSF.FluxSigma, "FLUX_ERR"},
 		{&bq.Aperture.Flux, "SAP_FLUX"}, {&bq.Aperture.FluxSigma, "SAP_FLUX_ERR"},
 	} {
-		if *v.to, err = floats(table, v.column); err != nil {
+		if *v.to, err = column(table, v.name, "e-/s"); err != nil {
 			return err
 		}
 	}
@@ -264,6 +253,21 @@ func (lc *BonusLightCurve) readQuarter(table *fits.BintableHDU, q int) error {
 	lc.Quarters = append(lc.Quarters, bq)
 
 	return nil
+}
+
+// column reads a column whose unit must be want, refusing a missing column or
+// another unit.
+func column(table *fits.BintableHDU, name, want string) ([]float64, error) {
+	u, err := table.ColumnUnit(name)
+	if err != nil {
+		return nil, fmt.Errorf("%w: column %s: %w", ErrInvalidProduct, name, err)
+	}
+
+	if u != want {
+		return nil, fmt.Errorf("%w: %s: expected unit %q, got %q", ErrInvalidProduct, name, want, u)
+	}
+
+	return floats(table, name)
 }
 
 // floats reads a column, refusing a missing one as an invalid product.
