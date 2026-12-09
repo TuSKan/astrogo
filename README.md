@@ -287,13 +287,13 @@ tables you can check against published references.
 - Gzip-compressed streams (`.fits.gz`)
 - Images larger than memory, read a box at a time: `fits.ReadAt` over any `io.ReaderAt` (a file, a memory mapping through `OpenMmap`, or a `remote.File`) leaves each image's pixels where they are, and `ImageHDU.Section` reads only the bytes the box covers
 - Apache Arrow columnar export for catalog-scale table HDUs
-- Mission light curves: `fits/kepler` reads Kepler Bonus Background (KBONUS-BKG) light curves, PSF and aperture photometry per quarter with each quarter's crowding and flux fractions, and `fits/tess` reads TESS SPOC light curves, both with times as offsets from the product's BJD_TDB origin, ready for `timeseries`
+- Mission light curves: `fits/kplr` reads Kepler Bonus Background (KBONUS-BKG) light curves, PSF and aperture photometry per quarter with each quarter's crowding and flux fractions, and `fits/tess` reads TESS SPOC light curves, both with times as offsets from the product's BJD_TDB origin, ready for `timeseries`
 - **WCS** — pixel-to-sky mapping with TAN (Gnomonic) projection and `ExtractWCS` header parser
 
 ### Time Series (`timeseries`)
 - `timeseries/bls` — Box Least Squares (Kovács, Zucker & Mazeh 2002) with each measurement weighted by its inverse variance, over the caller's period and duration grid at O(N log N) per trial, held to Astropy's `BoxLeastSquares` and to an exhaustive search of every box
 - `timeseries/transit` — one transit midpoint at a time, from a circular, limb-darkened model averaged over each exposure (Mandel & Agol 2002, Kipping 2010), held to an independent integration of the stellar disk. A midpoint is withheld when its ingress, egress or baselines are too sparsely sampled, its depth is weak, or a rival minimum fits nearly as well, and its error accounts for correlated noise
-- The [PlanetHunt example](examples/planethunt/README.md) reads cached TESS SPOC and Kepler KBONUS-BKG FITS photometry with `fits/tess` and `fits/kepler`, searches it with `timeseries/bls` and times each TESS transit with `timeseries/transit`
+- The [PlanetHunt example](examples/planethunt/README.md) reads cached TESS SPOC and Kepler KBONUS-BKG FITS photometry with `fits/tess` and `fits/kplr`, searches it with `timeseries/bls` and times each TESS transit with `timeseries/transit`
 
 ### Visibility & Planning
 - `plan.VisibleTonight` — "what's visible in the sky tonight brighter than magnitude X", across stars, deep-sky objects, planets, the Moon, asteroids, and comets in one call, each annotated with its constellation and its apparent magnitude through the site's air (`plan.WithAtmosphere`, by default a clean night at the site's height). Stars closer together than the observer resolves are one row, an observing group, at their combined magnitude with each star among its `Members`: one minute of arc by default, what the naked eye resolves, or a telescope's own limit with `plan.WithResolution`. `plan.WithPlanetaryMoons()` opts into the 21 major moons of Mars/Jupiter/Saturn/Uranus/Neptune/Pluto too (off by default — their SPK kernels run ~64 MB–1.1 GB each)
@@ -470,7 +470,7 @@ be able to break an API until 1.0 says otherwise.
 | `optics` | Equipment-optics arithmetic (`Telescope`/`Eyepiece`/`Sensor`) — magnification, FOV, exit pupil, Dawes limit, pixel scale |
 | `fits` | FITS **reading and writing**, WCS (TAN projection), mmap, Arrow export. `fits.Write` produces images (every BITPIX, signed and unsigned), binary tables and ASCII tables from Arrow batches, with HIERARCH, CONTINUE long strings, TNULL, vector columns and CHECKSUM/DATASUM |
 | `fits/fitsplan` | FITS↔plan bridge (`SiteFromFITS`, `TargetFromFITS`) |
-| `fits/kepler` | Kepler Bonus Background (KBONUS-BKG) light curves |
+| `fits/kplr` | Kepler Bonus Background (KBONUS-BKG) light curves |
 | `fits/tess` | TESS SPOC light curves |
 | `plan` | Observability, constraints, events, scheduling, satellite passes |
 | `skybrightness` | Spectral all-sky radiance engine (`Scene`/`Component`/`Model`/`Estimate`, all-sky ops, uncertainty, provenance) — seven components, Phases 0–5, natural sky within 0.3 mag of GAMBONS in every altitude band |

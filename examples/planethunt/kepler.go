@@ -15,7 +15,7 @@ import (
 	"strings"
 
 	"github.com/TuSKan/astrogo/fits"
-	"github.com/TuSKan/astrogo/fits/kepler"
+	"github.com/TuSKan/astrogo/fits/kplr"
 )
 
 // errKepler reports a KBONUS-BKG product that lacks what a command needs
@@ -82,7 +82,7 @@ func readKepler(path string) (keplerProduct, error) {
 
 	defer release(file)
 
-	lc, err := kepler.ReadBonusLightCurve(file)
+	lc, err := kplr.ReadBonusLightCurve(file)
 	if err != nil {
 		return p, fmt.Errorf("read KBONUS-BKG light curve: %w", err)
 	}
@@ -116,7 +116,7 @@ func readKepler(path string) (keplerProduct, error) {
 
 // read applies the same row rules to one extraction that readProduct applies
 // to a TESS product, with the quarter recorded so rows stay identifiable.
-func (x *extraction) read(q kepler.BonusQuarter, m kepler.Photometry) {
+func (x *extraction) read(q kplr.BonusQuarter, m kplr.Photometry) {
 	for j, t := range q.TimeOffsets {
 		f, sig, qual, cad := m.Flux[j], m.FluxSigma[j], q.Quality[j], q.Cadences[j]
 

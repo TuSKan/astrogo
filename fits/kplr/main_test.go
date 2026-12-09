@@ -1,4 +1,4 @@
-package kepler_test
+package kplr_test
 
 import (
 	"os"

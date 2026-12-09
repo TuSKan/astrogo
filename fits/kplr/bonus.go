@@ -1,4 +1,4 @@
-package kepler
+package kplr
 
 import (
 	"errors"
@@ -16,7 +16,7 @@ import (
 
 // ErrInvalidProduct reports a file that is not the product a reader reads, or
 // one whose keywords or columns it cannot use.
-var ErrInvalidProduct = errors.New("kepler: invalid product")
+var ErrInvalidProduct = errors.New("kplr: invalid product")
 
 // bkjd is the BJD_TDB at which Kepler's barycentric day starts.
 const bkjd = 2454833

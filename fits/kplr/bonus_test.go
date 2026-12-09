@@ -1,4 +1,4 @@
-package kepler_test
+package kplr_test
 
 import (
 	"bytes"
@@ -14,7 +14,7 @@ import (
 	"github.com/TuSKan/astrogo/angle"
 	"github.com/TuSKan/astrogo/epoch"
 	"github.com/TuSKan/astrogo/fits"
-	"github.com/TuSKan/astrogo/fits/kepler"
+	"github.com/TuSKan/astrogo/fits/kplr"
 	"github.com/TuSKan/astrogo/unit"
 )
 
@@ -148,7 +148,7 @@ func fixture() []table {
 	return []table{stitched, q1, q2}
 }
 
-func read(tb testing.TB, data []byte) (*kepler.BonusLightCurve, error) {
+func read(tb testing.TB, data []byte) (*kplr.BonusLightCurve, error) {
 	tb.Helper()
 
 	file, err := fits.Read(bytes.NewReader(data))
@@ -158,7 +158,7 @@ func read(tb testing.TB, data []byte) (*kepler.BonusLightCurve, error) {
 
 	defer release(file)
 
-	lc, err := kepler.ReadBonusLightCurve(file)
+	lc, err := kplr.ReadBonusLightCurve(file)
 	if err != nil {
 		return nil, fmt.Errorf("read the fixture: %w", err)
 	}
@@ -203,10 +203,10 @@ func TestReadBonusLightCurve(t *testing.T) {
 	}
 
 	for i, q := range lc.Quarters {
-		want := kepler.BonusQuarter{Quarter: i + 1, Season: (i + 3) % 4, Channel: 6, Module: 3, Output: 2, AperturePixels: 6,
+		want := kplr.BonusQuarter{Quarter: i + 1, Season: (i + 3) % 4, Channel: 6, Module: 3, Output: 2, AperturePixels: 6,
 			PSFFraction: .81, Crowding: .75, FluxFraction: .91}
 		got := q
-		got.TimeOffsets, got.Cadences, got.Quality, got.PSF, got.Aperture = nil, nil, nil, kepler.Photometry{}, kepler.Photometry{}
+		got.TimeOffsets, got.Cadences, got.Quality, got.PSF, got.Aperture = nil, nil, nil, kplr.Photometry{}, kplr.Photometry{}
 
 		if !equalQuarter(got, want) {
 			t.Errorf("quarter %d metadata %+v, want %+v", i+1, got, want)
@@ -236,7 +236,7 @@ func TestReadBonusLightCurve(t *testing.T) {
 	}
 }
 
-func equalQuarter(a, b kepler.BonusQuarter) bool {
+func equalQuarter(a, b kplr.BonusQuarter) bool {
 	return a.Quarter == b.Quarter && a.Season == b.Season && a.Channel == b.Channel && a.Module == b.Module && a.Output == b.Output &&
 		a.AperturePixels == b.AperturePixels && a.PSFFraction == b.PSFFraction && a.Crowding == b.Crowding && a.FluxFraction == b.FluxFraction
 }
@@ -321,13 +321,13 @@ func TestReadBonusLightCurveRefuses(t *testing.T) {
 		{"no quarter tables", primary(), []table{fixture()[0]}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := read(t, encode(t, tc.primary, tc.tables...)); !errors.Is(err, kepler.ErrInvalidProduct) {
+			if _, err := read(t, encode(t, tc.primary, tc.tables...)); !errors.Is(err, kplr.ErrInvalidProduct) {
 				t.Fatalf("error %v, want ErrInvalidProduct", err)
 			}
 		})
 	}
 
-	if _, err := kepler.ReadBonusLightCurve(&fits.File{}); !errors.Is(err, kepler.ErrInvalidProduct) {
+	if _, err := kplr.ReadBonusLightCurve(&fits.File{}); !errors.Is(err, kplr.ErrInvalidProduct) {
 		t.Errorf("a file without HDUs: %v, want ErrInvalidProduct", err)
 	}
 }
@@ -346,6 +346,6 @@ func FuzzReadBonusLightCurve(f *testing.F) {
 
 		defer release(file)
 
-		_, _ = kepler.ReadBonusLightCurve(file)
+		_, _ = kplr.ReadBonusLightCurve(file)
 	})
 }
