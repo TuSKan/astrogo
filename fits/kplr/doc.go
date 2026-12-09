@@ -1,8 +1,10 @@
 // Package kplr reads the Kepler mission's products from FITS: the Kepler
 // Bonus Background (KBONUS-BKG) light curves, which measure a star in another
-// target's pixels by fitting its PSF and through an aperture. It is named for
-// the prefix of the Kepler archive's file names, since package kepler solves
-// orbits.
+// target's pixels by fitting its PSF and through an aperture; the target pixel
+// files, which hold each pixel of a stamp around a target at every exposure;
+// and the pixel response function files, which give each CCD output's
+// response to a point source. It is named for the prefix of the Kepler
+// archive's file names, since package kepler solves orbits.
 //
 // A reader takes a [fits.File] the caller has read, so the caller chooses how
 // the bytes arrive: from disk, decompressed, or over the network. It returns

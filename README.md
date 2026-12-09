@@ -287,7 +287,7 @@ tables you can check against published references.
 - Gzip-compressed streams (`.fits.gz`)
 - Images larger than memory, read a box at a time: `fits.ReadAt` over any `io.ReaderAt` (a file, a memory mapping through `OpenMmap`, or a `remote.File`) leaves each image's pixels where they are, and `ImageHDU.Section` reads only the bytes the box covers
 - Apache Arrow columnar export for catalog-scale table HDUs
-- Mission light curves: `fits/kplr` reads Kepler Bonus Background (KBONUS-BKG) light curves, PSF and aperture photometry per quarter with each quarter's crowding and flux fractions, and `fits/tess` reads TESS SPOC light curves, both with times as offsets from the product's BJD_TDB origin, ready for `timeseries`
+- Mission products: `fits/kplr` reads Kepler Bonus Background (KBONUS-BKG) light curves, PSF and aperture photometry per quarter with each quarter's crowding and flux fractions, Kepler target pixel files, each pixel's calibrated flux per exposure with the stamp's place on the CCD and its WCS, and Kepler's pixel response function files, and `fits/tess` reads TESS SPOC light curves, all with times as offsets from the product's BJD_TDB origin, ready for `timeseries`
 - **WCS** — pixel-to-sky mapping with TAN (Gnomonic) projection and `ExtractWCS` header parser
 
 ### Time Series (`timeseries`)
@@ -471,7 +471,7 @@ be able to break an API until 1.0 says otherwise.
 | `optics` | Equipment-optics arithmetic (`Telescope`/`Eyepiece`/`Sensor`) — magnification, FOV, exit pupil, Dawes limit, pixel scale |
 | `fits` | FITS **reading and writing**, WCS (TAN projection), mmap, Arrow export. `fits.Write` produces images (every BITPIX, signed and unsigned), binary tables and ASCII tables from Arrow batches, with HIERARCH, CONTINUE long strings, TNULL, vector columns and CHECKSUM/DATASUM |
 | `fits/fitsplan` | FITS↔plan bridge (`SiteFromFITS`, `TargetFromFITS`) |
-| `fits/kplr` | Kepler Bonus Background (KBONUS-BKG) light curves |
+| `fits/kplr` | Kepler Bonus Background (KBONUS-BKG) light curves, target pixel files and pixel response functions |
 | `fits/tess` | TESS SPOC light curves |
 | `plan` | Observability, constraints, events, scheduling, satellite passes |
 | `skybrightness` | Spectral all-sky radiance engine (`Scene`/`Component`/`Model`/`Estimate`, all-sky ops, uncertainty, provenance) — seven components, Phases 0–5, natural sky within 0.3 mag of GAMBONS in every altitude band |

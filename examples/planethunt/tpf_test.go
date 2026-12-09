@@ -15,14 +15,17 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/TuSKan/astrogo/angle"
+	"github.com/TuSKan/astrogo/fits/kplr"
 )
 
 // tpfRow is one TARGETTABLES row in the fixture's column order: TIME,
-// QUALITY, then the stamp's flux and error images, row by row.
+// CADENCENO, QUALITY, then the stamp's flux and error images, row by row.
 type tpfRow struct {
-	Time      float64
-	Quality   int32
-	Flux, Err [20]float32
+	Time             float64
+	Cadence, Quality int32
+	Flux, Err        [20]float32
 }
 
 // tpfFixture is a 5×4 long-cadence target pixel file. The header cards are
@@ -38,11 +41,13 @@ type tpfFixture struct {
 func newTPFFixture(quarter int, rows []tpfRow) tpfFixture {
 	return tpfFixture{
 		primary: [][2]string{{"SIMPLE", "T"}, {"BITPIX", "8"}, {"NAXIS", "0"}, {"EXTEND", "T"}, {"TELESCOP", "'Kepler'"},
-			{"OBSMODE", "'long cadence'"}, {"KEPLERID", "5689116"}, {"QUARTER", strconv.Itoa(quarter)}, {"CHANNEL", "6"},
-			{"MODULE", "3"}, {"OUTPUT", "2"}, {"RA_OBJ", "285.905"}, {"DEC_OBJ", "40.9425"}},
-		table: [][2]string{{"EXTNAME", "'TARGETTABLES'"}, {"TTYPE1", "'TIME'"}, {"TFORM1", "'D'"}, {"TUNIT1", "'BJD - 2454833'"},
-			{"TTYPE2", "'QUALITY'"}, {"TFORM2", "'J'"}, {"TTYPE3", "'FLUX'"}, {"TFORM3", "'20E'"}, {"TDIM3", "'(5,4)'"},
-			{"TUNIT3", "'e-/s'"}, {"TTYPE4", "'FLUX_ERR'"}, {"TFORM4", "'20E'"}, {"TDIM4", "'(5,4)'"}, {"TUNIT4", "'e-/s'"}},
+			{"OBSMODE", "'long cadence'"}, {"KEPLERID", "5689116"}, {"QUARTER", strconv.Itoa(quarter)}, {"SEASON", "1"},
+			{"CHANNEL", "6"}, {"MODULE", "3"}, {"OUTPUT", "2"}, {"RA_OBJ", "285.905"}, {"DEC_OBJ", "40.9425"}},
+		table: [][2]string{{"EXTNAME", "'TARGETTABLES'"}, {"TIMEREF", "'SOLARSYSTEM'"}, {"TIMESYS", "'TDB'"}, {"BJDREFI", "2454833"},
+			{"BJDREFF", "0.0"}, {"TIMEUNIT", "'d'"}, {"TIMEPIXR", "0.5"}, {"TIMEDEL", "0.02043359821692"},
+			{"TTYPE1", "'TIME'"}, {"TFORM1", "'D'"}, {"TUNIT1", "'BJD - 2454833'"}, {"TTYPE2", "'CADENCENO'"}, {"TFORM2", "'J'"},
+			{"TTYPE3", "'QUALITY'"}, {"TFORM3", "'J'"}, {"TTYPE4", "'FLUX'"}, {"TFORM4", "'20E'"}, {"TDIM4", "'(5,4)'"},
+			{"TUNIT4", "'e-/s'"}, {"TTYPE5", "'FLUX_ERR'"}, {"TFORM5", "'20E'"}, {"TDIM5", "'(5,4)'"}, {"TUNIT5", "'e-/s'"}},
 		aperture: [][2]string{{"EXTNAME", "'APERTURE'"}, {"CRVAL1P", "257"}, {"CRVAL2P", "340"}, {"CTYPE1", "'RA---TAN'"},
 			{"CTYPE2", "'DEC--TAN'"}, {"CRPIX1", "3.0"}, {"CRPIX2", "2.5"}, {"CRVAL1", "285.906"}, {"CRVAL2", "40.942"},
 			{"CDELT1", "-0.0011055555555556"}, {"CDELT2", "0.0011055555555556"}, {"CUNIT1", "'deg'"}, {"CUNIT2", "'deg'"}},
@@ -87,8 +92,8 @@ func writeTPF(t *testing.T, f tpfFixture) string {
 	var data bytes.Buffer
 
 	data.WriteString(header(nil, f.primary))
-	data.WriteString(header([][2]string{{"XTENSION", "'BINTABLE'"}, {"BITPIX", "8"}, {"NAXIS", "2"}, {"NAXIS1", "172"},
-		{"NAXIS2", strconv.Itoa(len(f.rows))}, {"PCOUNT", "0"}, {"GCOUNT", "1"}, {"TFIELDS", "4"}}, f.table))
+	data.WriteString(header([][2]string{{"XTENSION", "'BINTABLE'"}, {"BITPIX", "8"}, {"NAXIS", "2"}, {"NAXIS1", "176"},
+		{"NAXIS2", strconv.Itoa(len(f.rows))}, {"PCOUNT", "0"}, {"GCOUNT", "1"}, {"TFIELDS", "5"}}, f.table))
 
 	for _, row := range f.rows {
 		if err := binary.Write(&data, binary.BigEndian, row); err != nil {
@@ -166,7 +171,7 @@ func TestReadTPF(t *testing.T) {
 		}
 
 		if tp.KIC != 5689116 || tp.Quarter != 3 || tp.Channel != 6 || tp.Rows != 4 || tp.Columns != 5 ||
-			tp.CCDColumn != 257 || tp.CCDRow != 340 || tp.TargetRA != 285.905 || tp.TargetDec != 40.9425 {
+			tp.CCDColumn != 257 || tp.CCDRow != 340 || tp.TargetRA != angle.Deg(285.905) || tp.TargetDec != angle.Deg(40.9425) {
 			t.Fatalf("gzip %v: header = %+v", zipped, tp)
 		}
 
@@ -193,36 +198,28 @@ func TestReadTPF(t *testing.T) {
 	}
 }
 
+// TestReadTPFRefusesWhatItCannotRead: what the localize command needs is
+// refused here, and what fits/kplr refuses comes back as its error.
 func TestReadTPFRefusesWhatItCannotRead(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		edit func(*tpfFixture)
+		want error
 	}{
-		{"not Kepler", func(f *tpfFixture) { f.primary = set(f.primary, "TELESCOP", "'TESS'") }},
-		{"short cadence", func(f *tpfFixture) { f.primary = set(f.primary, "OBSMODE", "'short cadence'") }},
-		{"no QUARTER", func(f *tpfFixture) { f.primary = set(f.primary, "QUARTER", "") }},
-		{"no MODULE", func(f *tpfFixture) { f.primary = set(f.primary, "MODULE", "") }},
-		{"no RA_OBJ", func(f *tpfFixture) { f.primary = set(f.primary, "RA_OBJ", "") }},
-		{"another table", func(f *tpfFixture) { f.table = set(f.table, "EXTNAME", "'LIGHTCURVE'") }},
-		{"another image", func(f *tpfFixture) { f.aperture = set(f.aperture, "EXTNAME", "'MASK'") }},
-		{"no CCD column", func(f *tpfFixture) { f.aperture = set(f.aperture, "CRVAL1P", "") }},
-		{"no WCS", func(f *tpfFixture) { f.aperture = set(f.aperture, "CTYPE1", "'RA---XXX'") }},
-		{"time in days", func(f *tpfFixture) { f.table = set(f.table, "TUNIT1", "'d'") }},
-		{"flux in counts", func(f *tpfFixture) { f.table = set(f.table, "TUNIT3", "'count'") }},
-		{"no FLUX_ERR", func(f *tpfFixture) { f.table = set(f.table, "TTYPE4", "'ERR'") }},
-		{"transposed image", func(f *tpfFixture) { f.table = set(f.table, "TDIM3", "'(4,5)'") }},
-		{"integer image", func(f *tpfFixture) { f.table = set(f.table, "TFORM3", "'20J'") }},
+		{"short cadence", func(f *tpfFixture) { f.primary = set(f.primary, "OBSMODE", "'short cadence'") }, kplr.ErrInvalidProduct},
+		{"transposed image", func(f *tpfFixture) { f.table = set(f.table, "TDIM4", "'(4,5)'") }, kplr.ErrInvalidProduct},
+		{"no RA_OBJ", func(f *tpfFixture) { f.primary = set(f.primary, "RA_OBJ", "") }, errTPF},
 		{"every exposure flagged", func(f *tpfFixture) {
 			for i := range f.rows {
 				f.rows[i].Quality = 1
 			}
-		}},
+		}, errTPF},
 	} {
 		f := newTPFFixture(3, constantRows(4))
 		c.edit(&f)
 
-		if _, err := readTPF(writeTPF(t, f)); err == nil {
-			t.Errorf("%s: read without an error", c.name)
+		if _, err := readTPF(writeTPF(t, f)); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, err, c.want)
 		}
 	}
 
