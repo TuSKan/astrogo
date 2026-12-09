@@ -294,7 +294,7 @@ func boxRows(days float64, e ephemeris) targetPixels {
 
 	for t := 200.0; t < 200+days; t += exposure {
 		btjd := t + bkjdToBTJD
-		dip := depth * boxFraction(phase(btjd, e), e.DurationHours/24, exposure)
+		dip := depth * boxFraction(phase(btjd, e), e.DurationHours/24)
 		tp.times = append(tp.times, btjd)
 		tp.flux = append(tp.flux, []float64{1000 + 2*(t-200) - dip, 500 + (t - 200)})
 		tp.sigma = append(tp.sigma, []float64{1, 1})

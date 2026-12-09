@@ -510,3 +510,82 @@ func (img *differenceImage) combine(usable []bool) {
 		}
 	}
 }
+
+// boxDepth fits flux = c0 + c1·x/window − depth·box by weighted least
+// squares. Each error is raised to at least floor, and a missing or
+// non-positive one is taken as floor. The depth's error is inflated by the
+// reduced χ² when that exceeds one, and a singular fit is refused.
+func boxDepth(x, box, flux, sigma []float64, floor, window float64) (depth, depthSigma, inflation float64, ok bool) {
+	var normal [3][3]float64
+
+	var rhs [3]float64
+
+	w := make([]float64, len(x))
+	for i := range x {
+		s := sigma[i]
+		if !finite(s) || s <= 0 {
+			s = floor
+		}
+
+		s = max(s, floor)
+		w[i] = 1 / (s * s)
+
+		f := [3]float64{1, x[i] / window, -box[i]}
+		for j := range 3 {
+			rhs[j] += w[i] * f[j] * flux[i]
+			for k := range 3 {
+				normal[j][k] += w[i] * f[j] * f[k]
+			}
+		}
+	}
+
+	cov, ok := invert3(normal)
+	if !ok {
+		return 0, 0, 0, false
+	}
+
+	var beta [3]float64
+
+	for j := range 3 {
+		for k := range 3 {
+			beta[j] += cov[j][k] * rhs[k]
+		}
+	}
+
+	var chi2 float64
+
+	for i := range x {
+		res := flux[i] - (beta[0] + beta[1]*x[i]/window - beta[2]*box[i])
+		chi2 += w[i] * res * res
+	}
+
+	inflation = max(1, chi2/float64(max(1, len(x)-3)))
+
+	return beta[2], math.Sqrt(cov[2][2] * inflation), inflation, true
+}
+
+// invert3 inverts a 3×3 matrix by its cofactors, refusing a singular one.
+func invert3(m [3][3]float64) ([3][3]float64, bool) {
+	var inv [3][3]float64
+
+	for i := range 3 {
+		for j := range 3 {
+			a, b := (j+1)%3, (j+2)%3
+			c, d := (i+1)%3, (i+2)%3
+			inv[i][j] = m[a][c]*m[b][d] - m[a][d]*m[b][c]
+		}
+	}
+
+	det := m[0][0]*inv[0][0] + m[0][1]*inv[1][0] + m[0][2]*inv[2][0]
+	if det == 0 || !finite(det) {
+		return inv, false
+	}
+
+	for i := range 3 {
+		for j := range 3 {
+			inv[i][j] /= det
+		}
+	}
+
+	return inv, true
+}

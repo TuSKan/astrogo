@@ -147,7 +147,7 @@ func sceneRows(t *testing.T, scene []sceneSource, start, days float64, seed uint
 				share := s.flux * gaussian(float64(k%5)-s.x, float64(k/5)-y)
 
 				if j == 0 {
-					share *= 1 - .02*boxFraction(phase(tm+bkjdToBTJD, localizeEphemeris), 3./24, exposure)
+					share *= 1 - .02*boxFraction(phase(tm+bkjdToBTJD, localizeEphemeris), 3./24)
 				}
 
 				f += share
