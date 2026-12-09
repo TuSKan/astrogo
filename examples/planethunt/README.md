@@ -1,6 +1,6 @@
 # PlanetHunt TESS and Kepler light-curve search
 
-This example is unrelated to [Planethunt](https://github.com/Kuberwastaken/planethunt), an independent transit-search project; the two share only a name, and a comparison between them is under way ([#1275](https://github.com/TuSKan/astrogo/issues/1275)). The search and the timing fit live in astrogo's `timeseries/bls` and `timeseries/transit` packages. This example adds the TESS and Kepler product handling, the trial grid and the reports.
+This example is unrelated to [Planethunt](https://github.com/Kuberwastaken/planethunt), an independent transit-search project; the two share only a name, and a comparison between them is under way ([#1275](https://github.com/TuSKan/astrogo/issues/1275)). The search, the timing fit and the fixed-ephemeris vetting live in astrogo's `timeseries/bls`, `timeseries/transit` and `timeseries/vet` packages. This example adds the TESS and Kepler product handling, the trial grid and the reports.
 
 Run the fixed version 1 search on a cached TESS SPOC light-curve FITS file. From the astrogo repository root:
 
@@ -63,7 +63,7 @@ The file's 13 quarters are all usable, so quarters 12, 14, 15 and 16 are held ou
 | PSF | 22 | 1928.9 ± 158.7 | 129.5 | 158.7 |
 | Aperture | 22 | 1264.6 ± 216.4 | 101.8 | 216.4 |
 
-These agree with Planethunt's pilot for the PSF extraction, and with its independent audit, which uses the aperture's own errors, for the aperture extraction, within 2 × 10⁻¹³ relative. Every event's depth and error agrees within 3 × 10⁻¹² of the event's error. The pilot measured the aperture with the PSF errors and gives 1369 ± 198 ppm. Quarter 14 is the shallowest in both extractions: 1374 ± 253 ppm by PSF and 495 ± 149 ppm through the aperture, against 1923 to 2238 and 1693 to 2153 ppm in the other held-out quarters.
+These agree with Planethunt's pilot for the PSF extraction, and with its independent audit, which uses the aperture's own errors, for the aperture extraction, within 1.2 × 10⁻¹² relative. Every event's depth and error agrees within 1.1 × 10⁻¹¹ of the event's error. The pilot measured the aperture with the PSF errors and gives 1369 ± 198 ppm. Quarter 14 is the shallowest in both extractions: 1374 ± 253 ppm by PSF and 495 ± 149 ppm through the aperture, against 1923 to 2238 and 1693 to 2153 ppm in the other held-out quarters.
 
 The discovery search covers the nine discovery quarters, 966.8 days, with 363,094 periods, and ranks 13.769496 days with a 2-hour box first in both extractions. Its frozen midpoint is 5.9 minutes after Planethunt's and its period 0.000082 day longer, so the held-out boxes fall 14 to 18 minutes after Planethunt's. They measure the same 22 events, 6% shallower in both: 1815.8 ± 149.1 ppm by PSF and 1189.1 ± 202.9 ppm through the aperture. The searches and the measurement take 525 s on the same 16 threads, with the linear-time phase fold of [#1324](https://github.com/TuSKan/astrogo/pull/1324).
 
@@ -90,7 +90,7 @@ At Planethunt's frozen ephemeris, over all 13 quarters:
 | PSF | 70 | 2165.3 ± 98.3 | 0.04σ | −70.3 ± 87.4 | 20 | 25.3 | 1/21 |
 | Aperture | 70 | 1438.5 ± 104.8 | 0.63σ | 17.5 ± 58.6 | 20 | 17.2 | 1/21 |
 
-All 20 offsets hold at least three events, and no control comes within 138.8 ppm of the transit by PSF or 88.3 ppm through the aperture. Neither extraction raises a flag. The numbers agree with Planethunt's pilot for the PSF extraction and with its independent audit for the aperture extraction: every combination's depths, errors and SNRs within 10⁻¹¹ relative, including each control's, each quarter's and each season's; every leave-one-out SNR within 2 × 10⁻¹⁰ relative, the largest differences falling on values near zero; `OddEvenSigma` within 10⁻¹¹; each of the 70 events within 3 × 10⁻¹² of its error; and the same flags.
+All 20 offsets hold at least three events, and no control comes within 138.8 ppm of the transit by PSF or 88.3 ppm through the aperture. Neither extraction raises a flag. The numbers agree with Planethunt's pilot for the PSF extraction and with its independent audit for the aperture extraction: every combination's depths, errors and SNRs within 10⁻¹⁰ relative, including each control's, each quarter's and each season's; every leave-one-out SNR within 3 × 10⁻⁹ relative, the largest differences falling on values near zero; `OddEvenSigma` within 10⁻¹⁰; each of the 70 events within 3 × 10⁻¹¹ of its error; and the same flags.
 
 The aperture-to-PSF ratio follows the on-target one quarter by quarter, with a correlation of 0.96 across the 13 quarters. Through the apertures of quarters 2, 6 and 14, which take in the most light from other sources (on-target 0.55 to 0.56), the aperture holds 0.36 to 0.48 of the PSF depth; where the on-target ratio is 0.88 to 1.03, it holds 0.80 to 0.97. Every quarter's ratio falls below its on-target value, by 0.04 to 1.4 times its error. Scaling the on-target ratios to fit gives 0.889 ± 0.049, with χ² = 2.1 for 12 degrees of freedom: the aperture dips about 11% less than a dip on the star predicts.
 

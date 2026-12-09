@@ -129,11 +129,22 @@ func TestInvert3(t *testing.T) {
 	}
 }
 
-// boxFraction is the fraction of an exposure centered at x that a box of the
-// given duration centered at zero covers, by sampling, independently of
-// fitEvent's overlap formula.
-func boxFraction(x, duration, exposure float64) float64 {
-	const n = 10000
+// phase is t's offset in days from the nearest midpoint of e, in
+// [−P/2, P/2), taking the remainder toward minus infinity as Python does.
+func phase(t float64, e ephemeris) float64 {
+	m := math.Mod(t-e.MidBTJD+e.PeriodDays/2, e.PeriodDays)
+	if m < 0 {
+		m += e.PeriodDays
+	}
+
+	return m - e.PeriodDays/2
+}
+
+// boxFraction is the fraction of a long-cadence Kepler exposure centered at
+// x that a box of the given duration centered at zero covers, by sampling,
+// independently of timeseries/vet's overlap formula.
+func boxFraction(x, duration float64) float64 {
+	const n, exposure = 10000, 1765.464 / 86400
 
 	in := 0
 
@@ -144,102 +155,6 @@ func boxFraction(x, duration, exposure float64) float64 {
 	}
 
 	return float64(in) / n
-}
-
-// splitAt puts the exposures after x in quarter 2 and the rest in quarter 1.
-func splitAt(x float64) func(float64) int {
-	return func(v float64) int {
-		if v > x {
-			return 2
-		}
-
-		return 1
-	}
-}
-
-func TestLocalEventsSelectsAndFitsEvents(t *testing.T) {
-	before, after := []float64{-.2, -.18, -.16, -.14}, []float64{.14, .16, .18, .2}
-	base := slices.Concat(before, []float64{-.01, .01}, after, []float64{-.07, .07})
-	long := []float64{-.14, -.12, -.1, -.08, -.06, -.04, -.02, 0, .02, .04, .06, .08, .1, .12, .14}
-
-	for _, tc := range []struct {
-		name            string
-		xs              []float64
-		exposure, hours float64
-		quarter         func(x float64) int
-		events          int
-	}{
-		{"two in the box, four on each side, twelve in the window", base, .02, 2, nil, 1},
-		{"eleven in the window", base[:11], .02, 2, nil, 0},
-		{"three before", slices.Concat(before[1:], []float64{-.01, .01}, after, []float64{-.07, .07, .065}), .02, 2, nil, 0},
-		{"three after", slices.Concat(before, []float64{-.01, .01}, after[1:], []float64{-.07, .07, .065}), .02, 2, nil, 0},
-		{"one in the box", slices.Concat(before, []float64{.01}, after, []float64{-.07, .07, .065}), .02, 2, nil, 0},
-		{"exposures partly in the box count", slices.Concat(before, []float64{-.04, .04}, after, []float64{-.07, .07}), .02, 2, nil, 1},
-		{"an event split between quarters is fitted per quarter", base, .02, 2, splitAt(0), 0},
-		{"the twelve in the window may span quarters", slices.Concat(before, []float64{-.01, .01}, after, []float64{.22, .24}), .02, 2, splitAt(.21), 1},
-		{"an exposure longer than the box leaves nothing outside it", long, .3, 1.2, nil, 0},
-	} {
-		const depth, mid = 2e-3, 100.
-
-		xs := slices.Sorted(slices.Values(tc.xs))
-		rows := make([]sample, len(xs))
-
-		for i, x := range xs {
-			q := 1
-			if tc.quarter != nil {
-				q = tc.quarter(x)
-			}
-
-			rows[i] = sample{Quarter: q, TimeBTJD: mid + x, Sigma: 1e-3, Flux: 1 + 3e-4*x - depth*boxFraction(x, tc.hours/24, tc.exposure)}
-		}
-
-		events := localEvents(rows, tc.exposure, ephemeris{PeriodDays: 10, MidBTJD: mid, DurationHours: tc.hours}, nil)
-		if len(events) != tc.events {
-			t.Errorf("%s: %d events %+v, want %d", tc.name, len(events), events, tc.events)
-			continue
-		}
-
-		for _, e := range events {
-			if math.Abs(e.Depth-depth) > 1e-3*depth || e.Cycle != 0 || e.Quarter != 1 || e.PredictedBTJD != mid || e.Inflation != 1 || !(e.DepthSigma > 0) {
-				t.Errorf("%s: %+v, want a %g deep event in cycle 0 of quarter 1 at %g, uninflated", tc.name, e, depth, mid)
-			}
-		}
-	}
-}
-
-// A curved baseline that the line cannot follow leaves residuals above the
-// point-to-point scatter, and the depth error grows with them: here by a
-// factor of about √3.
-func TestLocalEventsInflatesForMisfit(t *testing.T) {
-	xs := []float64{-.2, -.18, -.16, -.14, -.07, -.01, .01, .07, .14, .16, .18, .2}
-	rows := make([]sample, len(xs))
-
-	for i, x := range xs {
-		rows[i] = sample{Quarter: 1, TimeBTJD: 100 + x, Sigma: 1e-5, Flux: 1 + 1e-3*(x/.25)*(x/.25) - 2e-3*boxFraction(x, 2./24, .02)}
-	}
-
-	events := localEvents(rows, .02, ephemeris{PeriodDays: 10, MidBTJD: 100, DurationHours: 2}, nil)
-	if len(events) != 1 || events[0].Inflation < 2 {
-		t.Errorf("events %+v, want one, its variance inflated at least twofold", events)
-	}
-}
-
-func TestCombine(t *testing.T) {
-	if combine(nil) != nil {
-		t.Error("no events combined to a depth")
-	}
-
-	// Weights 4/9, 1/9 and 4/9 give 4000/3; the white error is 200/3 and the
-	// cluster error √(3/2 · 24e6/729) = 6000/27.
-	c := combine([]transitEvent{{Depth: 1000, DepthSigma: 100}, {Depth: 2000, DepthSigma: 200}, {Depth: 1500, DepthSigma: 100}})
-	if c.Events != 3 || math.Abs(c.Depth-4000./3) > 1e-9 || math.Abs(c.WhiteSigma-200./3) > 1e-9 ||
-		math.Abs(c.ClusterSigma-6000./27) > 1e-9 || c.Sigma != c.ClusterSigma {
-		t.Errorf("combined %+v, want 4000/3 ± max(200/3, 6000/27)", c)
-	}
-
-	if c := combine([]transitEvent{{Depth: 1000, DepthSigma: 100}}); c.Depth != 1000 || c.ClusterSigma != 100 || c.Sigma != 100 {
-		t.Errorf("one event combined to %+v, want its own depth and error", c)
-	}
 }
 
 // holdoutFixture is four 8-day quarters a day apart, each with its own flux
@@ -259,7 +174,7 @@ func holdoutTables() []kbonusTable {
 		scale := 1000 * float64(q+1)
 
 		for i, tm := 0, start; tm < start+8; i, tm = i+1, tm+exposure {
-			dip := 1 - .01*boxFraction(math.Remainder(tm-201, 3.3), 3./24, exposure)
+			dip := 1 - .01*boxFraction(math.Remainder(tm-201, 3.3), 3./24)
 			table.rows = append(table.rows, kbonusRow{Time: tm, Cadence: int32(10000*(q+1) + i),
 				Flux: scale * (dip + 1e-3*rng.NormFloat64()), FluxErr: scale * 2e-4,
 				SAPFlux: .9 * scale * (dip + 1e-3*rng.NormFloat64()), SAPErr: .9 * scale * 5e-3})
