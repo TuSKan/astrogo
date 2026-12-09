@@ -15,8 +15,11 @@ import (
 	"strings"
 
 	"github.com/TuSKan/astrogo/fits"
+	"github.com/TuSKan/astrogo/fits/kepler"
 )
 
+// errKepler reports a KBONUS-BKG product that lacks what a command needs
+// beyond the light curve, such as the star's position.
 var errKepler = errors.New("invalid KBONUS-BKG product")
 
 // bkjdToBTJD converts the Kepler barycentric day, BJD − 2454833, to the TESS
@@ -62,6 +65,8 @@ type keplerProduct struct {
 	PSF, Aperture                               extraction
 }
 
+// readKepler reads a KBONUS-BKG product through fits/kepler and applies the
+// example's row rules to each extraction.
 func readKepler(path string) (keplerProduct, error) {
 	var p keplerProduct
 
@@ -75,202 +80,67 @@ func readKepler(path string) (keplerProduct, error) {
 		return p, fmt.Errorf("decode FITS: %w", err)
 	}
 
-	for _, hdu := range file.HDUs {
-		if table, ok := hdu.(*fits.BintableHDU); ok && table.Batch != nil {
-			defer table.Batch.Release()
-		}
+	defer release(file)
+
+	lc, err := kepler.ReadBonusLightCurve(file)
+	if err != nil {
+		return p, fmt.Errorf("read KBONUS-BKG light curve: %w", err)
 	}
 
-	p.File = filepath.Base(path)
-	p.SHA256 = fmt.Sprintf("%x", sha256.Sum256(raw))
-	p.PSF = extraction{Name: "PSF", FluxColumn: "FLUX", SigmaColumn: "FLUX_ERR"}
-	p.Aperture = extraction{Name: "aperture", FluxColumn: "SAP_FLUX", SigmaColumn: "SAP_FLUX_ERR"}
-
-	if len(file.HDUs) == 0 {
-		return p, fmt.Errorf("%w: empty FITS file", errKepler)
+	p = keplerProduct{
+		File: filepath.Base(path), SHA256: fmt.Sprintf("%x", sha256.Sum256(raw)), GaiaID: lc.GaiaID,
+		KIC: lc.KeplerID, OriginTarget: lc.OriginTarget,
+		Version: lc.Version, ProcessingVersion: lc.ProcessingVersion, SoftwareVersion: lc.SoftwareVersion,
+		ExposureSeconds: lc.Exposure.Seconds(),
+		PSF:             extraction{Name: "PSF", FluxColumn: "FLUX", SigmaColumn: "FLUX_ERR"},
+		Aperture:        extraction{Name: "aperture", FluxColumn: "SAP_FLUX", SigmaColumn: "SAP_FLUX_ERR"},
 	}
 
-	if err := p.readPrimary(file.HDUs[0].Header()); err != nil {
-		return p, err
+	if lc.RA != nil {
+		ra, dec := lc.RA.Degrees(), lc.Dec.Degrees()
+		p.RA, p.Dec = &ra, &dec
 	}
 
-	for _, hdu := range file.HDUs[1:] {
-		table, ok := hdu.(*fits.BintableHDU)
-		if !ok {
-			continue
-		}
+	for _, q := range lc.Quarters {
+		p.Quarters = append(p.Quarters, quarter{
+			Quarter: q.Quarter, Season: q.Season, Rows: len(q.TimeOffsets), Channel: q.Channel, Module: q.Module, Output: q.Output,
+			AperturePixels: q.AperturePixels, PSFFraction: q.PSFFraction, Crowding: q.Crowding, FluxFraction: q.FluxFraction,
+		})
 
-		name, _ := table.Header().GetString("EXTNAME")
-
-		n, found := strings.CutPrefix(strings.TrimSpace(name), "LIGHTCURVE_Q")
-		if !found {
-			continue
-		}
-
-		q, err := strconv.Atoi(n)
-		if err != nil {
-			return p, fmt.Errorf("%w: extension %q", errKepler, name)
-		}
-
-		if err := p.readQuarter(table, q); err != nil {
-			return p, fmt.Errorf("quarter %d: %w", q, err)
-		}
-	}
-
-	if len(p.Quarters) == 0 {
-		return p, fmt.Errorf("%w: no LIGHTCURVE_Qn tables", errKepler)
+		p.PSF.read(q, q.PSF)
+		p.Aperture.read(q, q.Aperture)
 	}
 
 	return p, nil
 }
 
-func (p *keplerProduct) readPrimary(h *fits.Header) error {
-	for key, want := range map[string]string{"TELESCOP": "Kepler", "HLSPID": "KBONUS-BKG", "TIMESYS": "TDB"} {
-		value, err := h.GetString(key)
-		if err != nil || strings.TrimSpace(value) != want {
-			return fmt.Errorf("%w: %s: expected %s, got %q", errKepler, key, want, value)
-		}
-	}
-
-	var err error
-	if p.KIC, err = h.GetInt("KEPLERID"); err != nil {
-		return fmt.Errorf("read KEPLERID: %w", err)
-	}
-
-	if p.ExposureSeconds, err = h.GetFloat("XPOSURE"); err != nil || !finite(p.ExposureSeconds) || p.ExposureSeconds <= 0 {
-		return fmt.Errorf("%w: invalid XPOSURE", errKepler)
-	}
-
-	for _, v := range []struct {
-		key string
-		to  *string
-	}{{"HLSPVER", &p.Version}, {"PROCVER", &p.ProcessingVersion}, {"VERSION", &p.SoftwareVersion}} {
-		s, err := h.GetString(v.key)
-		if err != nil {
-			return fmt.Errorf("read %s: %w", v.key, err)
-		}
-
-		*v.to = strings.TrimSpace(s)
-	}
-
-	// The star's own Gaia designation and position, and the target whose
-	// pixels hold it. None is needed to search, so a product without them
-	// still reads.
-	if s, err := h.GetString("GAIAID"); err == nil {
-		p.GaiaID = strings.TrimSpace(s)
-	}
-
-	if v, err := h.GetInt("TPFORG"); err == nil {
-		p.OriginTarget = v
-	}
-
-	for _, v := range []struct {
-		key string
-		to  **float64
-	}{{"RA_OBJ", &p.RA}, {"DEC_OBJ", &p.Dec}} {
-		if x, err := h.GetFloat(v.key); err == nil && finite(x) {
-			*v.to = &x
-		}
-	}
-
-	return nil
-}
-
-func (p *keplerProduct) readQuarter(table *fits.BintableHDU, q int) error {
-	h := table.Header()
-
-	if v, err := h.GetInt("QUARTER"); err != nil || v != q {
-		return fmt.Errorf("%w: QUARTER does not match the extension name", errKepler)
-	}
-
-	if slices.ContainsFunc(p.Quarters, func(o quarter) bool { return o.Quarter == q }) {
-		return fmt.Errorf("%w: repeated quarter", errKepler)
-	}
-
-	meta := quarter{Quarter: q}
-
-	for _, v := range []struct {
-		key string
-		to  *float64
-	}{{"PSFFRAC", &meta.PSFFraction}, {"CROWDSAP", &meta.Crowding}, {"FLFRCSAP", &meta.FluxFraction}} {
-		x, err := h.GetFloat(v.key)
-		if err != nil || !finite(x) {
-			return fmt.Errorf("%w: invalid %s", errKepler, v.key)
-		}
-
-		*v.to = x
-	}
-
-	for _, v := range []struct {
-		key string
-		to  *int
-	}{{"SEASON", &meta.Season}, {"CHANNEL", &meta.Channel}, {"MODULE", &meta.Module}, {"OUTPUT", &meta.Output}, {"NPIXSAP", &meta.AperturePixels}} {
-		x, err := h.GetInt(v.key)
-		if err != nil {
-			return fmt.Errorf("read %s: %w", v.key, err)
-		}
-
-		*v.to = x
-	}
-
-	units := map[string]string{"TIME": "BJD - 2454833", "FLUX": "e-/s", "FLUX_ERR": "e-/s", "SAP_FLUX": "e-/s", "SAP_FLUX_ERR": "e-/s"}
-	for col, want := range units {
-		u, err := table.ColumnUnit(col)
-		if err != nil || u != want {
-			return fmt.Errorf("%w: %s: expected unit %q, got %q", errKepler, col, want, u)
-		}
-	}
-
-	cols := map[string][]float64{}
-
-	for _, name := range []string{"TIME", "CADENCENO", "SAP_QUALITY", "FLUX", "FLUX_ERR", "SAP_FLUX", "SAP_FLUX_ERR"} {
-		col, err := table.GetFloatColumn(name)
-		if err != nil {
-			return fmt.Errorf("read column %s: %w", name, err)
-		}
-
-		cols[name] = col
-	}
-
-	meta.Rows = len(cols["TIME"])
-	p.Quarters = append(p.Quarters, meta)
-
-	for _, x := range []*extraction{&p.PSF, &p.Aperture} {
-		x.read(q, cols["TIME"], cols["CADENCENO"], cols["SAP_QUALITY"], cols[x.FluxColumn], cols[x.SigmaColumn])
-	}
-
-	return nil
-}
-
 // read applies the same row rules to one extraction that readProduct applies
 // to a TESS product, with the quarter recorded so rows stay identifiable.
-func (x *extraction) read(q int, times, cadences, quality, flux, sigma []float64) {
-	for j, t := range times {
-		f, sig, qual, cad := flux[j], sigma[j], quality[j], cadences[j]
+func (x *extraction) read(q kepler.BonusQuarter, m kepler.Photometry) {
+	for j, t := range q.TimeOffsets {
+		f, sig, qual, cad := m.Flux[j], m.FluxSigma[j], q.Quality[j], q.Cadences[j]
 
 		var reason string
 
 		switch {
-		case !finite(qual):
-			reason = "missing quality"
 		case qual != 0:
-			reason = fmt.Sprintf("quality mask %g", qual)
-		case !finite(t):
+			reason = fmt.Sprintf("quality mask %d", qual)
+		case !finite(t.Days()):
 			reason = "invalid time"
 		case !finite(f):
 			reason = "invalid flux"
 		case !finite(sig) || sig <= 0:
 			reason = "invalid uncertainty"
-		case !finite(cad) || cad < 0 || math.Trunc(cad) != cad || cad > math.MaxInt32:
+		case cad < 0:
 			reason = "invalid cadence number"
 		}
 
 		if reason != "" {
-			x.Rejected = append(x.Rejected, rejection{Quarter: q, Row: j + 1, Reason: reason})
+			x.Rejected = append(x.Rejected, rejection{Quarter: q.Quarter, Row: j + 1, Reason: reason})
 			continue
 		}
 
-		x.accepted = append(x.accepted, sample{Quarter: q, Row: j + 1, Cadence: int(cad), TimeBTJD: t + bkjdToBTJD, Flux: f, Sigma: sig})
+		x.accepted = append(x.accepted, sample{Quarter: q.Quarter, Row: j + 1, Cadence: cad, TimeBTJD: t.Days() + bkjdToBTJD, Flux: f, Sigma: sig})
 	}
 }
 
