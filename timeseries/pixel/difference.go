@@ -5,8 +5,8 @@ import (
 	"math"
 	"slices"
 
+	"github.com/TuSKan/astrogo/timeseries"
 	"github.com/TuSKan/astrogo/timeseries/internal/boxfit"
-	"github.com/TuSKan/astrogo/timeseries/vet"
 	"github.com/TuSKan/astrogo/unit"
 )
 
@@ -57,7 +57,7 @@ type DifferenceImage struct {
 // It returns an error wrapping [ErrInvalidInput] for a stamp, exposure or
 // ephemeris it cannot use, and one wrapping [ErrNotMeasured] for fewer than
 // two events.
-func Difference(s Stamp, exposure unit.Duration, e vet.Ephemeris) (DifferenceImage, error) {
+func Difference(s Stamp, exposure unit.Duration, e timeseries.Ephemeris) (DifferenceImage, error) {
 	if err := check(s, e); err != nil {
 		return DifferenceImage{}, err
 	}
@@ -84,7 +84,7 @@ func Difference(s Stamp, exposure unit.Duration, e vet.Ephemeris) (DifferenceIma
 	var cycles []int
 
 	for _, t := range s.TimeOffsets {
-		if n := cycleOf(t, e); !slices.Contains(cycles, n) {
+		if n := e.Cycle(t); !slices.Contains(cycles, n) {
 			cycles = append(cycles, n)
 		}
 	}
@@ -94,7 +94,7 @@ func Difference(s Stamp, exposure unit.Duration, e vet.Ephemeris) (DifferenceIma
 	img := DifferenceImage{Rows: s.Rows, Columns: s.Columns}
 
 	for _, n := range cycles {
-		depth, sigma, ok := pixelEvent(s, usable, exposure, e.Midpoint+unit.Duration(n)*e.Period, e.Duration)
+		depth, sigma, ok := pixelEvent(s, usable, exposure, e.Predicted(n), e.Duration)
 		if !ok {
 			continue
 		}
@@ -202,31 +202,17 @@ func (img *DifferenceImage) combine(usable []bool) {
 	pixels := len(usable)
 	img.Depth, img.Sigma = nanPixels(pixels), nanPixels(pixels)
 	img.Valid = make([]bool, pixels)
-	n := float64(len(img.EventDepths))
+	n := len(img.EventDepths)
+	depths, sigmas := make([]float64, n), make([]float64, n)
 
 	for k, use := range usable {
-		var sw, swd float64
-
-		for e, depths := range img.EventDepths {
-			if s := img.EventSigmas[e][k]; !math.IsNaN(depths[k]) && !math.IsNaN(s) {
-				w := 1 / (s * s)
-				sw += w
-				swd += w * depths[k]
-			}
+		for e := range n {
+			depths[e], sigmas[e] = img.EventDepths[e][k], img.EventSigmas[e][k]
 		}
 
-		mu := swd / sw
-
-		var spread float64
-
-		for e, depths := range img.EventDepths {
-			if s := img.EventSigmas[e][k]; !math.IsNaN(depths[k]) && !math.IsNaN(s) {
-				a := (depths[k] - mu) * (1 / (s * s)) / sw
-				spread += a * a
-			}
-		}
-
-		sigma := max(math.Sqrt(1/sw), math.Sqrt(spread*n/(n-1)))
+		// Every event counts, measured in the pixel or not, as in Planethunt.
+		mu, white, cluster := boxfit.Combine(depths, sigmas, n)
+		sigma := max(white, cluster)
 		img.Depth[k], img.Sigma[k] = mu, sigma
 
 		img.Valid[k] = use && finite(mu) && finite(sigma) && sigma > 0

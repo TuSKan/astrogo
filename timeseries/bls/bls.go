@@ -1,9 +1,11 @@
 // Package bls searches a light curve for periodic box-shaped dips with the Box
 // Least Squares method of Kovács, Zucker & Mazeh (2002, A&A 391, 369),
-// weighting each measurement by its inverse variance. For transit work, pass
-// barycentric exposure midpoints relative to one origin. The caller selects
-// the exposures, removes trends, chooses the trial grid, and interprets
-// aliases and candidate periods.
+// weighting each measurement by its inverse variance. It searches a
+// [timeseries.LightCurve] and gives each trial period's best box as a
+// [timeseries.Ephemeris]. For transit work, pass barycentric exposure
+// midpoints relative to one origin. The caller selects the exposures, removes
+// trends, chooses the trial grid, and interprets aliases and candidate
+// periods.
 //
 // The power of a box is half the χ² it removes from a constant light curve
 // when the level outside it is taken as known, ½·W·δ², with W the summed
@@ -18,6 +20,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/TuSKan/astrogo/timeseries"
 	"github.com/TuSKan/astrogo/unit"
 )
 
@@ -27,30 +30,23 @@ var ErrInvalidInput = errors.New("bls: invalid input")
 // ErrNumericRange marks a search beyond float64 resolution or range.
 var ErrNumericRange = errors.New("bls: numeric range exceeded")
 
-// LightCurve holds aligned measurements in any order. TimeOffsets are elapsed
-// since an origin retained by the caller. Flux and its positive one-sigma
-// uncertainty use the same linear units. Repeated times are separate samples.
-type LightCurve struct {
-	TimeOffsets []unit.Duration
-	Flux        []float64
-	FluxSigma   []float64
-}
-
 // Grid gives the periods to evaluate and the box widths to try at every period.
 type Grid struct {
 	Periods   []unit.Duration
 	Durations []unit.Duration
 }
 
-// Trial describes the highest-power supported dip at one period.
+// Trial describes the highest-power supported dip at one period. Its
+// Ephemeris holds the period, the box's width on the phase grid as its
+// Duration, and the box's center as its Midpoint, in [0, Period) from the
+// caller's time origin.
 type Trial struct {
-	Period         unit.Duration
-	Valid          bool          // False if no box separates a dip from a measured baseline.
-	Duration       unit.Duration // Width on the phase grid.
-	MidpointOffset unit.Duration // In [0, Period), from the caller's time origin.
-	Depth          float64       // Out-of-box minus in-box weighted mean flux.
-	DepthSigma     float64       // One-sigma depth error, assuming independent measurement errors.
-	Power          float64       // ½·W·Depth², W the summed inverse variance inside the box.
+	timeseries.Ephemeris
+
+	Valid      bool    // False if no box separates a dip from a measured baseline.
+	Depth      float64 // Out-of-box minus in-box weighted mean flux.
+	DepthSigma float64 // One-sigma depth error, assuming independent measurement errors.
+	Power      float64 // ½·W·Depth², W the summed inverse variance inside the box.
 }
 
 type sums struct{ weight, flux float64 }
@@ -66,7 +62,7 @@ type observation struct {
 
 func finite(x float64) bool { return !math.IsNaN(x) && !math.IsInf(x, 0) }
 
-func observations(curve LightCurve) ([]observation, float64, error) {
+func observations(curve timeseries.LightCurve) ([]observation, float64, error) {
 	n := len(curve.TimeOffsets)
 	if n < 2 || len(curve.Flux) != n || len(curve.FluxSigma) != n {
 		return nil, 0, fmt.Errorf("%w: need at least two aligned times, fluxes and uncertainties", ErrInvalidInput)
@@ -131,8 +127,11 @@ func phaseStep(grid Grid) (float64, error) {
 	return step, nil
 }
 
-// Search returns one trial per input period, in input order. Phase bin spacing
-// is one tenth the shortest trial duration, anchored at the earliest sample.
+// Search returns one trial per input period, in input order. The light
+// curve's measurements may come in any order, repeated times being separate
+// samples; every time and flux must be finite and every FluxSigma positive and
+// finite, and Segments are ignored. Phase bin spacing is one tenth the
+// shortest trial duration, anchored at the earliest sample.
 // Durations are rounded to the nearest whole bin, and one that rounds to the
 // whole period is skipped at that period. Windows include their left
 // edge and exclude their right edge. Bins wrap across phase zero.
@@ -141,7 +140,7 @@ func phaseStep(grid Grid) (float64, error) {
 // Invalid inputs or unrepresentable numerical results return an error and no
 // partial results, wrapping [ErrInvalidInput] or [ErrNumericRange]. Concurrent
 // searches can share inputs. Search neither mutates nor retains them.
-func Search(curve LightCurve, grid Grid) ([]Trial, error) {
+func Search(curve timeseries.LightCurve, grid Grid) ([]Trial, error) {
 	step, err := phaseStep(grid)
 	if err != nil {
 		return nil, err
@@ -344,8 +343,11 @@ func searchWidth(best *Trial, bins []int64, tree []sums, step, origin, requested
 				}
 
 				d := unit.Days(duration)
-				if !best.Valid || power > best.Power || (power == best.Power && (d < best.Duration || (d == best.Duration && mid < best.MidpointOffset))) {
-					*best = Trial{best.Period, true, d, mid, depth, sigma, power}
+				if !best.Valid || power > best.Power || (power == best.Power && (d < best.Duration || (d == best.Duration && mid < best.Midpoint))) {
+					*best = Trial{
+						Period: best.Period, Midpoint: mid, Duration: d,
+						Valid: true, Depth: depth, DepthSigma: sigma, Power: power,
+					}
 				}
 			}
 		}

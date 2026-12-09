@@ -7,10 +7,10 @@
 // cycles agree, nothing dims half a period away, and its depth stands out from
 // the depths found at the same ephemeris shifted in phase.
 //
-// Times are [unit.Duration] offsets from an origin the caller keeps, as in
-// timeseries/bls and timeseries/transit, and the package performs no I/O. The
-// caller selects and normalizes the measurements, chooses the ephemeris, and
-// decides what the flags mean for its candidate.
+// It takes a [timeseries.LightCurve] and a [timeseries.Ephemeris], with
+// times as [unit.Duration] offsets from an origin the caller keeps, and
+// performs no I/O. The caller selects and normalizes the measurements,
+// chooses the ephemeris, and decides what the flags mean for its candidate.
 package vet
 
 import (
@@ -20,6 +20,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/TuSKan/astrogo/timeseries"
 	"github.com/TuSKan/astrogo/timeseries/internal/boxfit"
 	"github.com/TuSKan/astrogo/unit"
 )
@@ -27,28 +28,6 @@ import (
 // ErrInvalidInput reports a light curve, exposure or ephemeris the vetting
 // cannot use.
 var ErrInvalidInput = errors.New("vet: invalid input")
-
-// LightCurve holds measurements sorted by time. TimeOffsets are the
-// exposures' midpoints, elapsed since an origin the caller keeps; Flux and its
-// one-sigma error FluxSigma share linear units, normalized so a depth reads as
-// a fraction of the flux. A missing, non-finite or non-positive FluxSigma is
-// taken as the event's noise floor. Segments, if not nil, labels each
-// measurement with the stretch of observations it belongs to, a Kepler
-// quarter or a TESS sector, and an event whose window spans segments is
-// fitted separately in each; nil puts every measurement in segment 0.
-type LightCurve struct {
-	TimeOffsets []unit.Duration
-	Flux        []float64
-	FluxSigma   []float64
-	Segments    []int
-}
-
-// Ephemeris is a transit's period, the midpoint of one of its transits as an
-// offset from the light curve's origin, and its duration. The duration must be
-// positive and under 0.23 of the period, so an event's window exceeds it.
-type Ephemeris struct {
-	Period, Midpoint, Duration unit.Duration
-}
 
 // Event is the fit of one predicted transit in one segment: Depth, a fraction
 // of the flux, and its error DepthSigma. Cycle counts periods from the
@@ -137,9 +116,16 @@ type Report struct {
 // being the fraction of each exposure, of length exposure, inside the
 // transit. A fit needs at least two measurements in the box, two outside it,
 // and four more than a duration before its center and after it. Each error is
-// raised to the event's NoiseFloor, and the depth's error is inflated by the
-// fit's reduced χ² when that exceeds one.
-func Events(lc LightCurve, exposure unit.Duration, e Ephemeris) ([]Event, error) {
+// raised to the event's NoiseFloor, a missing, non-finite or non-positive one
+// taken as it, and the depth's error is inflated by the fit's reduced χ² when
+// that exceeds one.
+//
+// The light curve's times must be finite and sorted and its fluxes finite,
+// normalized so a depth reads as a fraction of the flux. The exposure must be
+// positive, and the ephemeris's midpoint and period finite and its duration
+// positive and under 0.23 of the period, so an event's window exceeds it.
+// Anything else is refused with [ErrInvalidInput].
+func Events(lc timeseries.LightCurve, exposure unit.Duration, e timeseries.Ephemeris) ([]Event, error) {
 	if err := check(lc, exposure, e); err != nil {
 		return nil, err
 	}
@@ -195,8 +181,9 @@ func Combine(events []Event) *Combined {
 // is raised for fewer than three events, for one event holding more than half
 // the summed weighted depth, for no events or a primary SNR under 5, for odd
 // and even depths more than 3σ apart, for a secondary SNR over 3, and for a
-// test without the events to make it.
-func Vet(lc LightCurve, exposure unit.Duration, e Ephemeris, controls int) (Report, error) {
+// test without the events to make it. It refuses what [Events] refuses, and
+// a negative number of controls.
+func Vet(lc timeseries.LightCurve, exposure unit.Duration, e timeseries.Ephemeris, controls int) (Report, error) {
 	if err := check(lc, exposure, e); err != nil {
 		return Report{}, err
 	}
@@ -243,7 +230,7 @@ func Vet(lc LightCurve, exposure unit.Duration, e Ephemeris, controls int) (Repo
 }
 
 // check refuses what Events and Vet cannot use.
-func check(lc LightCurve, exposure unit.Duration, e Ephemeris) error {
+func check(lc timeseries.LightCurve, exposure unit.Duration, e timeseries.Ephemeris) error {
 	n := len(lc.TimeOffsets)
 	if len(lc.Flux) != n || len(lc.FluxSigma) != n || (lc.Segments != nil && len(lc.Segments) != n) {
 		return fmt.Errorf("%w: %d times, %d fluxes, %d errors and %d segments",
@@ -264,9 +251,8 @@ func check(lc LightCurve, exposure unit.Duration, e Ephemeris) error {
 		return fmt.Errorf("%w: an exposure of %v", ErrInvalidInput, exposure)
 	}
 
-	if !(e.Duration > 0) || !(e.Duration < .23*e.Period) || !finite(float64(e.Period)) || !finite(float64(e.Midpoint)) {
-		return fmt.Errorf("%w: the ephemeris needs a finite midpoint and period, and a positive duration "+
-			"under 0.23 of the period", ErrInvalidInput)
+	if err := boxfit.CheckEphemeris(e); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 
 	return nil
@@ -276,14 +262,14 @@ func check(lc LightCurve, exposure unit.Duration, e Ephemeris) error {
 // spans. With exclude, the measurements within its duration of its own
 // midpoints are dropped once the window has been counted, as the phase
 // controls drop the real transits.
-func events(lc LightCurve, exposure unit.Duration, e Ephemeris, exclude *Ephemeris) []Event {
+func events(lc timeseries.LightCurve, exposure unit.Duration, e timeseries.Ephemeris, exclude *timeseries.Ephemeris) []Event {
 	window := min(max(3*e.Duration, unit.Days(.15)), .23*e.Period)
 	times := lc.TimeOffsets
 
 	var cycles []int
 
 	for _, t := range times {
-		if n := int(math.RoundToEven(float64((t - e.Midpoint) / e.Period))); !slices.Contains(cycles, n) {
+		if n := e.Cycle(t); !slices.Contains(cycles, n) {
 			cycles = append(cycles, n)
 		}
 	}
@@ -293,7 +279,7 @@ func events(lc LightCurve, exposure unit.Duration, e Ephemeris, exclude *Ephemer
 	var out []Event
 
 	for _, n := range cycles {
-		center := e.Midpoint + unit.Duration(n)*e.Period
+		center := e.Predicted(n)
 		a := sort.Search(len(times), func(i int) bool { return times[i] >= center-window })
 		b := sort.Search(len(times), func(i int) bool { return times[i] >= center+window })
 
@@ -350,7 +336,7 @@ func segmentOrder(segments []int, a, b int) []int {
 }
 
 // phase is t's offset from the nearest of e's midpoints, in [−P/2, P/2).
-func phase(t unit.Duration, e Ephemeris) unit.Duration {
+func phase(t unit.Duration, e timeseries.Ephemeris) unit.Duration {
 	m := unit.Duration(math.Mod(float64(t-e.Midpoint+e.Period/2), float64(e.Period)))
 	if m < 0 {
 		m += e.Period
@@ -360,7 +346,7 @@ func phase(t unit.Duration, e Ephemeris) unit.Duration {
 }
 
 // fit fits one event to the measurements rows, centered at center.
-func fit(lc LightCurve, rows []int, exposure, center, duration, window unit.Duration) (Event, bool) {
+func fit(lc timeseries.LightCurve, rows []int, exposure, center, duration, window unit.Duration) (Event, bool) {
 	ev := Event{Predicted: center}
 	x := make([]float64, len(rows))
 	box := make([]float64, len(rows))
@@ -408,30 +394,12 @@ func fit(lc LightCurve, rows []int, exposure, center, duration, window unit.Dura
 // weightedDepth is the inverse-variance mean of the events' depths, its formal
 // error and its cluster-robust error, which for one event is the formal one.
 func weightedDepth(events []Event) (depth, white, cluster float64) {
-	var total float64
-	for _, e := range events {
-		total += 1 / (e.DepthSigma * e.DepthSigma)
+	depths, sigmas := make([]float64, len(events)), make([]float64, len(events))
+	for i, e := range events {
+		depths[i], sigmas[i] = e.Depth, e.DepthSigma
 	}
 
-	white = 1 / math.Sqrt(total)
-	for _, e := range events {
-		depth += e.Depth / (e.DepthSigma * e.DepthSigma) / total
-	}
-
-	cluster = white
-
-	if n := float64(len(events)); n > 1 {
-		var s float64
-
-		for _, e := range events {
-			a := 1 / (e.DepthSigma * e.DepthSigma) / total
-			s += (a * (e.Depth - depth)) * (a * (e.Depth - depth))
-		}
-
-		cluster = math.Sqrt(s * n / (n - 1))
-	}
-
-	return depth, white, cluster
+	return boxfit.Combine(depths, sigmas, len(events))
 }
 
 // cycleParity keeps the events of odd cycles for parity 1 and even ones for 0.

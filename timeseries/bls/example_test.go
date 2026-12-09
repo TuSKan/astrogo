@@ -5,6 +5,7 @@ import (
 
 	"github.com/TuSKan/astrogo/epoch"
 	"github.com/TuSKan/astrogo/plan"
+	"github.com/TuSKan/astrogo/timeseries"
 	"github.com/TuSKan/astrogo/timeseries/bls"
 	"github.com/TuSKan/astrogo/unit"
 )
@@ -12,7 +13,7 @@ import (
 func ExampleSearch() {
 	// The synthetic photometry has already been referred to the barycenter.
 	origin := epoch.FromJDParts(2457000, 0.125, epoch.TDB)
-	curve := bls.LightCurve{
+	curve := timeseries.LightCurve{
 		Flux:      []float64{1, .98, 1, 1, .98, 1, 1, .98, 1},
 		FluxSigma: []float64{.003, .002, .003, .003, .002, .003, .003, .002, .003},
 	}
@@ -42,7 +43,7 @@ func ExampleSearch() {
 	}
 	// In this synthetic system a separate contact measurement supplies T14.
 	// An actual follow-up requires a vetted epoch, period and timing errors.
-	e := plan.TransitEphemeris{Epoch: origin.Add(best.MidpointOffset), Period: best.Period, Duration: unit.Hours(2.5)}
+	e := plan.TransitEphemeris{Epoch: origin.Add(best.Midpoint), Period: best.Period, Duration: unit.Hours(2.5)}
 	window := plan.Window{Start: origin.Add(unit.Days(6)), End: origin.Add(unit.Days(7))}
 
 	events, err := e.Transits(window, plan.TransitWindow{})

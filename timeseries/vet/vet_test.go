@@ -7,11 +7,12 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/TuSKan/astrogo/timeseries"
 	"github.com/TuSKan/astrogo/unit"
 )
 
 func TestPhase(t *testing.T) {
-	e := Ephemeris{Period: unit.Days(8), Midpoint: unit.Days(100)}
+	e := timeseries.Ephemeris{Period: unit.Days(8), Midpoint: unit.Days(100)}
 
 	for _, tc := range []struct{ t, want float64 }{
 		{101, 1}, {99, -1}, {105, -3}, {104, -4}, {96, -4}, {109, 1}, {69, 1}, {131, -1},
@@ -52,8 +53,8 @@ func splitAt(x float64) func(float64) int {
 
 // curve is a light curve at days 100 + xs, in segment 1 unless segment says
 // otherwise, of flux f(x) with errors 1e-3.
-func curve(xs []float64, segment func(float64) int, f func(float64) float64) LightCurve {
-	var lc LightCurve
+func curve(xs []float64, segment func(float64) int, f func(float64) float64) timeseries.LightCurve {
+	var lc timeseries.LightCurve
 
 	for _, x := range xs {
 		s := 1
@@ -100,7 +101,7 @@ func TestEventsSelectsAndFitsEvents(t *testing.T) {
 		lc := curve(slices.Sorted(slices.Values(tc.xs)), tc.segment,
 			func(x float64) float64 { return 1 + 3e-4*x - depth*sampledOverlap(x, tc.exposure, tc.hours/24) })
 
-		events, err := Events(lc, unit.Days(tc.exposure), Ephemeris{Period: unit.Days(10), Midpoint: unit.Days(mid), Duration: unit.Hours(tc.hours)})
+		events, err := Events(lc, unit.Days(tc.exposure), timeseries.Ephemeris{Period: unit.Days(10), Midpoint: unit.Days(mid), Duration: unit.Hours(tc.hours)})
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
@@ -127,7 +128,7 @@ func TestEventsWithoutSegments(t *testing.T) {
 	lc := curve(xs, nil, func(x float64) float64 { return 1 - 2e-3*sampledOverlap(x, .02, 2./24) })
 	lc.Segments = nil
 
-	events, err := Events(lc, unit.Days(.02), Ephemeris{Period: unit.Days(10), Midpoint: unit.Days(100), Duration: unit.Hours(2)})
+	events, err := Events(lc, unit.Days(.02), timeseries.Ephemeris{Period: unit.Days(10), Midpoint: unit.Days(100), Duration: unit.Hours(2)})
 	if err != nil || len(events) != 1 || events[0].Segment != 0 {
 		t.Errorf("events %+v, err %v: want one, in segment 0", events, err)
 	}
@@ -146,7 +147,7 @@ func TestEventsInflatesForMisfit(t *testing.T) {
 		lc.FluxSigma[i] = 1e-5
 	}
 
-	events, err := Events(lc, unit.Days(.02), Ephemeris{Period: unit.Days(10), Midpoint: unit.Days(100), Duration: unit.Hours(2)})
+	events, err := Events(lc, unit.Days(.02), timeseries.Ephemeris{Period: unit.Days(10), Midpoint: unit.Days(100), Duration: unit.Hours(2)})
 	if err != nil || len(events) != 1 || events[0].Inflation < 2 {
 		t.Errorf("events %+v, err %v: want one, its variance inflated at least twofold", events, err)
 	}
@@ -165,8 +166,8 @@ func TestEventsExcludesTheEphemeris(t *testing.T) {
 		return 1
 	})
 
-	control := Ephemeris{Period: unit.Days(10), Midpoint: unit.Days(100.5), Duration: unit.Hours(2)}
-	excluded := Ephemeris{Period: unit.Days(10), Midpoint: unit.Days(100.3), Duration: unit.Hours(2)}
+	control := timeseries.Ephemeris{Period: unit.Days(10), Midpoint: unit.Days(100.5), Duration: unit.Hours(2)}
+	excluded := timeseries.Ephemeris{Period: unit.Days(10), Midpoint: unit.Days(100.3), Duration: unit.Hours(2)}
 
 	all := events(lc, unit.Days(.005), control, nil)
 	if len(all) != 1 || all[0].Before != 6 {
@@ -317,11 +318,11 @@ func TestFlags(t *testing.T) {
 // holding a 3-hour dip every 3.3 days, 1% deep on odd cycles and even deep on
 // even ones, and an eclipse secondary deep at phase 0.5, with white noise of
 // 0.1% and errors that say so.
-func synthetic(even, secondary float64) (LightCurve, unit.Duration, Ephemeris) {
+func synthetic(even, secondary float64) (timeseries.LightCurve, unit.Duration, timeseries.Ephemeris) {
 	rng := rand.New(rand.NewPCG(11, 7))
 	exposure := 1765.464 / 86400
 
-	var lc LightCurve
+	var lc timeseries.LightCurve
 
 	for s := range 8 {
 		start := 200 + 9*float64(s)
@@ -342,7 +343,7 @@ func synthetic(even, secondary float64) (LightCurve, unit.Duration, Ephemeris) {
 		}
 	}
 
-	return lc, unit.Days(exposure), Ephemeris{Period: unit.Days(3.3), Midpoint: unit.Days(201), Duration: unit.Hours(3)}
+	return lc, unit.Days(exposure), timeseries.Ephemeris{Period: unit.Days(3.3), Midpoint: unit.Days(201), Duration: unit.Hours(3)}
 }
 
 // TestVet: a clean transit raises no flag and ranks above every control;
@@ -389,27 +390,35 @@ func TestRefusals(t *testing.T) {
 
 	for _, tc := range []struct {
 		name     string
-		edit     func(*LightCurve, *unit.Duration, *Ephemeris)
+		edit     func(*timeseries.LightCurve, *unit.Duration, *timeseries.Ephemeris)
 		controls int
 	}{
-		{"a flux missing", func(lc *LightCurve, _ *unit.Duration, _ *Ephemeris) { lc.Flux = lc.Flux[1:] }, 24},
-		{"an error missing", func(lc *LightCurve, _ *unit.Duration, _ *Ephemeris) { lc.FluxSigma = lc.FluxSigma[1:] }, 24},
-		{"a segment missing", func(lc *LightCurve, _ *unit.Duration, _ *Ephemeris) { lc.Segments = lc.Segments[1:] }, 24},
-		{"times out of order", func(lc *LightCurve, _ *unit.Duration, _ *Ephemeris) {
+		{"a flux missing", func(lc *timeseries.LightCurve, _ *unit.Duration, _ *timeseries.Ephemeris) { lc.Flux = lc.Flux[1:] }, 24},
+		{"an error missing", func(lc *timeseries.LightCurve, _ *unit.Duration, _ *timeseries.Ephemeris) {
+			lc.FluxSigma = lc.FluxSigma[1:]
+		}, 24},
+		{"a segment missing", func(lc *timeseries.LightCurve, _ *unit.Duration, _ *timeseries.Ephemeris) {
+			lc.Segments = lc.Segments[1:]
+		}, 24},
+		{"times out of order", func(lc *timeseries.LightCurve, _ *unit.Duration, _ *timeseries.Ephemeris) {
 			lc.TimeOffsets[3], lc.TimeOffsets[4] = lc.TimeOffsets[4], lc.TimeOffsets[3]
 		}, 24},
-		{"a flux that is NaN", func(lc *LightCurve, _ *unit.Duration, _ *Ephemeris) { lc.Flux[7] = math.NaN() }, 24},
-		{"an infinite time", func(lc *LightCurve, _ *unit.Duration, _ *Ephemeris) {
+		{"a flux that is NaN", func(lc *timeseries.LightCurve, _ *unit.Duration, _ *timeseries.Ephemeris) { lc.Flux[7] = math.NaN() }, 24},
+		{"an infinite time", func(lc *timeseries.LightCurve, _ *unit.Duration, _ *timeseries.Ephemeris) {
 			lc.TimeOffsets[len(lc.TimeOffsets)-1] = unit.Duration(math.Inf(1))
 		}, 24},
-		{"no exposure", func(_ *LightCurve, x *unit.Duration, _ *Ephemeris) { *x = 0 }, 24},
-		{"no duration", func(_ *LightCurve, _ *unit.Duration, e *Ephemeris) { e.Duration = 0 }, 24},
-		{"a duration of 0.23 period", func(_ *LightCurve, _ *unit.Duration, e *Ephemeris) { e.Duration = .23 * e.Period }, 24},
-		{"a NaN period", func(_ *LightCurve, _ *unit.Duration, e *Ephemeris) { e.Period = unit.Duration(math.NaN()) }, 24},
-		{"a NaN midpoint", func(_ *LightCurve, _ *unit.Duration, e *Ephemeris) { e.Midpoint = unit.Duration(math.NaN()) }, 24},
-		{"negative controls", func(*LightCurve, *unit.Duration, *Ephemeris) {}, -1},
+		{"no exposure", func(_ *timeseries.LightCurve, x *unit.Duration, _ *timeseries.Ephemeris) { *x = 0 }, 24},
+		{"no duration", func(_ *timeseries.LightCurve, _ *unit.Duration, e *timeseries.Ephemeris) { e.Duration = 0 }, 24},
+		{"a duration of 0.23 period", func(_ *timeseries.LightCurve, _ *unit.Duration, e *timeseries.Ephemeris) { e.Duration = .23 * e.Period }, 24},
+		{"a NaN period", func(_ *timeseries.LightCurve, _ *unit.Duration, e *timeseries.Ephemeris) {
+			e.Period = unit.Duration(math.NaN())
+		}, 24},
+		{"a NaN midpoint", func(_ *timeseries.LightCurve, _ *unit.Duration, e *timeseries.Ephemeris) {
+			e.Midpoint = unit.Duration(math.NaN())
+		}, 24},
+		{"negative controls", func(*timeseries.LightCurve, *unit.Duration, *timeseries.Ephemeris) {}, -1},
 	} {
-		lc := LightCurve{
+		lc := timeseries.LightCurve{
 			TimeOffsets: slices.Clone(good.TimeOffsets), Flux: slices.Clone(good.Flux),
 			FluxSigma: slices.Clone(good.FluxSigma), Segments: slices.Clone(good.Segments),
 		}

@@ -9,10 +9,10 @@
 // image weighs each candidate source by how well a dip on it, spread over the
 // pixels as the PRF spreads its light, explains the image.
 //
-// Times are [unit.Duration] offsets from an origin the caller keeps, as in
-// timeseries/vet, whose [vet.Ephemeris] gives the transits, and the package
-// performs no I/O. The caller selects the exposures, places the candidate
-// sources on the stamp, and judges which source the measurements favor.
+// A [timeseries.Ephemeris] gives the transits, with times as [unit.Duration]
+// offsets from an origin the caller keeps, and the package performs no I/O.
+// The caller selects the exposures, places the candidate sources on the
+// stamp, and judges which source the measurements favor.
 package pixel
 
 import (
@@ -20,7 +20,8 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/TuSKan/astrogo/timeseries/vet"
+	"github.com/TuSKan/astrogo/timeseries"
+	"github.com/TuSKan/astrogo/timeseries/internal/boxfit"
 	"github.com/TuSKan/astrogo/unit"
 )
 
@@ -52,9 +53,10 @@ type Stamp struct {
 }
 
 // check refuses a stamp or ephemeris the measurements cannot use. A flux or
-// error may be NaN, but not infinite. The duration must be positive and under
-// 0.23 of the period, as [vet.Ephemeris] requires.
-func check(s Stamp, e vet.Ephemeris) error {
+// error may be NaN, but not infinite. The ephemeris's midpoint and period must
+// be finite and its duration positive and under 0.23 of the period, as
+// timeseries/vet requires.
+func check(s Stamp, e timeseries.Ephemeris) error {
 	if s.Rows <= 0 || s.Columns <= 0 {
 		return fmt.Errorf("%w: a stamp of %d × %d pixels", ErrInvalidInput, s.Rows, s.Columns)
 	}
@@ -86,17 +88,11 @@ func check(s Stamp, e vet.Ephemeris) error {
 		}
 	}
 
-	if !(e.Duration > 0) || !(e.Duration < .23*e.Period) || !finite(float64(e.Period)) || !finite(float64(e.Midpoint)) {
-		return fmt.Errorf("%w: the ephemeris needs a finite midpoint and period, and a positive duration "+
-			"under 0.23 of the period", ErrInvalidInput)
+	if err := boxfit.CheckEphemeris(e); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 
 	return nil
-}
-
-// cycleOf is the transit nearest t, in periods from the ephemeris's midpoint.
-func cycleOf(t unit.Duration, e vet.Ephemeris) int {
-	return int(math.RoundToEven(float64((t - e.Midpoint) / e.Period)))
 }
 
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }

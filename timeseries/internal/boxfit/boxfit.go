@@ -1,6 +1,7 @@
 // Package boxfit fits the depth of a box-shaped dip over a local line, the
 // measurement timeseries/vet makes of each transit and timeseries/pixel of
-// each pixel, and holds the robust statistics both use.
+// each pixel, and holds what else both share: the robust statistics, the
+// check of an ephemeris, and the combination of the events' depths.
 package boxfit
 
 import (
