@@ -262,6 +262,120 @@ func (img *ImageHDU) PhysicalValue(stored float64) float64 {
 	return img.BZero + img.BScale*stored
 }
 
+// PhysicalValues returns every pixel of the image as its physical value,
+// BZERO + BSCALE·stored, in the order of Axes, slowest-varying first, with
+// NaN for a pixel of an integer image holding BLANK. A BSCALE of 0 is taken
+// for 1, as the writer takes it, and a floating image's BLANK, which FITS
+// reserves for integer images, is ignored.
+//
+// The Tensor of an unsigned image holds its stored values with BZERO already
+// added back, and BZERO is applied once: BSCALE 1 leaves the values as they
+// are. An unsigned Tensor a caller built with some other BZERO is taken as
+// the writer takes it, as holding the physical values.
+//
+// An image read by [ReadAt] or [OpenMmap] reads its whole payload. An image
+// that holds no pixels, or whose Tensor is not row-major, describes more
+// pixels than its buffer holds or holds a type no FITS image stores, is
+// [ErrInvalidSection].
+func (img *ImageHDU) PhysicalValues() ([]float64, error) {
+	_, _, dims, _, err := img.pixels()
+	if err != nil {
+		return nil, err
+	}
+
+	all, err := img.Section(make([]int64, len(dims)), dims)
+	if err != nil {
+		return nil, err
+	}
+	defer all.Release()
+
+	c := calibration{zero: img.BZero, scale: img.BScale, blank: img.Blank, hasBlank: img.HasBlank}
+	if c.scale == 0 {
+		c.scale = 1
+	}
+
+	switch t := all.(type) {
+	case *tensor.Uint8:
+		return calibrated(t.Uint8Values(), c), nil
+	case *tensor.Int16:
+		return calibrated(t.Int16Values(), c), nil
+	case *tensor.Int32:
+		return calibrated(t.Int32Values(), c), nil
+	case *tensor.Int64:
+		return calibrated(t.Int64Values(), c), nil
+	case *tensor.Uint16:
+		return calibratedUnsigned(t.Uint16Values(), BitpixInt16, c), nil
+	case *tensor.Uint32:
+		return calibratedUnsigned(t.Uint32Values(), BitpixInt32, c), nil
+	case *tensor.Uint64:
+		return calibratedUnsigned(t.Uint64Values(), BitpixInt64, c), nil
+	case *tensor.Float32:
+		c.hasBlank = false
+
+		return calibrated(t.Float32Values(), c), nil
+	case *tensor.Float64:
+		c.hasBlank = false
+
+		return calibrated(t.Float64Values(), c), nil
+	default:
+		return nil, fmt.Errorf("%w: no FITS image stores %s", ErrInvalidSection, all.DataType())
+	}
+}
+
+// calibration is how an image's stored values become physical ones.
+type calibration struct {
+	zero, scale float64
+	blank       int64
+	hasBlank    bool
+}
+
+// calibrated returns zero + scale·v for each stored value v, and NaN for
+// each that is BLANK.
+func calibrated[T uint8 | int16 | int32 | int64 | float32 | float64](stored []T, c calibration) []float64 {
+	out := make([]float64, len(stored))
+
+	for i, v := range stored {
+		if c.hasBlank && int64(v) == c.blank {
+			out[i] = math.NaN()
+
+			continue
+		}
+
+		out[i] = c.zero + c.scale*float64(v)
+	}
+
+	return out
+}
+
+// calibratedUnsigned returns the physical values of an unsigned image of
+// BITPIX bitpix whose values hold the stored ones plus the unsigned offset.
+// Read with that offset as BZERO, BLANK and BSCALE apply to the stored
+// value; built by a caller with any other BZERO, the values are physical.
+func calibratedUnsigned[T uint16 | uint32 | uint64](values []T, bitpix int, c calibration) []float64 {
+	out := make([]float64, len(values))
+	offset := unsignedBZero(bitpix)
+	half := uint64(1) << (bitpix - 1)
+
+	for i, u := range values {
+		if c.zero != offset {
+			out[i] = float64(u)
+
+			continue
+		}
+
+		stored := int64(uint64(u) - half) //nolint:gosec // two's-complement reinterpretation
+		if c.hasBlank && stored == c.blank {
+			out[i] = math.NaN()
+
+			continue
+		}
+
+		out[i] = c.zero + c.scale*float64(stored)
+	}
+
+	return out
+}
+
 // offsetToUnsigned adds the unsigned BZERO back in place, in native byte order.
 //
 // The inverse of the writer's offsetToSigned, and the same XOR of the sign bit:

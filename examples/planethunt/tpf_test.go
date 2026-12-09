@@ -39,7 +39,7 @@ func newTPFFixture(quarter int, rows []tpfRow) tpfFixture {
 	return tpfFixture{
 		primary: [][2]string{{"SIMPLE", "T"}, {"BITPIX", "8"}, {"NAXIS", "0"}, {"EXTEND", "T"}, {"TELESCOP", "'Kepler'"},
 			{"OBSMODE", "'long cadence'"}, {"KEPLERID", "5689116"}, {"QUARTER", strconv.Itoa(quarter)}, {"CHANNEL", "6"},
-			{"RA_OBJ", "285.905"}, {"DEC_OBJ", "40.9425"}},
+			{"MODULE", "3"}, {"OUTPUT", "2"}, {"RA_OBJ", "285.905"}, {"DEC_OBJ", "40.9425"}},
 		table: [][2]string{{"EXTNAME", "'TARGETTABLES'"}, {"TTYPE1", "'TIME'"}, {"TFORM1", "'D'"}, {"TUNIT1", "'BJD - 2454833'"},
 			{"TTYPE2", "'QUALITY'"}, {"TFORM2", "'J'"}, {"TTYPE3", "'FLUX'"}, {"TFORM3", "'20E'"}, {"TDIM3", "'(5,4)'"},
 			{"TUNIT3", "'e-/s'"}, {"TTYPE4", "'FLUX_ERR'"}, {"TFORM4", "'20E'"}, {"TDIM4", "'(5,4)'"}, {"TUNIT4", "'e-/s'"}},
@@ -201,6 +201,7 @@ func TestReadTPFRefusesWhatItCannotRead(t *testing.T) {
 		{"not Kepler", func(f *tpfFixture) { f.primary = set(f.primary, "TELESCOP", "'TESS'") }},
 		{"short cadence", func(f *tpfFixture) { f.primary = set(f.primary, "OBSMODE", "'short cadence'") }},
 		{"no QUARTER", func(f *tpfFixture) { f.primary = set(f.primary, "QUARTER", "") }},
+		{"no MODULE", func(f *tpfFixture) { f.primary = set(f.primary, "MODULE", "") }},
 		{"no RA_OBJ", func(f *tpfFixture) { f.primary = set(f.primary, "RA_OBJ", "") }},
 		{"another table", func(f *tpfFixture) { f.table = set(f.table, "EXTNAME", "'LIGHTCURVE'") }},
 		{"another image", func(f *tpfFixture) { f.aperture = set(f.aperture, "EXTNAME", "'MASK'") }},

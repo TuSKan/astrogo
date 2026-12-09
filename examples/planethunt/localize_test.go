@@ -192,7 +192,7 @@ func runLocalize(t *testing.T, gaia *fakeCone, path string, tpfs ...string) loca
 	t.Helper()
 
 	var out bytes.Buffer
-	if err := localizeCommand(context.Background(), gaia, path, localizeEphemeris, tpfs, &out); err != nil {
+	if err := localizeCommand(context.Background(), gaia, nil, path, localizeEphemeris, tpfs, &out); err != nil {
 		t.Fatal(err)
 	}
 
@@ -224,7 +224,7 @@ func TestLocalizeCommand(t *testing.T) {
 	q1 := sceneTPF(scene, 1, sceneRows(t, scene, sceneQuarters[0][0], sceneQuarters[0][1], 1))
 
 	var out bytes.Buffer
-	if err := localizeCommand(context.Background(), gaia, localizeKBONUS(t, scene), localizeEphemeris,
+	if err := localizeCommand(context.Background(), gaia, nil, localizeKBONUS(t, scene), localizeEphemeris,
 		[]string{writeTPF(t, q2), writeTPF(t, q1)}, &out); err != nil {
 		t.Fatal(err)
 	}
@@ -407,7 +407,7 @@ func TestLocalizeRefusals(t *testing.T) {
 	path := localizeKBONUS(t, scene)
 
 	run := func(gaia *fakeCone, kbonus string, e ephemeris, tpfs ...string) error {
-		return localizeCommand(context.Background(), gaia, kbonus, e, tpfs, &bytes.Buffer{})
+		return localizeCommand(context.Background(), gaia, nil, kbonus, e, tpfs, &bytes.Buffer{})
 	}
 
 	gaia := &fakeCone{targets: gaiaTargets(scene)}
@@ -464,8 +464,20 @@ func TestLocalizeUsage(t *testing.T) {
 		t.Errorf("no target pixel file: %v", err)
 	}
 
+	if err := command([]string{"localize", "-prf"}); !errors.Is(err, errUsage) {
+		t.Errorf("-prf without a directory: %v", err)
+	}
+
+	if err := command([]string{"localize", "-psf", "dir", "a.fits", "3.3", "201", "3", "b.fits"}); !errors.Is(err, errUsage) {
+		t.Errorf("an unknown flag: %v", err)
+	}
+
 	missing := filepath.Join(t.TempDir(), "missing.fits")
 	if err := command([]string{"localize", missing, "3.3", "201", "3", missing}); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a missing product: %v", err)
+	}
+
+	if err := command([]string{"localize", "-prf", t.TempDir(), missing, "3.3", "201", "3", missing}); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a missing product with a PRF: %v", err)
 	}
 }

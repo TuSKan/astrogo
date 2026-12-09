@@ -31,13 +31,16 @@ var neighborRadius, targetMatch = angle.Arcsec(30), angle.Arcsec(2)
 // where both have a V. Star marks the KBONUS star, by its GAIAID, and Target
 // the Gaia source nearest the target pixel files' own target, within 2″.
 // CentroidChi2 sums the centroid test over the quarters, and DeltaChi2 is
-// that less the star's.
+// that less the star's. PRFChi2 sums the source's PRF fit over the quarters
+// the PRF was fitted in, where every one of them fitted it, and
+// PRFDeltaChi2 is that less the star's.
 type neighbor struct {
 	Designation             string
 	Star, Target            bool `json:",omitempty"`
 	SeparationArcsec        float64
 	V, DeltaV, FluxRatio    *float64 `json:",omitempty"`
 	CentroidChi2, DeltaChi2 float64
+	PRFChi2, PRFDeltaChi2   *float64 `json:",omitempty"`
 	position                coord.ICRS
 }
 
@@ -51,7 +54,8 @@ type sourcePixel struct {
 
 // localizeQuarter is one target pixel file's quarter: the stamp, how many
 // exposures it kept, where each neighbor falls on it, its difference image
-// if it has two events, and its centroid test if it has three.
+// if it has two events, its centroid test if it has three, and its PRF fit
+// if a PRF was given and it has a difference image.
 type localizeQuarter struct {
 	File                            string
 	Quarter, Channel, Rows, Columns int
@@ -59,6 +63,7 @@ type localizeQuarter struct {
 	Sources                         []sourcePixel
 	Difference                      *differenceImage `json:",omitempty"`
 	Centroid                        *centroidShift   `json:",omitempty"`
+	PRF                             *prfQuarter      `json:",omitempty"`
 }
 
 // localizeReport is the localization. NoShiftChi2 sums the centroid test
@@ -80,8 +85,9 @@ type localizeReport struct {
 //
 // It seeks the Gaia sources around the star with gaia, measures each
 // quarter's difference image, boxing each exposure with the product's
-// XPOSURE, and runs the centroid test against every source.
-func localizeCommand(ctx context.Context, gaia resolve.ConeSearcher, path string, e ephemeris, tpfs []string, out io.Writer) error {
+// XPOSURE, and runs the centroid test against every source. Given prf, it
+// fits each difference image with the PRF of the stamp's module output.
+func localizeCommand(ctx context.Context, gaia resolve.ConeSearcher, prf *prfLibrary, path string, e ephemeris, tpfs []string, out io.Writer) error {
 	if err := e.check(); err != nil {
 		return err
 	}
@@ -109,7 +115,7 @@ func localizeCommand(ctx context.Context, gaia resolve.ConeSearcher, path string
 	exposure := p.ExposureSeconds / 86400
 
 	for _, tp := range pixels {
-		q, err := localizeQuarterOf(tp, neighbors, exposure, e)
+		q, err := localizeQuarterOf(tp, neighbors, exposure, e, prf)
 		if err != nil {
 			return err
 		}
@@ -219,8 +225,8 @@ func gaiaNeighbors(ctx context.Context, gaia resolve.ConeSearcher, p keplerProdu
 }
 
 // localizeQuarterOf places the neighbors on one quarter's stamp, at its
-// median exposure time, and measures the quarter.
-func localizeQuarterOf(tp targetPixels, neighbors []neighbor, exposure float64, e ephemeris) (localizeQuarter, error) {
+// median exposure time, and measures the quarter, with prf if it is given.
+func localizeQuarterOf(tp targetPixels, neighbors []neighbor, exposure float64, e ephemeris, prf *prfLibrary) (localizeQuarter, error) {
 	q := localizeQuarter{File: tp.File, Quarter: tp.Quarter, Channel: tp.Channel, Rows: tp.Rows, Columns: tp.Columns,
 		CCDColumn: tp.CCDColumn, CCDRow: tp.CCDRow, Exposures: len(tp.times)}
 
@@ -252,6 +258,21 @@ func localizeQuarterOf(tp targetPixels, neighbors []neighbor, exposure float64, 
 		q.Centroid = &c
 	}
 
+	if prf != nil && q.Difference != nil {
+		p, file, err := prf.forStamp(tp)
+		if err != nil {
+			return q, fmt.Errorf("quarter %d: %w", tp.Quarter, err)
+		}
+
+		star := slices.IndexFunc(neighbors, func(n neighbor) bool { return n.Star })
+		target := slices.IndexFunc(neighbors, func(n neighbor) bool { return n.Target })
+
+		if f, ok := prfQuarterOf(p, *q.Difference, q.Sources, star, target); ok {
+			f.File = file
+			q.PRF = &f
+		}
+	}
+
 	return q, nil
 }
 
@@ -279,6 +300,57 @@ func (r *localizeReport) score() {
 		if q.Centroid != nil {
 			r.NoShiftChi2 += q.Centroid.NoShiftChi2
 			r.CentroidDegreesOfFreedom += 2
+		}
+	}
+
+	r.scorePRF(star)
+}
+
+// scorePRF sums each neighbor's PRF fit over the quarters the PRF was fitted
+// in, for the neighbors every one of them fitted.
+func (r *localizeReport) scorePRF(star int) {
+	fitted := 0
+
+	for i := range r.Neighbors {
+		var sum float64
+
+		every := true
+
+		for _, q := range r.Quarters {
+			if q.PRF == nil {
+				continue
+			}
+
+			if fit := q.PRF.Sources[i].Fit; fit != nil {
+				sum += fit.Chi2
+			} else {
+				every = false
+			}
+		}
+
+		if every {
+			r.Neighbors[i].PRFChi2 = &sum
+		}
+	}
+
+	for _, q := range r.Quarters {
+		if q.PRF != nil {
+			fitted++
+		}
+	}
+
+	if fitted == 0 || r.Neighbors[star].PRFChi2 == nil {
+		for i := range r.Neighbors {
+			r.Neighbors[i].PRFChi2 = nil
+		}
+
+		return
+	}
+
+	for i := range r.Neighbors {
+		if chi2 := r.Neighbors[i].PRFChi2; chi2 != nil {
+			delta := *chi2 - *r.Neighbors[star].PRFChi2
+			r.Neighbors[i].PRFDeltaChi2 = &delta
 		}
 	}
 }
