@@ -9,121 +9,12 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/TuSKan/astrogo/fits/kplr"
 )
-
-// TestBicubicReproducesBicubics: an interpolating spline with FITPACK's
-// knots holds every cubic polynomial, so on a grid of a bicubic it is that
-// bicubic everywhere on the grid, between the knots and on them.
-func TestBicubicReproducesBicubics(t *testing.T) {
-	rows := []float64{0, .3, 1.1, 1.5, 2.6, 3, 4.2}
-	cols := []float64{-2, -1.2, -.1, .4, 1.9}
-	p := func(u, v float64) float64 {
-		return (1 + 2*u - .5*u*u + .25*u*u*u) * (3 - v + .7*v*v - .1*v*v*v)
-	}
-
-	values := make([]float64, 0, len(rows)*len(cols))
-	for _, u := range rows {
-		for _, v := range cols {
-			values = append(values, p(u, v))
-		}
-	}
-
-	s, err := newBicubic(rows, cols, values)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	for u := 0.0; u <= 4.2; u += .07 {
-		for v := -2.0; v <= 1.9; v += .13 {
-			if got, want := s.at(u, v), p(u, v); math.Abs(got-want) > 1e-12*max(1, math.Abs(want)) {
-				t.Errorf("at %.2f, %.2f: %.15g, want %.15g", u, v, got, want)
-			}
-		}
-	}
-
-	for _, u := range rows {
-		for _, v := range cols {
-			if got, want := s.at(u, v), p(u, v); math.Abs(got-want) > 1e-12*max(1, math.Abs(want)) {
-				t.Errorf("at grid point %g, %g: %.15g, want %.15g", u, v, got, want)
-			}
-		}
-	}
-}
-
-// TestBicubicMatchesFITPACK: on a surface no cubic holds, the spline is
-// SciPy's RectBivariateSpline, FITPACK's regrid with smoothing 0, which
-// SciPy 1.17.0 gave as below, three of the points held to the grid's edge.
-// Another choice of end conditions would interpolate the same values and
-// differ between them.
-func TestBicubicMatchesFITPACK(t *testing.T) {
-	rows := []float64{0, .3, 1.1, 1.5, 2.6, 3, 4.2}
-	cols := []float64{-2, -1.2, -.1, .4, 1.9}
-
-	values := make([]float64, 0, len(rows)*len(cols))
-	for _, u := range rows {
-		for _, v := range cols {
-			values = append(values, math.Exp(-((u-1.3)*(u-1.3)+(v+.2)*(v+.2)))+.1*u*v)
-		}
-	}
-
-	s, err := newBicubic(rows, cols, values)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if want := []float64{0, 0, 0, 0, 1.1, 1.5, 2.6, 4.2, 4.2, 4.2, 4.2}; !slices.Equal(s.rows.t, want) {
-		t.Errorf("row knots %v, want FITPACK's %v", s.rows.t, want)
-	}
-
-	for _, tc := range []struct{ u, v, want float64 }{
-		{.7, -.5, 0.6040359767176949},
-		{2.9, 1, 0.29854555045163145},
-		{4, -1.9, -0.7589868970920494},
-		{1.5, -.1, 0.936229424500714},
-		{.15, 1.5, -0.018501975513400926},
-		{-1, 0, 0.17786533947165492},
-		{5, 3, 0.7980027061056124},
-		{2, -3, -0.3748698521606571},
-	} {
-		if got := s.at(tc.u, tc.v); math.Abs(got-tc.want) > 1e-14 {
-			t.Errorf("at %g, %g: %.17g, want FITPACK's %.17g", tc.u, tc.v, got, tc.want)
-		}
-	}
-}
-
-func TestBicubicRefusals(t *testing.T) {
-	grid := []float64{0, 1, 2, 3}
-	sixteen := make([]float64, 16)
-
-	for _, tc := range []struct {
-		name             string
-		rows, cols, vals []float64
-	}{
-		{"three points", []float64{0, 1, 2}, grid, make([]float64, 12)},
-		{"a repeated point", []float64{0, 1, 1, 3}, grid, sixteen},
-		{"a decreasing grid", grid, []float64{3, 2, 1, 0}, sixteen},
-		{"a NaN grid point", []float64{0, 1, math.NaN(), 3}, grid, sixteen},
-		{"too few values", grid, grid, make([]float64, 15)},
-		{"an infinite value", grid, grid, append(make([]float64, 15), math.Inf(1))},
-	} {
-		if _, err := newBicubic(tc.rows, tc.cols, tc.vals); !errors.Is(err, errPRF) {
-			t.Errorf("%s: %v, want errPRF", tc.name, err)
-		}
-	}
-
-	b := newBand(2, 1, 1)
-	*b.at(0, 1), *b.at(1, 0), *b.at(1, 1) = 1, 1, 1
-
-	if b.factor() {
-		t.Error("a zero pivot was factored")
-	}
-}
 
 // prfFixture is a PRF file's header cards and five images, each on a grid
 // of rows × cols. It is written independently of the reader.
@@ -216,23 +107,6 @@ func writePRF(t *testing.T, dir string, f prfFixture, gzipped bool) {
 	}
 }
 
-// fixtureCalibration is the fixture as readPRF would read it, its images
-// step apart, without a file.
-func fixtureCalibration(f prfFixture, step [2]float64) *prfCalibration {
-	c := &prfCalibration{File: prfName(3, 2), Module: 3, Output: 2, Channel: 6, Rows: f.rows, Columns: f.cols, Step: step}
-
-	for k := range f.values {
-		img := kplr.PRFImage{Column: prfCorners[k][0], Row: prfCorners[k][1], Values: make([]float64, len(f.values[k]))}
-		for i, v := range f.values[k] {
-			img.Values[i] = float64(v)
-		}
-
-		c.images = append(c.images, img)
-	}
-
-	return c
-}
-
 // skewedPRF is image k a Gaussian of width 0.6 + 0.1k pixel moved 0.1k
 // pixel along the columns, so that no two images, and neither axis, look
 // alike.
@@ -243,116 +117,53 @@ func skewedPRF(k int, u, v float64) float64 {
 	return math.Exp(-(u*u + v*v) / (2 * s * s))
 }
 
-// TestReadPRF: the file of the stamp's module and output is read, gzipped
-// or not, with its five images' places and their common grid.
-func TestReadPRF(t *testing.T) {
+// TestPRFLibrary: the file of the stamp's module and output is read, gzipped
+// or not, and read once; fits/kplr refuses it for a stamp on another output,
+// and refuses a file it cannot read; a missing file fails.
+func TestPRFLibrary(t *testing.T) {
+	stamp := func(channel int) targetPixels {
+		return targetPixels{Module: 3, Output: 2, product: &kplr.TargetPixels{Module: 3, Output: 2, Channel: channel,
+			CCDColumn: 257, CCDRow: 340, Columns: 7, Rows: 6}}
+	}
+
 	for _, gzipped := range []bool{false, true} {
 		dir := t.TempDir()
-		f := newPRFFixture(41, 51, [2]float64{.2, .25}, skewedPRF)
-		writePRF(t, dir, f, gzipped)
+		writePRF(t, dir, newPRFFixture(41, 51, [2]float64{.2, .25}, skewedPRF), gzipped)
 
-		c, err := readPRF(dir, 3, 2, 6)
-		if err != nil {
+		l := newPRFLibrary(dir)
+
+		s, name, err := l.forStamp(stamp(6))
+		if err != nil || name != "kplr03.2_2011265_prf.fits" {
+			t.Fatalf("gzipped %v: %s: %v", gzipped, name, err)
+		}
+
+		if lo, hi := s.Extent(); lo != [2]float64{-5, -5} || hi != [2]float64{5, 5} || len(s.Template([2]float64{3, 2.5})) != 42 {
+			t.Errorf("gzipped %v: a PRF reaching %v to %v", gzipped, lo, hi)
+		}
+
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
 			t.Fatal(err)
 		}
 
-		if c.File != "kplr03.2_2011265_prf.fits" || c.Rows != 41 || c.Columns != 51 || c.Step != [2]float64{.2, .25} {
-			t.Errorf("gzipped %v: %+v", gzipped, c)
+		if _, _, err := l.forStamp(stamp(6)); err != nil {
+			t.Errorf("gzipped %v: the file was read again: %v", gzipped, err)
 		}
 
-		if len(c.images) != 5 {
-			t.Fatalf("gzipped %v: %d images, want 5", gzipped, len(c.images))
-		}
-
-		for k, img := range c.images {
-			if img.Column != prfCorners[k][0] || img.Row != prfCorners[k][1] || len(img.Values) != 41*51 ||
-				img.Values[20*51+25+k] != float64(f.values[k][20*51+25+k]) {
-				t.Errorf("gzipped %v: image %d at %g, %g", gzipped, k, img.Column, img.Row)
-			}
-		}
-	}
-}
-
-// TestReadPRFRefusals: a file for another output than the stamp's is
-// refused here, and what fits/kplr refuses comes back as its error.
-func TestReadPRFRefusals(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		change func(*prfFixture)
-		want   error
-	}{
-		{"another module", func(f *prfFixture) { f.primary[0][1] = "4" }, errPRF},
-		{"another channel", func(f *prfFixture) { f.primary[2][1] = "7" }, errPRF},
-		{"a NaN pixel", func(f *prfFixture) { f.values[2][7] = float32(math.NaN()) }, kplr.ErrInvalidProduct},
-	} {
-		dir := t.TempDir()
-		f := newPRFFixture(9, 11, [2]float64{.5, .5}, skewedPRF)
-		tc.change(&f)
-		writePRF(t, dir, f, false)
-
-		if _, err := readPRF(dir, 3, 2, 6); !errors.Is(err, tc.want) {
-			t.Errorf("%s: %v, want %v", tc.name, err, tc.want)
+		if _, _, err := l.forStamp(stamp(7)); !errors.Is(err, kplr.ErrInvalidProduct) {
+			t.Errorf("gzipped %v: a stamp on another channel: %v", gzipped, err)
 		}
 	}
 
-	if _, err := readPRF(t.TempDir(), 3, 2, 6); !errors.Is(err, os.ErrNotExist) {
+	dir := t.TempDir()
+	f := newPRFFixture(9, 11, [2]float64{.5, .5}, skewedPRF)
+	f.values[2][7] = float32(math.NaN())
+	writePRF(t, dir, f, false)
+
+	if _, _, err := newPRFLibrary(dir).forStamp(stamp(6)); !errors.Is(err, kplr.ErrInvalidProduct) {
+		t.Errorf("a NaN sample: %v", err)
+	}
+
+	if _, _, err := newPRFLibrary(t.TempDir()).forStamp(stamp(6)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("no file: %v", err)
-	}
-}
-
-// TestForStampBlendsTheImages: the PRF for a stamp is the five images, each
-// over its distance from the stamp's center, at least 10⁻⁶ pixel, scaled to
-// integrate to 1, and a source's template at whole pixels from it is that
-// blend at the grid points there, rows along CDELT2P and columns along
-// CDELT1P.
-func TestForStampBlendsTheImages(t *testing.T) {
-	c := fixtureCalibration(newPRFFixture(41, 51, [2]float64{.2, .25}, skewedPRF), [2]float64{.2, .25})
-
-	for _, tc := range []struct {
-		name      string
-		ccd, size [2]int
-		fifth     [2]float64
-	}{
-		{"a stamp near the first corner", [2]int{257, 340}, [2]int{5, 4}, prfCorners[4]},
-		{"a stamp near the fifth image", [2]int{546, 509}, [2]int{7, 5}, prfCorners[4]},
-		{"a stamp centered on the fifth image", [2]int{546, 509}, [2]int{7, 5}, [2]float64{549.5, 511.5}},
-	} {
-		c.images[4].Column, c.images[4].Row = tc.fifth[0], tc.fifth[1]
-		corners := prfCorners
-		corners[4] = tc.fifth
-
-		tp := targetPixels{CCDColumn: tc.ccd[0], CCDRow: tc.ccd[1], Columns: tc.size[0], Rows: tc.size[1]}
-
-		p, err := c.forStamp(tp)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		column, row := float64(tc.ccd[0])+float64(tc.size[0])/2, float64(tc.ccd[1])+float64(tc.size[1])/2
-		blend := make([]float64, 41*51)
-
-		var total float64
-
-		for k, img := range c.images {
-			w := 1 / max(math.Hypot(column-corners[k][0], row-corners[k][1]), 1e-6)
-			for i, v := range img.Values {
-				blend[i] += w * v
-			}
-		}
-
-		for _, v := range blend {
-			total += v * .2 * .25
-		}
-
-		template := p.template(2, 1)
-
-		for r := range tc.size[1] {
-			for col := range tc.size[0] {
-				want := blend[(20+4*(r-1))*51+25+5*(col-2)] / total
-				if got := template[r*tc.size[0]+col]; math.Abs(got-want) > 1e-12*want {
-					t.Errorf("%s: pixel %d, %d is %.15g, want %.15g", tc.name, r, col, got, want)
-				}
-			}
-		}
 	}
 }

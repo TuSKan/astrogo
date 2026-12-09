@@ -10,8 +10,9 @@ import (
 	"github.com/TuSKan/astrogo/unit"
 )
 
-// DifferenceImage is a transit's depth in each pixel of a stamp, in the
-// flux's units, one value per pixel, numbered as in [Stamp].
+// DifferenceImage is a transit's depth in each pixel of a stamp of Rows ×
+// Columns pixels, in the flux's units, one value per pixel, numbered as in
+// [Stamp].
 //
 // Cycles are the transits measured, in periods from the ephemeris's
 // midpoint, and EventDepths and EventSigmas each one's depth in every pixel
@@ -27,6 +28,7 @@ import (
 // Planethunt's floor of 1 e⁻/s for Kepler's calibrated flux. Both are NaN for
 // a pixel never measured.
 type DifferenceImage struct {
+	Rows, Columns            int
 	Cycles                   []int
 	Depth, Sigma             []float64
 	Mean, PointNoise         []float64
@@ -89,7 +91,7 @@ func Difference(s Stamp, exposure unit.Duration, e vet.Ephemeris) (DifferenceIma
 
 	slices.Sort(cycles)
 
-	var img DifferenceImage
+	img := DifferenceImage{Rows: s.Rows, Columns: s.Columns}
 
 	for _, n := range cycles {
 		depth, sigma, ok := pixelEvent(s, usable, exposure, e.Midpoint+unit.Duration(n)*e.Period, e.Duration)

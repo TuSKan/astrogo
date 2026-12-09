@@ -279,9 +279,16 @@ func localizeQuarterOf(tp targetPixels, neighbors []neighbor, exposure unit.Dura
 		star := slices.IndexFunc(neighbors, func(n neighbor) bool { return n.Star })
 		target := slices.IndexFunc(neighbors, func(n neighbor) bool { return n.Target })
 
-		if f, ok := prfQuarterOf(p, *q.Difference, q.Sources, star, target); ok {
-			f.File = file
-			q.PRF = &f
+		anchors := []int{star}
+		if target >= 0 && target != star {
+			anchors = append(anchors, target)
+		}
+
+		f, err := pixel.FitPRF(d, p, places, anchors)
+		if err == nil {
+			q.PRF = reportPRF(f, file, q.Sources, star)
+		} else if !errors.Is(err, pixel.ErrNotMeasured) {
+			return q, fmt.Errorf("quarter %d: %w", tp.Quarter, err)
 		}
 	}
 
