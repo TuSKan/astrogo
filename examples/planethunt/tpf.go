@@ -25,10 +25,12 @@ var errTPF = errors.New("invalid Kepler target pixel file")
 // stamp's WCS. Pixels are numbered row by row, k = row·Columns + column.
 // CCDColumn and CCDRow are the CCD column and row of pixel (0, 0), the
 // aperture image's CRVAL1P and CRVAL2P, and TargetRA and TargetDec the
-// target's position in degrees, RA_OBJ and DEC_OBJ.
+// target's position in degrees, RA_OBJ and DEC_OBJ. Module and Output are
+// the CCD output the stamp was read from, MODULE and OUTPUT.
 type targetPixels struct {
 	File                  string
 	KIC, Quarter, Channel int
+	Module, Output        int
 	Rows, Columns         int
 	CCDColumn, CCDRow     int
 	TargetRA, TargetDec   float64
@@ -107,7 +109,7 @@ func (tp *targetPixels) read(file *fits.File) error {
 	for _, v := range []struct {
 		key string
 		to  *int
-	}{{"KEPLERID", &tp.KIC}, {"QUARTER", &tp.Quarter}, {"CHANNEL", &tp.Channel}} {
+	}{{"KEPLERID", &tp.KIC}, {"QUARTER", &tp.Quarter}, {"CHANNEL", &tp.Channel}, {"MODULE", &tp.Module}, {"OUTPUT", &tp.Output}} {
 		x, err := primary.GetInt(v.key)
 		if err != nil {
 			return fmt.Errorf("read %s: %w", v.key, err)

@@ -120,7 +120,31 @@ The 13 long-cadence target pixel files of KIC 5689116 from MAST, `kplr005689116-
 
 The star accounts for the measured shifts with χ² = 41.0 for 24 degrees of freedom; no shift at all gives 467.1, and the target, four times brighter, 860.5 more than the star.
 
-The difference images agree with Planethunt's `pixel_localize.py`, its part before any pixel response function is fitted, run on the same files: the same events and valid pixels in every quarter, each pixel's combined depth within 3.4 × 10⁻¹¹ relative and each event's within 2.5 × 10⁻¹² of its error. Planethunt's centroid test, `kcentroid_tpf.py`, ran at its own fitted ephemeris, 13.769448251493595 days from BTJD −1369.7545693539214 with a 2.2-hour box. There, every quarter's measurements agree within 3 × 10⁻¹² relative, the same eight sources are found, and with Planethunt's positions, Gaia's at J2016 without proper motion, the star's χ² is Planethunt's 43.913 and the target's its 978.477. Moving the sources to each quarter moves them by up to 0.02 pixel, which gives 44.2 and 966.6: a Δχ² of 922.4 against Planethunt's 934.6. Planethunt goes on to fit Kepler's pixel response function to the difference images, which this command does not do.
+The difference images agree with Planethunt's `pixel_localize.py`, its part before any pixel response function is fitted, run on the same files: the same events and valid pixels in every quarter, each pixel's combined depth within 3.4 × 10⁻¹¹ relative and each event's within 2.5 × 10⁻¹² of its error. Planethunt's centroid test, `kcentroid_tpf.py`, ran at its own fitted ephemeris, 13.769448251493595 days from BTJD −1369.7545693539214 with a 2.2-hour box. There, every quarter's measurements agree within 3 × 10⁻¹² relative, the same eight sources are found, and with Planethunt's positions, Gaia's at J2016 without proper motion, the star's χ² is Planethunt's 43.913 and the target's its 978.477. Moving the sources to each quarter moves them by up to 0.02 pixel, which gives 44.2 and 966.6: a Δχ² of 922.4 against Planethunt's 934.6. Planethunt goes on to fit Kepler's pixel response function to the difference images, which `-prf` does.
+
+### Fit Kepler's pixel response function
+
+Given `-prf DIR`, before the light curve, `localize` also fits Kepler's pixel response function (PRF) to each quarter's difference image, as Planethunt's `pixel_localize.py` does. `DIR` holds the PRF files the Kepler Science Office released in 2011, one per CCD output, from [MAST](https://archive.stsci.edu/missions/kepler/fpc/prf/): `kplrMM.O_2011265_prf.fits` for module `MM` and output `O`, plain or gzipped. Each target pixel file names its own with `MODULE` and `OUTPUT`, and the file's primary header must name the same module, output and channel.
+
+```sh
+go -C examples run ./planethunt localize -prf /absolute/path/to/prf /absolute/path/to/hlsp_kbonus-bkg_kepler_kepler_kic-005689121_kepler_v1.0_lc.fits 13.769413569662944 -2030.687110167298 2.137601300762142 /absolute/path/to/kplr005689116-*_lpd-targ.fits.gz > localize.json
+```
+
+Each file holds five images of the PRF, measured near the output's four corners and its center. As lightkurve's `KeplerPRF` does, the command weights each image by the inverse of its distance from the stamp's center, scales the blend to integrate to 1, and interpolates it with the bicubic spline FITPACK fits through it with no smoothing, SciPy's `RectBivariateSpline`, which holds the value at the grid's edge beyond it. A source's template is that PRF at each pixel's center, and its amplitude is the source's dip in e⁻/s summed over the whole PRF.
+
+In each quarter, an offset of at most half a pixel each way corrects the stamp's WCS: the one that best fits the stamp's median image with the PRFs of the star and the target and a constant, each pixel weighted by its median error. Each source's PRF is then fitted with a constant at its corrected place to the combined depths, weighted by their errors, wherever the PRF reaches a valid pixel's center within its grid, and the PRF is fitted once more with its place free, from the star's, between two pixels before the stamp's first column and row and one past its last. `PRFChi2` sums each source's fit over the quarters, if every one of them fitted it, and `PRFDeltaChi2` sets it against the star's.
+
+Kepler's PRF files for modules 3, 11, 15 and 23, output 2 each, cover KIC 5689116's 13 quarters, and every quarter is fitted.
+
+| Gaia DR3 source | Separation (″) | PRF χ² | PRF Δχ² |
+| :--- | ---: | ---: | ---: |
+| 2103792461826460288, the star | 0 | 201.1 | 0 |
+| 2103792427466721792, the target | 7.10 | 1,000.0 | 798.9 |
+| five others | 14.7 to 22.3 | 949.7 to 992.4 | 748.7 to 791.4 |
+
+The star's PRF fits the 13 difference images with χ² = 201.1 for 246 degrees of freedom. Its amplitude, combined by inverse variance, is 8.79 ± 0.31 e⁻/s, and the target's 0.16 ± 0.33. Freed, the PRF lands 0.03 to 0.38 pixel from the star in every quarter, and 1.4 to 2.1 pixels from the target. The WCS offsets are at most 0.041 pixel. The source 28.3″ away is fitted in no quarter: its PRF reaches no valid pixel.
+
+Given the same positions, the fits agree with Planethunt's script run with SciPy's `least_squares` tolerances tightened to 10⁻¹⁴ and its PRF blended in double precision: every offset within 4 × 10⁻⁹ pixel; over the 91 source fits, each χ² within 1.1 × 10⁻⁷, each amplitude within 8.3 × 10⁻⁷ of its error and each error within 1.3 × 10⁻⁶ of SciPy's; and each free place within 1.1 × 10⁻⁷ pixel, its χ² never more than 4.9 × 10⁻¹² above SciPy's. Lightkurve blends in single precision, which moves the target's summed Δχ² by 1.2 × 10⁻⁵, less than Planethunt's default tolerances move it, 3.2 × 10⁻⁵. Planethunt places the sources at their Gaia positions at J2016, without proper motion, where its script gives the 799.198 it reports. Moving them to each quarter gives 798.913, from Planethunt's script and this command alike.
 
 ## Measure individual transit midpoints
 
