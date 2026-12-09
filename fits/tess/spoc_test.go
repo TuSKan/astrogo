@@ -137,7 +137,12 @@ func read(tb testing.TB, data []byte) (*tess.LightCurve, error) {
 
 	defer release(file)
 
-	return tess.ReadLightCurve(file)
+	lc, err := tess.ReadLightCurve(file)
+	if err != nil {
+		return nil, fmt.Errorf("read the fixture: %w", err)
+	}
+
+	return lc, nil
 }
 
 func release(file *fits.File) {

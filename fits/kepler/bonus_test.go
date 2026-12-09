@@ -122,6 +122,7 @@ func columns(timeUnit string) []column {
 // flux and a zero error, which the reader keeps as they are.
 func fixture() []table {
 	q1 := table{name: "LIGHTCURVE_Q1", cards: quarterCards(1), columns: columns("BJD - 2454833")}
+
 	for i := range 6 {
 		row := []float64{131.5 + float64(i)/48, float64(1105 + i), 0, 1000 + float64(i), 2, 900 + float64(i), 3}
 
@@ -157,7 +158,12 @@ func read(tb testing.TB, data []byte) (*kepler.BonusLightCurve, error) {
 
 	defer release(file)
 
-	return kepler.ReadBonusLightCurve(file)
+	lc, err := kepler.ReadBonusLightCurve(file)
+	if err != nil {
+		return nil, fmt.Errorf("read the fixture: %w", err)
+	}
+
+	return lc, nil
 }
 
 func release(file *fits.File) {
