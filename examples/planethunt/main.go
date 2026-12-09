@@ -2,13 +2,16 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+
+	"github.com/TuSKan/astrogo/catalog/gaia"
 )
 
-var errUsage = errors.New("usage: planethunt tess FILE.fits | planethunt timing CONFIG.json FILE.fits | planethunt kepler FILE.fits [REPORTED_PERIOD_DAYS] | planethunt holdout FILE.fits [PERIOD_DAYS MID_BTJD DURATION_HOURS] | planethunt vet FILE.fits PERIOD_DAYS MID_BTJD DURATION_HOURS")
+var errUsage = errors.New("usage: planethunt tess FILE.fits | planethunt timing CONFIG.json FILE.fits | planethunt kepler FILE.fits [REPORTED_PERIOD_DAYS] | planethunt holdout FILE.fits [PERIOD_DAYS MID_BTJD DURATION_HOURS] | planethunt vet FILE.fits PERIOD_DAYS MID_BTJD DURATION_HOURS | planethunt localize FILE.fits PERIOD_DAYS MID_BTJD DURATION_HOURS TPF.fits [TPF.fits ...]")
 
 type report struct {
 	Product product
@@ -78,6 +81,20 @@ func command(args []string) error {
 		}
 
 		return vetCommand(args[1], e, os.Stdout)
+	}
+
+	if len(args) >= 6 && args[0] == "localize" {
+		e, err := parseEphemeris(args[2:5])
+		if err != nil {
+			return err
+		}
+
+		provider, err := gaia.New(gaia.DefaultEndpoint)
+		if err != nil {
+			return fmt.Errorf("gaia: %w", err)
+		}
+
+		return localizeCommand(context.Background(), provider, args[1], e, args[5:], os.Stdout)
 	}
 
 	if len(args) != 2 || args[0] != "tess" {

@@ -154,8 +154,10 @@ func (f tformField) elementType() arrow.DataType {
 func (f tformField) appendValue(bldr array.Builder, row []byte) {
 	// A cell holding the column's declared undefined value is a null, not the
 	// number it happens to be stored as. Without this a TNULL of -32768 reads
-	// back as the temperature -32768.
-	if f.hasNull {
+	// back as the temperature -32768. A vector's elements are checked one by
+	// one below, so its first element equal to TNULL leaves the rest of the
+	// row defined.
+	if f.hasNull && f.repeat == 1 {
 		if v, ok := f.storedInt(row); ok && v == f.null {
 			bldr.AppendNull()
 
@@ -499,6 +501,62 @@ func (hdu *BintableHDU) GetFloatColumn(colName string) ([]float64, error) {
 		}
 
 		res[i] = value(i)
+	}
+
+	return res, nil
+}
+
+// GetFloatVectorColumn extracts a FITS binary table column holding a vector
+// per row, one whose TFORMn repeat count is above one, into one float64 slice
+// per row, with the elements in the order the file stores them: for a TDIMn
+// array, the first axis varies fastest. The column's name matches without
+// regard to case, as the FITS Standard says it should. An undefined element,
+// a NaN or an integer's TNULLn value, is NaN, and so is every element of an
+// undefined row.
+//
+// A column holding one value per row is read with
+// [BintableHDU.GetFloatColumn] and refused here with [ErrColumnType], as is a
+// vector of logical values.
+func (hdu *BintableHDU) GetFloatVectorColumn(colName string) ([][]float64, error) {
+	if hdu.Batch == nil {
+		return nil, ErrUninitBatch
+	}
+
+	idx := hdu.columnIndex(colName)
+	if idx < 0 {
+		return nil, fmt.Errorf("%w: %s", ErrColumnNotFound, colName)
+	}
+
+	arr := hdu.Batch.Column(idx)
+
+	list, ok := arr.(*array.FixedSizeList)
+	if !ok {
+		return nil, fmt.Errorf("%w: %s holds %s", ErrColumnType, colName, arr.DataType())
+	}
+
+	values := list.ListValues()
+
+	value, ok := floatReader(values)
+	if !ok {
+		return nil, fmt.Errorf("%w: %s holds %s", ErrColumnType, colName, arr.DataType())
+	}
+
+	res := make([][]float64, list.Len())
+
+	for i := range res {
+		start, end := list.ValueOffsets(i)
+		row := make([]float64, end-start)
+
+		for k := range row {
+			// As in GetFloatColumn, absence is NaN rather than zero.
+			if j := int(start) + k; list.IsNull(i) || values.IsNull(j) {
+				row[k] = math.NaN()
+			} else {
+				row[k] = value(j)
+			}
+		}
+
+		res[i] = row
 	}
 
 	return res, nil

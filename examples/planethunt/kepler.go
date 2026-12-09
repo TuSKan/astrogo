@@ -50,10 +50,12 @@ type extraction struct {
 // keplerProduct is one Kepler Bonus Background (KBONUS-BKG) light curve:
 // a star in another target's pixels, measured by PSF fitting and through an
 // aperture. Version, ProcessingVersion and SoftwareVersion are the primary
-// header's HLSPVER, PROCVER and VERSION.
+// header's HLSPVER, PROCVER and VERSION. RA and Dec are the star's catalog
+// position in degrees, RA_OBJ and DEC_OBJ.
 type keplerProduct struct {
 	File, SHA256, GaiaID                        string
 	KIC, OriginTarget                           int
+	RA, Dec                                     *float64 `json:",omitempty"`
 	Version, ProcessingVersion, SoftwareVersion string
 	ExposureSeconds                             float64
 	Quarters                                    []quarter
@@ -151,14 +153,24 @@ func (p *keplerProduct) readPrimary(h *fits.Header) error {
 		*v.to = strings.TrimSpace(s)
 	}
 
-	// The star's own Gaia designation and the target whose pixels hold it.
-	// Neither is needed to search, so a product without them still reads.
+	// The star's own Gaia designation and position, and the target whose
+	// pixels hold it. None is needed to search, so a product without them
+	// still reads.
 	if s, err := h.GetString("GAIAID"); err == nil {
 		p.GaiaID = strings.TrimSpace(s)
 	}
 
 	if v, err := h.GetInt("TPFORG"); err == nil {
 		p.OriginTarget = v
+	}
+
+	for _, v := range []struct {
+		key string
+		to  **float64
+	}{{"RA_OBJ", &p.RA}, {"DEC_OBJ", &p.Dec}} {
+		if x, err := h.GetFloat(v.key); err == nil && finite(x) {
+			*v.to = &x
+		}
 	}
 
 	return nil
