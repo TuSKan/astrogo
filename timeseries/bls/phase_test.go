@@ -2,6 +2,7 @@ package bls
 
 import (
 	"cmp"
+	"errors"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -204,6 +205,36 @@ func TestRefitDropsANonPositiveDepth(t *testing.T) {
 	// The baseline: twelve measurements of 1 and the rise's two of 1.01.
 	if want := .02/14 + .01; err != nil || !dip.Valid || math.Abs(dip.Depth-want) > 1e-15 {
 		t.Errorf("box over the dip: %+v, %v, want depth %.17g", dip, err, want)
+	}
+}
+
+// TestRefitRefusesAnUnrepresentableFit: a box of two measurements at −1e300
+// below a baseline at 1e300 is 2e300 deep, and its power, (2e300)², is no
+// float64.
+func TestRefitRefusesAnUnrepresentableFit(t *testing.T) {
+	const n = 16
+
+	data := make([]observation, n)
+
+	var total, totalC sums
+
+	for k := range data {
+		flux := 1e300
+		if k == 10 || k == 11 {
+			flux = -1e300
+		}
+
+		data[k] = observation{.25 * float64(k), sums{1, flux}}
+		total, totalC = compensated(total, totalC, data[k].sums)
+	}
+
+	o := newOrder(n)
+	o.fold(data, 4, .25)
+
+	best := Trial{Period: unit.Days(4), Valid: true, Depth: 1, DepthSigma: 1, Power: 1}
+
+	if got, err := o.refit(best, box{10, 2}, data, total, totalC); !errors.Is(err, ErrNumericRange) || got != (Trial{}) {
+		t.Errorf("refit = %+v, %v; want ErrNumericRange", got, err)
 	}
 }
 
