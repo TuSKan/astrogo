@@ -10,14 +10,17 @@
 // The power of a box is half the χ² it removes from a constant light curve
 // when the level outside it is taken as known, ½·W·δ², with W the summed
 // inverse variance inside the box and δ its depth: the objective Astropy's
-// BoxLeastSquares calls "likelihood". Each period and duration costs
-// O(N log N) for N measurements.
+// BoxLeastSquares calls "likelihood". Each period costs O(N) to fold N
+// measurements, order them by phase bin and sum those sharing their bins, and
+// each duration O(G log G) over the G groups that leaves, fewer than two per
+// phase bin.
 package bls
 
 import (
 	"errors"
 	"fmt"
 	"math"
+	"math/bits"
 	"slices"
 
 	"github.com/TuSKan/astrogo/timeseries"
@@ -57,6 +60,13 @@ func (a sums) plus(b sums) sums {
 
 type observation struct {
 	time float64
+	sums sums
+}
+
+// keyed is a measurement's weighted sums under its key: its phase bin on the
+// first folded cycle, shifted up past the offset of its bin on the second.
+type keyed struct {
+	key  uint64
 	sums sums
 }
 
@@ -152,30 +162,15 @@ func Search(curve timeseries.LightCurve, grid Grid) ([]Trial, error) {
 	}
 
 	n := len(data)
-	phases := make([]observation, n)
-	scratch := make([]observation, n)
-	bins := make([]int64, 2*n)
-	tree := make([]sums, 2*n)
+	o := newOrder(n)
 
 	trials := make([]Trial, len(grid.Periods))
 	for i, p := range grid.Periods {
-		for j, obs := range data {
-			phases[j] = observation{fold(obs.time, p.Days()), obs.sums}
-		}
-
-		for j, obs := range sortPhases(phases, scratch) {
-			bins[j] = int64(math.Floor(obs.time / step))
-			bins[n+j] = int64(math.Floor((obs.time + p.Days()) / step))
-			tree[n+j] = obs.sums
-		}
-
-		for j := n - 1; j > 0; j-- {
-			tree[j] = tree[2*j].plus(tree[2*j+1])
-		}
+		o.fold(data, p.Days(), step)
 
 		best := Trial{Period: p}
 		for _, d := range grid.Durations {
-			err = searchWidth(&best, bins, tree, step, origin, d.Days())
+			err = searchWidth(&best, &o, step, origin, d.Days())
 			if err != nil {
 				return nil, err
 			}
@@ -207,27 +202,111 @@ func fold(t, period float64) float64 {
 	return math.FMA(-(q - 1), period, t)
 }
 
-// sortPhases orders phases by time, keeping input order among equal times, and
-// returns whichever of phases and scratch holds the result. Folded times are
-// finite and non-negative, so their IEEE 754 bit patterns order as unsigned
-// integers, and a least-significant-digit radix sort on those bits is stable:
-// at most eight linear passes, skipping each byte every time shares.
-// slices.SortStableFunc costs O(n log² n) moves, and on light curves of tens
-// of thousands of exposures it dominated a search.
-func sortPhases(phases, scratch []observation) []observation {
-	var counts [8][256]int
+// order holds one period's measurements folded and summed by phase bins.
+// Whether a box holds a measurement depends only on the measurement's bin on
+// the first folded cycle and its bin on the second, so the measurements
+// sharing both are summed into one group, and groups are ordered by those
+// bins. bins[g] is the g-th group's bin on the first cycle and bins[groups+g]
+// its bin on the second, both non-decreasing in g. tree is a sum tree over
+// the groups in that order, and prefix[g] and suffix[g] sum those before and
+// from g.
+type order struct {
+	groups         int
+	keys, scratch  []keyed
+	bins           []int64
+	tree           []sums
+	prefix, suffix []sums
+	counts         [][1 << radixBits]int
+}
 
-	for _, obs := range phases {
+// radixBits is the widest digit the radix sort sorts on in one pass.
+const radixBits = 11
+
+// newOrder allocates an order for n measurements.
+func newOrder(n int) order {
+	return order{
+		keys: make([]keyed, n), scratch: make([]keyed, n), bins: make([]int64, 2*n),
+		tree: make([]sums, 2*n), prefix: make([]sums, n+1), suffix: make([]sums, n+1),
+	}
+}
+
+// fold folds data at period and groups it by its bin on the first cycle, then
+// by its bin on the second. Both bins are non-decreasing functions of the
+// phase, so the groups fall in phase order. The keys are bounded by the
+// number of bins in a period, so a least-significant-digit radix sort orders
+// them in at most a few linear passes.
+func (o *order) fold(data []observation, period, step float64) {
+	n := len(data)
+	lowest, highest := int64(math.MaxInt64), int64(math.MinInt64)
+
+	for j, obs := range data {
+		phase := fold(obs.time, period)
+		first, second := int64(math.Floor(phase/step)), int64(math.Floor((phase+period)/step))
+		o.bins[j], o.bins[n+j] = first, second
+		lowest, highest = min(lowest, second-first), max(highest, second-first)
+	}
+
+	// The second bin is the first plus the whole bins in a period, or one
+	// more: shift makes room for that offset below the first bin.
+	shift := uint(bits.Len64(uint64(highest - lowest)))
+
+	var largest uint64
+
+	for j, obs := range data {
+		k := uint64(o.bins[j])<<shift | uint64(o.bins[n+j]-o.bins[j]-lowest)
+		o.keys[j] = keyed{k, obs.sums}
+		largest = max(largest, k)
+	}
+
+	ordered := o.sort(largest)
+	g := merge(ordered)
+	mask := uint64(1)<<shift - 1
+
+	for j, k := range ordered[:g] {
+		first := int64(k.key >> shift)
+		o.bins[j], o.bins[g+j] = first, first+int64(k.key&mask)+lowest
+		o.tree[g+j] = k.sums
+	}
+
+	for j := g - 1; j > 0; j-- {
+		o.tree[j] = o.tree[2*j].plus(o.tree[2*j+1])
+	}
+
+	o.groups = g
+	o.accumulate()
+}
+
+// sort orders o.keys, none above largest, by key, keeping their order among
+// equal keys, and returns whichever of o.keys and o.scratch holds the
+// result. It splits the keys' bits into the fewest digits of at most
+// radixBits, as equal as can be, and skips a digit every key shares.
+func (o *order) sort(largest uint64) []keyed {
+	width := bits.Len64(largest)
+	digits := (width + radixBits - 1) / radixBits
+	width = (width + max(digits, 1) - 1) / max(digits, 1)
+
+	for len(o.counts) < digits {
+		o.counts = append(o.counts, [1 << radixBits]int{})
+	}
+
+	size, mask := 1<<width, uint64(1)<<width-1
+	counts := o.counts[:digits]
+
+	for d := range counts {
+		clear(counts[d][:size])
+	}
+
+	for _, k := range o.keys {
 		for d := range counts {
-			counts[d][digit(obs.time, d)]++
+			counts[d][k.key>>(width*d)&mask]++
 		}
 	}
 
-	src, dst := phases, scratch
+	src, dst := o.keys, o.scratch
 
 	for d := range counts {
-		c := &counts[d]
-		if c[digit(src[0].time, d)] == len(src) {
+		c := counts[d][:size]
+		if c[src[0].key>>(width*d)&mask] == len(src) {
 			continue
 		}
 
@@ -236,9 +315,9 @@ func sortPhases(phases, scratch []observation) []observation {
 			c[b], offset = offset, offset+count
 		}
 
-		for _, obs := range src {
-			b := digit(obs.time, d)
-			dst[c[b]] = obs
+		for _, k := range src {
+			b := k.key >> (width * d) & mask
+			dst[c[b]] = k
 			c[b]++
 		}
 
@@ -248,8 +327,71 @@ func sortPhases(phases, scratch []observation) []observation {
 	return src
 }
 
-// digit returns byte d of x's bit pattern, counting from the least significant.
-func digit(x float64, d int) uint64 { return (math.Float64bits(x) >> (8 * d)) & 0xff }
+// merge sums each run of equal keys in ordered, in order and compensated,
+// into the first places of ordered, and returns how many runs there were.
+func merge(ordered []keyed) int {
+	g := 0
+
+	var s, c sums
+
+	for _, k := range ordered {
+		if g == 0 || k.key != ordered[g-1].key {
+			if g > 0 {
+				ordered[g-1].sums = s.plus(c)
+			}
+
+			ordered[g].key = k.key
+			g++
+			s, c = sums{}, sums{}
+		}
+
+		s, c = compensated(s, c, k.sums)
+	}
+
+	ordered[g-1].sums = s.plus(c)
+
+	return g
+}
+
+// accumulate sums the ordered groups from each end, compensated. The sums
+// outside a window that does not wrap, and inside one that does, are a
+// prefix and a suffix of the order, so neither is a difference of nearly
+// equal totals.
+func (o *order) accumulate() {
+	g := o.groups
+
+	var s, c sums
+
+	for j := range g {
+		s, c = compensated(s, c, o.tree[g+j])
+		o.prefix[j+1] = s.plus(c)
+	}
+
+	s, c = sums{}, sums{}
+
+	for j := g - 1; j >= 0; j-- {
+		s, c = compensated(s, c, o.tree[g+j])
+		o.suffix[j] = s.plus(c)
+	}
+
+	o.suffix[g] = sums{}
+}
+
+// compensated adds x to the running sum s, carrying each addition's exact
+// rounding error, found by Knuth's TwoSum, in c.
+func compensated(s, c, x sums) (sums, sums) {
+	add := func(s, c, x float64) (float64, float64) {
+		t := s + x
+		z := t - s
+
+		return t, c + ((s - (t - z)) + (x - z))
+	}
+
+	s.weight, c.weight = add(s.weight, c.weight, x.weight)
+	s.flux, c.flux = add(s.flux, c.flux, x.flux)
+
+	return s, c
+}
 
 // sumRange sums disjoint subsets directly. Subtracting nearly equal cumulative
 // weights loses a low-weight baseline when a few exposures dominate a transit.
@@ -286,7 +428,7 @@ func wrap(x, period float64) float64 {
 	return x
 }
 
-func searchWidth(best *Trial, bins []int64, tree []sums, step, origin, requested float64) error {
+func searchWidth(best *Trial, o *order, step, origin, requested float64) error {
 	period := best.Period.Days()
 	width := int64(math.Round(requested / step))
 
@@ -295,7 +437,8 @@ func searchWidth(best *Trial, bins []int64, tree []sums, step, origin, requested
 		return nil
 	}
 
-	n := len(bins) / 2
+	n := o.groups
+	bins, tree := o.bins[:2*n], o.tree[:2*n]
 	stop := int64(math.Ceil(period / step))
 	mid0 := wrap(wrap(origin, period)+duration/2, period)
 	// Even in a gap, check the point where canonical midpoints wrap to zero:
@@ -313,18 +456,14 @@ func searchWidth(best *Trial, bins []int64, tree []sums, step, origin, requested
 		}
 
 		if hi > lo && hi-lo < n {
-			a, b := lo, hi
+			var inner, outer sums
 
-			crosses := b > n
-			if crosses {
-				a, b = b-n, lo
-			}
-
-			inner := sumRange(tree, a, b)
-
-			outer := sumRange(tree, 0, a).plus(sumRange(tree, b, n))
-			if crosses {
-				inner, outer = outer, inner
+			if hi > n {
+				// The window wraps: it holds a prefix and a suffix of the
+				// order, and the baseline lies between them.
+				inner, outer = o.prefix[hi-n].plus(o.suffix[lo]), sumRange(tree, hi-n, lo)
+			} else {
+				inner, outer = sumRange(tree, lo, hi), o.prefix[lo].plus(o.suffix[hi])
 			}
 
 			depth := outer.flux/outer.weight - inner.flux/inner.weight
