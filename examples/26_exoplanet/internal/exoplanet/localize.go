@@ -1,4 +1,4 @@
-package main
+package exoplanet
 
 import (
 	"cmp"
@@ -18,8 +18,8 @@ import (
 
 var errNeighbors = errors.New("gaia neighbors")
 
-// neighborRadius is how far from the KBONUS star Gaia sources are sought:
-// the radius within which Planethunt's validation scores every source.
+// neighborRadius is how far from the KBONUS star Gaia sources are sought
+// and scored, the 30″ within which KBONUS-BKG also lists a KOI's neighbors.
 // targetMatch is how near the target pixel file's own target position a
 // Gaia source must be to be taken for it.
 var neighborRadius, targetMatch = angle.Arcsec(30), angle.Arcsec(2)
@@ -75,21 +75,19 @@ type localizeReport struct {
 	CentroidDegreesOfFreedom int
 }
 
-// localize asks where a KBONUS-BKG star's transit is, in the target
-// pixel files the star was extracted from, at a fixed ephemeris, as
-// Planethunt does. Every file must hold the product's origin target, each
-// quarter once.
+// localize asks where a KBONUS-BKG star's transit is, in the target pixel
+// files of each quarter the star was extracted from, at a fixed ephemeris.
 //
 // It seeks the Gaia sources around the star with gaia, measures each
 // quarter's difference image, boxing each exposure with the product's
-// XPOSURE, and runs the centroid test against every source. Given prf, it
-// fits each difference image with the PRF of the stamp's module output.
-func localize(ctx context.Context, gaia resolve.ConeSearcher, prf *prfLibrary, p keplerProduct, e ephemeris, tpfs []string) (*localizeReport, error) {
+// XPOSURE, runs the centroid test against every source, and fits each
+// difference image with the PRF of the stamp's module output.
+func localize(ctx context.Context, gaia resolve.ConeSearcher, prf *prfLibrary, p keplerProduct, e ephemeris) (*localizeReport, error) {
 	if p.RA == nil || p.Dec == nil || p.GaiaID == "" {
 		return nil, fmt.Errorf("%w: no RA_OBJ, DEC_OBJ and GAIAID to find the star by", errKepler)
 	}
 
-	pixels, err := readTargetPixels(p, tpfs)
+	pixels, err := readTargetPixels(ctx, p)
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +101,7 @@ func localize(ctx context.Context, gaia resolve.ConeSearcher, prf *prfLibrary, p
 	exposure := unit.Seconds(p.ExposureSeconds)
 
 	for _, tp := range pixels {
-		q, err := localizeQuarterOf(tp, neighbors, exposure, e, prf)
+		q, err := localizeQuarterOf(ctx, tp, neighbors, exposure, e, prf)
 		if err != nil {
 			return nil, err
 		}
@@ -116,23 +114,21 @@ func localize(ctx context.Context, gaia resolve.ConeSearcher, prf *prfLibrary, p
 	return &r, nil
 }
 
-// readTargetPixels reads the target pixel files, in quarter order, each of
-// which must hold the product's origin target, and no quarter twice.
-func readTargetPixels(p keplerProduct, names []string) ([]targetPixels, error) {
-	pixels := make([]targetPixels, 0, len(names))
+// readTargetPixels fetches the product's origin target's target pixel file
+// of each quarter the product holds, in quarter order, and requires each to
+// hold that target in that quarter.
+func readTargetPixels(ctx context.Context, p keplerProduct) ([]targetPixels, error) {
+	pixels := make([]targetPixels, 0, len(p.Quarters))
 
-	for _, name := range names {
-		tp, err := readTPF(name)
+	for _, meta := range p.Quarters {
+		tp, err := readTPF(ctx, p.OriginTarget, meta.Quarter)
 		if err != nil {
 			return nil, err
 		}
 
-		if tp.KIC != p.OriginTarget {
-			return nil, fmt.Errorf("%w: %s holds KIC %d, not the product's origin target %d", errTPF, tp.File, tp.KIC, p.OriginTarget)
-		}
-
-		if slices.ContainsFunc(pixels, func(o targetPixels) bool { return o.Quarter == tp.Quarter }) {
-			return nil, fmt.Errorf("%w: quarter %d given twice", errTPF, tp.Quarter)
+		if tp.KIC != p.OriginTarget || tp.Quarter != meta.Quarter {
+			return nil, fmt.Errorf("%w: %s holds KIC %d in quarter %d, not the product's origin target %d in quarter %d",
+				errTPF, tp.File, tp.KIC, tp.Quarter, p.OriginTarget, meta.Quarter)
 		}
 
 		pixels = append(pixels, tp)
@@ -209,10 +205,10 @@ func gaiaNeighbors(ctx context.Context, gaia resolve.ConeSearcher, p keplerProdu
 }
 
 // localizeQuarterOf places the neighbors on one quarter's stamp, at its
-// median exposure time, and measures the quarter with timeseries/pixel, and
-// with prf if it is given. A quarter with too few events for a measurement
+// median exposure time, measures the quarter with timeseries/pixel and fits
+// the stamp's PRF from prf. A quarter with too few events for a measurement
 // goes without it.
-func localizeQuarterOf(tp targetPixels, neighbors []neighbor, exposure unit.Duration, e ephemeris, prf *prfLibrary) (localizeQuarter, error) {
+func localizeQuarterOf(ctx context.Context, tp targetPixels, neighbors []neighbor, exposure unit.Duration, e ephemeris, prf *prfLibrary) (localizeQuarter, error) {
 	q := localizeQuarter{File: tp.File, Quarter: tp.Quarter, Channel: tp.Channel, Rows: tp.Rows, Columns: tp.Columns,
 		CCDColumn: tp.CCDColumn, CCDRow: tp.CCDRow, Exposures: len(tp.stamp.TimeOffsets)}
 
@@ -253,8 +249,8 @@ func localizeQuarterOf(tp targetPixels, neighbors []neighbor, exposure unit.Dura
 		return q, fmt.Errorf("quarter %d: %w", tp.Quarter, err)
 	}
 
-	if prf != nil && q.Difference != nil {
-		p, file, err := prf.forStamp(tp)
+	if q.Difference != nil {
+		p, file, err := prf.forStamp(ctx, tp)
 		if err != nil {
 			return q, fmt.Errorf("quarter %d: %w", tp.Quarter, err)
 		}

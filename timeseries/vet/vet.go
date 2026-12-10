@@ -1,8 +1,7 @@
-// Package vet measures a transit candidate at a fixed ephemeris, as the
-// independent vetting of Planethunt (github.com/Kuberwastaken/planethunt,
-// evidence/codex/improvements/independent_vet.py) does. Each predicted transit
-// is fitted on its own, a box-shaped dip over a local line, and the events are
-// combined by inverse variance with an error robust to their scatter. A real
+// Package vet measures a transit candidate at a fixed ephemeris. Each
+// predicted transit is fitted on its own, a box-shaped dip over a local line,
+// and the events are combined by inverse variance with an error robust to
+// their scatter. A real
 // transit then has to pass the tests a false positive fails: its odd and even
 // cycles agree, nothing dims half a period away, and its depth stands out from
 // the depths found at the same ephemeris shifted in phase.
@@ -83,8 +82,8 @@ type PhaseControls struct {
 // Flag names a reason to doubt a candidate.
 type Flag string
 
-// The flags Vet raises. The first six are Planethunt's; the last three say
-// that a test could not be made.
+// The flags Vet raises. The first six weigh against the candidate; the last
+// three say that a test could not be made.
 const (
 	FewerThanThreeEvents     Flag = "fewer_than_three_usable_events"
 	SingleEventDominance     Flag = "single_event_dominance"
@@ -435,9 +434,9 @@ func (c *PhaseControls) rank(primary *Combined) {
 	}
 }
 
-// flags raises Planethunt's flags, then three for evidence missing here: no
-// odd or no even cycle, no event at phase 0.5, or too few phase controls to
-// rank the transit.
+// flags raises the six flags against the candidate, then three for evidence
+// missing: no odd or no even cycle, no event at phase 0.5, or too few phase
+// controls to rank the transit.
 func (r *Report) flags() []Flag {
 	flags := []Flag{}
 	p := r.Primary

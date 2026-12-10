@@ -1,11 +1,10 @@
-package main
+package exoplanet
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"slices"
-	"strconv"
-	"strings"
 
 	"github.com/TuSKan/astrogo/timeseries"
 	"github.com/TuSKan/astrogo/timeseries/vet"
@@ -13,37 +12,18 @@ import (
 )
 
 // ephemeris is the frozen period, midpoint and box duration every step after
-// the search measures at, and where it came from.
+// the search measures at.
 type ephemeris struct {
-	Source                             string
 	PeriodDays, MidBTJD, DurationHours float64
 }
 
-// parseEphemeris reads "PERIOD_DAYS,MID_BTJD,DURATION_HOURS".
-func parseEphemeris(s string) (ephemeris, error) {
-	e := ephemeris{Source: "as given"}
-
-	parts := strings.Split(s, ",")
-	if len(parts) != 3 {
-		return e, fmt.Errorf("%w: -ephemeris takes PERIOD_DAYS,MID_BTJD,DURATION_HOURS", errUsage)
-	}
-
-	for i, v := range []*float64{&e.PeriodDays, &e.MidBTJD, &e.DurationHours} {
-		x, err := strconv.ParseFloat(strings.TrimSpace(parts[i]), 64)
-		if err != nil {
-			return e, fmt.Errorf("%w: ephemeris value %q", errUsage, parts[i])
-		}
-
-		*v = x
-	}
-
-	return e, e.check()
-}
+// errEphemeris reports an ephemeris whose transit windows cannot be fitted.
+var errEphemeris = errors.New("unusable ephemeris")
 
 // check refuses an ephemeris whose transit windows cannot be fitted.
 func (e ephemeris) check() error {
 	if d := e.DurationHours / 24; !(d > 0) || !(d < .23*e.PeriodDays) || !finite(e.PeriodDays) || !finite(e.MidBTJD) {
-		return fmt.Errorf("%w: the ephemeris needs a finite midpoint and period, and a positive duration under 0.23 of the period", errUsage)
+		return fmt.Errorf("%w: it needs a finite midpoint and period, and a positive duration under 0.23 of the period", errEphemeris)
 	}
 
 	return nil
@@ -124,8 +104,7 @@ type heldOut struct {
 
 // measureHoldout fits every predicted transit of each extraction's usable
 // quarters at the frozen ephemeris e, undetrended and with that extraction's
-// own errors, and combines the events in the held-out quarters, as
-// Planethunt's Kepler pilot does.
+// own errors, and combines the events in the held-out quarters.
 func measureHoldout(p keplerProduct, usable, held []int, e ephemeris) ([]heldOut, error) {
 	var out []heldOut
 

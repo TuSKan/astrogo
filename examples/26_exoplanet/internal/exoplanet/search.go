@@ -1,4 +1,4 @@
-package main
+package exoplanet
 
 import (
 	"errors"
@@ -49,7 +49,7 @@ func (p peak) ephemeris() timeseries.Ephemeris {
 
 // settings is the search's grid: periods from MinPeriodDays to
 // MaxPeriodDays, min(25 days, half the span), each PeriodRatio times the one
-// before, and boxes of DurationHours, Planethunt's version 1 grid.
+// before, and boxes of DurationHours, as bls.NewGrid builds them.
 type settings struct {
 	MinPeriodDays, MaxPeriodDays, PeriodRatio, FirstBTJD, SpanDays float64
 	TrialCount                                                     int

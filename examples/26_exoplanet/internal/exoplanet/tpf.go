@@ -1,13 +1,16 @@
-package main
+package exoplanet
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
+	"io/fs"
+	"path"
 
 	"github.com/TuSKan/astrogo/angle"
 	"github.com/TuSKan/astrogo/fits"
 	"github.com/TuSKan/astrogo/fits/kplr"
+	"github.com/TuSKan/astrogo/remote"
 	"github.com/TuSKan/astrogo/timeseries/pixel"
 	"github.com/TuSKan/astrogo/unit"
 )
@@ -36,25 +39,61 @@ type targetPixels struct {
 	product *kplr.TargetPixels
 }
 
-// readTPF reads a target pixel file, gzipped or not.
-func readTPF(path string) (targetPixels, error) {
-	tp := targetPixels{File: filepath.Base(path)}
+// longCadence lists, by quarter, the timestamps in the names of Kepler's
+// long-cadence target pixel files, which every target of a quarter shares.
+// Quarter 4 has two: module 3 failed during it, on 2010 January 9, and a
+// target it held has a shorter file of its own.
+var longCadence = [...][]string{
+	{"2009131105131"}, {"2009166043257"}, {"2009259160929"}, {"2009350155506"},
+	{"2010078095331", "2010009091648"}, {"2010174085026"}, {"2010265121752"}, {"2010355172524"},
+	{"2011073133259"}, {"2011177032512"}, {"2011271113734"}, {"2012004120508"},
+	{"2012088054726"}, {"2012179063303"}, {"2012277125453"}, {"2013011073258"},
+	{"2013098041711"}, {"2013131215648"},
+}
 
-	file, _, err := readFITS(path)
-	if err != nil {
-		return tp, err
+// tpfName is the long-cadence target pixel file of target kic with the
+// quarter's timestamp in MAST's archive, laid out as bonusName is.
+func tpfName(kic int, timestamp string) string {
+	return fmt.Sprintf("%04d/%09d/kplr%09d-%s_lpd-targ.fits.gz", kic/100000, kic, kic, timestamp)
+}
+
+// readTPF fetches and reads target kic's long-cadence target pixel file of
+// quarter q, trying each of the quarter's names in turn.
+func readTPF(ctx context.Context, kic, q int) (targetPixels, error) {
+	if q < 0 || q >= len(longCadence) {
+		return targetPixels{}, fmt.Errorf("%w: Kepler has no quarter %d", errTPF, q)
 	}
 
-	pixels, err := kplr.ReadTargetPixels(file)
-	if err != nil {
-		return tp, fmt.Errorf("%s: %w", tp.File, err)
+	var missing []error
+
+	for _, timestamp := range longCadence[q] {
+		name := tpfName(kic, timestamp)
+
+		file, _, err := fetchFITS(ctx, remote.KeplerTargetPixels, name)
+		if errors.Is(err, fs.ErrNotExist) {
+			missing = append(missing, err)
+
+			continue
+		}
+
+		tp := targetPixels{File: path.Base(name)}
+		if err != nil {
+			return tp, err
+		}
+
+		pixels, err := kplr.ReadTargetPixels(file)
+		if err != nil {
+			return tp, fmt.Errorf("%s: %w", tp.File, err)
+		}
+
+		if err := tp.read(pixels); err != nil {
+			return tp, fmt.Errorf("%s: %w", tp.File, err)
+		}
+
+		return tp, nil
 	}
 
-	if err := tp.read(pixels); err != nil {
-		return tp, fmt.Errorf("%s: %w", tp.File, err)
-	}
-
-	return tp, nil
+	return targetPixels{}, fmt.Errorf("%w: no quarter-%d file of KIC %d: %w", errTPF, q, kic, errors.Join(missing...))
 }
 
 // read keeps the exposures with a finite time and no quality flag, their

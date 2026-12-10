@@ -1,18 +1,19 @@
-package main
+package exoplanet
 
 import (
 	"bytes"
 	"cmp"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
-	"os"
-	"path/filepath"
 	"slices"
 
 	"github.com/TuSKan/astrogo/fits"
+	"github.com/TuSKan/astrogo/remote"
 	"github.com/TuSKan/astrogo/timeseries"
 	"github.com/TuSKan/astrogo/unit"
 )
@@ -43,15 +44,21 @@ const (
 
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
-// readFITS reads a FITS file, gzipped or not, and returns it with the
-// SHA-256 of its bytes as stored.
-func readFITS(path string) (*fits.File, string, error) {
-	raw, err := os.ReadFile(path)
+// fetchFITS fetches the file name of a MAST archive through remote, which
+// downloads it once into astrogo's cache, and returns it decoded, gzipped or
+// not, with the SHA-256 of its bytes as stored.
+func fetchFITS(ctx context.Context, id remote.EndpointID, name string) (*fits.File, string, error) {
+	fsys, key, err := remote.GetFile(ctx, id, name)
 	if err != nil {
-		return nil, "", fmt.Errorf("read FITS file: %w", err)
+		return nil, "", fmt.Errorf("fetch %s: %w", name, err)
 	}
 
-	name, sum := filepath.Base(path), fmt.Sprintf("%x", sha256.Sum256(raw))
+	raw, err := fs.ReadFile(fsys, key)
+	if err != nil {
+		return nil, "", fmt.Errorf("read %s: %w", name, err)
+	}
+
+	sum := fmt.Sprintf("%x", sha256.Sum256(raw))
 
 	if bytes.HasPrefix(raw, []byte{0x1f, 0x8b}) {
 		if raw, err = gunzip(raw); err != nil {

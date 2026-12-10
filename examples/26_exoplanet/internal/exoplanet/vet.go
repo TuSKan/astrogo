@@ -1,4 +1,4 @@
-package main
+package exoplanet
 
 import (
 	"fmt"
@@ -10,12 +10,10 @@ import (
 	"github.com/TuSKan/astrogo/unit"
 )
 
-// vetControls is how many phase offsets the controls try, as Planethunt's
-// Kepler pilot and audit do.
+// vetControls is how many phase offsets the controls try.
 const vetControls = 24
 
-// vetted is timeseries/vet's report on one extraction: Planethunt's
-// fixed-ephemeris vetting.
+// vetted is timeseries/vet's fixed-ephemeris report on one extraction.
 type vetted struct {
 	vet.Report
 
@@ -65,8 +63,7 @@ func eventsIn(events []vet.Event, qs []int) []vet.Event {
 }
 
 // vetQuarters vets both extractions of the usable quarters at the ephemeris
-// e, as Planethunt's independent vetting does, and compares their depths
-// quarter by quarter.
+// e, and compares their depths quarter by quarter.
 func vetQuarters(p keplerProduct, usable []int, e ephemeris) (vetReport, error) {
 	var r vetReport
 

@@ -1,4 +1,4 @@
-package main
+package exoplanet
 
 import "github.com/TuSKan/astrogo/timeseries/pixel"
 

@@ -1,12 +1,14 @@
-package main
+package exoplanet
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
+	"path"
 	"slices"
 
 	"github.com/TuSKan/astrogo/fits/kplr"
+	"github.com/TuSKan/astrogo/remote"
 )
 
 // errKepler reports a KBONUS-BKG product that lacks what a step needs
@@ -51,12 +53,21 @@ type keplerProduct struct {
 	PSF, Aperture                               extraction
 }
 
-// readKepler reads a KBONUS-BKG product through fits/kplr and applies the
-// example's row rules to each extraction.
-func readKepler(path string) (keplerProduct, error) {
+// bonusName is the KBONUS-BKG light curve of the star kic in MAST's archive:
+// its zero-padded KIC under directories of the first four digits and of all
+// nine.
+func bonusName(kic int) string {
+	return fmt.Sprintf("%04d/%09d/hlsp_kbonus-bkg_kepler_kepler_kic-%09d_kepler_v1.0_lc.fits", kic/100000, kic, kic)
+}
+
+// readKepler fetches the star's KBONUS-BKG product, reads it through
+// fits/kplr and applies the example's row rules to each extraction.
+func readKepler(ctx context.Context, kic int) (keplerProduct, error) {
 	var p keplerProduct
 
-	file, sum, err := readFITS(path)
+	name := bonusName(kic)
+
+	file, sum, err := fetchFITS(ctx, remote.KBONUSBKG, name)
 	if err != nil {
 		return p, err
 	}
@@ -67,7 +78,7 @@ func readKepler(path string) (keplerProduct, error) {
 	}
 
 	p = keplerProduct{
-		File: filepath.Base(path), SHA256: sum, GaiaID: lc.GaiaID,
+		File: path.Base(name), SHA256: sum, GaiaID: lc.GaiaID,
 		KIC: lc.KeplerID, OriginTarget: lc.OriginTarget,
 		Version: lc.Version, ProcessingVersion: lc.ProcessingVersion, SoftwareVersion: lc.SoftwareVersion,
 		ExposureSeconds: lc.Exposure.Seconds(),
@@ -145,8 +156,8 @@ func usableQuarters(p keplerProduct) []int {
 }
 
 // splitQuarters returns the usable quarters to search and those held out:
-// the last max(2, ⌈N/4⌉) of the N usable quarters, as Planethunt's Kepler
-// pilot declares before its search.
+// the last max(2, ⌈N/4⌉) of the N usable quarters, chosen before any
+// search.
 func splitQuarters(p keplerProduct) ([]int, []int, error) {
 	usable := usableQuarters(p)
 

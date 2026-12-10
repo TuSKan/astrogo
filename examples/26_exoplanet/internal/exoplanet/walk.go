@@ -1,4 +1,4 @@
-package main
+package exoplanet
 
 import (
 	"context"
@@ -11,15 +11,12 @@ import (
 // long baseline retains thousands of distinct local maxima.
 const listedPeaks = 10
 
-// options are what the command was given: the light curve, an ephemeris to
-// freeze instead of searching, and the target pixel files to localize the
-// dip on, with the Gaia archive to seek sources in and the PRF files to fit.
+// options are the star to walk, the PRF files to fit, and the Gaia archive
+// to seek its neighbors in.
 type options struct {
-	path  string
-	given *ephemeris
-	tpfs  []string
-	prf   *prfLibrary
-	gaia  resolve.ConeSearcher
+	kic  int
+	prf  *prfLibrary
+	gaia resolve.ConeSearcher
 }
 
 // discovery is one extraction's search of the quarters not held out: how
@@ -33,8 +30,7 @@ type discovery struct {
 	Peaks      []peak
 }
 
-// walkthrough is every step's result. Discovery is empty when the
-// ephemeris was given, and Localize nil without target pixel files.
+// walkthrough is every step's result.
 type walkthrough struct {
 	Product                   keplerProduct
 	Usable, Searched, HeldOut []int
@@ -43,11 +39,13 @@ type walkthrough struct {
 	Holdout                   []heldOut
 	Vet                       vetReport
 	Localize                  *localizeReport
+	Archive                   archiveReport
 }
 
-// walk reads the light curve and takes it through each step in turn.
+// walk fetches the light curve and takes it through each step in turn. The
+// NASA Exoplanet Archive is asked last, so nothing before depends on it.
 func walk(ctx context.Context, o options) (walkthrough, error) {
-	p, err := readKepler(o.path)
+	p, err := readKepler(ctx, o.kic)
 	if err != nil {
 		return walkthrough{}, err
 	}
@@ -57,9 +55,7 @@ func walk(ctx context.Context, o options) (walkthrough, error) {
 		return w, err
 	}
 
-	if o.given != nil {
-		w.Frozen = *o.given
-	} else if err := w.discover(); err != nil {
+	if err := w.discover(); err != nil {
 		return w, err
 	}
 
@@ -71,10 +67,12 @@ func walk(ctx context.Context, o options) (walkthrough, error) {
 		return w, err
 	}
 
-	if len(o.tpfs) > 0 {
-		if w.Localize, err = localize(ctx, o.gaia, o.prf, p, w.Frozen, o.tpfs); err != nil {
-			return w, err
-		}
+	if w.Localize, err = localize(ctx, o.gaia, o.prf, p, w.Frozen); err != nil {
+		return w, err
+	}
+
+	if w.Archive, err = askArchive(ctx, p, w.Frozen, w.Discovery[0].Search); err != nil {
+		return w, err
 	}
 
 	return w, nil
@@ -104,7 +102,7 @@ func (w *walkthrough) discover() error {
 	}
 
 	top := w.Discovery[0].Peaks[0]
-	w.Frozen = ephemeris{"the PSF search's highest-ranked peak", top.PeriodDays, top.MidBTJD, top.DurationHours}
+	w.Frozen = ephemeris{top.PeriodDays, top.MidBTJD, top.DurationHours}
 
 	return w.Frozen.check()
 }

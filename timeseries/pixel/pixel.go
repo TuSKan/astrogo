@@ -1,9 +1,5 @@
-// Package pixel locates a transit on the pixels it was observed in, as
-// Planethunt's pixel-level localization (github.com/Kuberwastaken/planethunt,
-// evidence/codex/database_expansion/kbonus/pixel_localize.py, and
-// analysis/validation-20261011/scripts/kepler/kcentroid_tpf.py for the
-// centroid test) does. A difference image measures the transit's depth in
-// each pixel of a stamp. The flux-weighted centroid test measures how far the
+// Package pixel locates a transit on the pixels it was observed in. A
+// difference image measures the transit's depth in each pixel of a stamp. The flux-weighted centroid test measures how far the
 // stamp's light centroid moves in transit, and sets that against the shift a
 // dip on each candidate source would give. A [PRF] fitted to the difference
 // image weighs each candidate source by how well a dip on it, spread over the
@@ -36,7 +32,7 @@ var (
 )
 
 // window is how far from a predicted midpoint an exposure counts toward its
-// event, Planethunt's 0.4 day.
+// event.
 var window = unit.Days(.4)
 
 // Stamp is a stamp of pixels observed at a series of exposures, sorted by

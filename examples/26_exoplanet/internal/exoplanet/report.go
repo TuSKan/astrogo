@@ -1,4 +1,4 @@
-package main
+package exoplanet
 
 import (
 	"fmt"
@@ -23,8 +23,8 @@ func (w walkthrough) write(out io.Writer) error {
 	}
 
 	e := w.Frozen
-	fmt.Fprintf(&b, "\nFrozen ephemeris, %s: %.6f days from BTJD %.4f, a %.2f-hour box\n", e.Source, e.PeriodDays, e.MidBTJD, e.DurationHours)
-	fmt.Fprintf(&b, "  -ephemeris %s,%s,%s\n", exact(e.PeriodDays), exact(e.MidBTJD), exact(e.DurationHours))
+	fmt.Fprintf(&b, "\nFrozen ephemeris, the PSF search's highest-ranked peak: %.7f days from BTJD %.5f, a %.2f-hour box\n",
+		e.PeriodDays, e.MidBTJD, e.DurationHours)
 
 	fmt.Fprintf(&b, "\nHeld-out quarters %s, measured at the frozen ephemeris:\n", quarterList(w.HeldOut))
 
@@ -33,10 +33,8 @@ func (w walkthrough) write(out io.Writer) error {
 	}
 
 	w.writeVet(&b)
-
-	if w.Localize != nil {
-		w.writeLocalize(&b)
-	}
+	w.writeLocalize(&b)
+	w.writeArchive(&b)
 
 	if _, err := io.WriteString(out, b.String()); err != nil {
 		return fmt.Errorf("write summary: %w", err)
@@ -146,12 +144,12 @@ func (w walkthrough) writeLocalize(b *strings.Builder) {
 	r := w.Localize
 
 	fmt.Fprintf(b, "\nLocated on the pixels of KIC %d at the frozen ephemeris:\n", w.Product.OriginTarget)
-	fmt.Fprintf(b, "  %7s  %9s  %6s  %6s  %-19s  %13s  %s\n", "quarter", "exposures", "events", "pixels", "deepest pixel holds", "centroid test", "free PRF fit from the star")
+	fmt.Fprintf(b, "  %7s  %9s  %6s  %6s  %-27s  %13s  %s\n", "quarter", "exposures", "events", "pixels", "nearest the deepest pixel", "centroid test", "free PRF fit from the star")
 
 	for _, q := range r.Quarters {
 		events, pixels, deepest := "-", "-", "-"
 		if d := q.Difference; d != nil {
-			events, pixels, deepest = strconv.Itoa(len(d.Cycles)), strconv.Itoa(d.ValidPixels), deepestHolds(*d, q.Sources, r.Neighbors)
+			events, pixels, deepest = strconv.Itoa(len(d.Cycles)), strconv.Itoa(d.ValidPixels), deepestNearest(*d, q.Sources, r.Neighbors)
 		}
 
 		centroid := "-"
@@ -164,7 +162,7 @@ func (w walkthrough) writeLocalize(b *strings.Builder) {
 			free = fmt.Sprintf("%.2f pixels", math.Hypot(q.PRF.Free.FromStar[0], q.PRF.Free.FromStar[1]))
 		}
 
-		rowf(b, "  %7d  %9d  %6s  %6s  %-19s  %13s  %s", q.Quarter, q.Exposures, events, pixels, deepest, centroid, free)
+		rowf(b, "  %7d  %9d  %6s  %6s  %-27s  %13s  %s", q.Quarter, q.Exposures, events, pixels, deepest, centroid, free)
 	}
 
 	fmt.Fprintf(b, "  %-30s  %7s  %6s  %11s  %8s  %8s  %8s\n", "Gaia source", "sep (″)", "ΔV", "centroid χ²", "Δχ²", "PRF χ²", "Δχ²")
@@ -189,10 +187,75 @@ func (w walkthrough) writeLocalize(b *strings.Builder) {
 	fmt.Fprintf(b, "  The centroid test has %d degrees of freedom; no shift at all gives χ² %.1f.\n", r.CentroidDegreesOfFreedom, r.NoShiftChi2)
 }
 
-// deepestHolds names the neighbor whose place falls in the difference
-// image's deepest valid pixel: the star, the target, another source, or
-// none.
-func deepestHolds(d pixel.DifferenceImage, places []sourcePixel, neighbors []neighbor) string {
+// writeArchive sets the frozen ephemeris beside the KOIs the NASA Exoplanet
+// Archive lists for the star.
+func (w walkthrough) writeArchive(b *strings.Builder) {
+	a := w.Archive
+
+	if len(a.KOIs) == 0 {
+		fmt.Fprintf(b, "\nThe NASA Exoplanet Archive's cumulative KOI table lists no Kepler object of interest for KIC %d.\n", a.KIC)
+
+		return
+	}
+
+	fmt.Fprintf(b, "\nThe NASA Exoplanet Archive's cumulative KOI table, for KIC %d:\n", a.KIC)
+
+	for _, k := range a.KOIs {
+		name := k.Name
+		if k.Planet != nil && *k.Planet != "" {
+			name += ", " + *k.Planet
+		}
+
+		ke := k.ephemeris()
+		rowf(b, "  %s, %s: %.9f ± %.9f days from BTJD %.6f ± %.6f, a %.2f-hour transit %.0f ppm deep",
+			name, k.Disposition, ke.PeriodDays, k.PeriodError, ke.MidBTJD, k.MidError, ke.DurationHours, k.DepthPPM)
+	}
+
+	m := a.Match
+	if m == nil {
+		fmt.Fprintf(b, "  The frozen ephemeris predicts none of their transits, nor an alias of one.\n")
+
+		return
+	}
+
+	if m.Numerator != 1 || m.Denominator != 1 {
+		fmt.Fprintf(b, "  The frozen period is %d/%d of %s's.\n", m.Numerator, m.Denominator, m.KOI.Name)
+
+		return
+	}
+
+	longer, period := "longer", m.PeriodDays
+	if period < 0 {
+		longer, period = "shorter", -period
+	}
+
+	within := "within"
+	if period > m.GridStepDays {
+		within = "beyond"
+	}
+
+	later, mid := "later", m.MidMinutes
+	if mid < 0 {
+		later, mid = "earlier", -mid
+	}
+
+	transit := "the same transit"
+	if m.Cycles != 0 {
+		transit = fmt.Sprintf("the transit %d cycles on", m.Cycles)
+	}
+
+	fmt.Fprintf(b, "  The frozen ephemeris predicts %s's transits.\n", m.KOI.Name)
+	fmt.Fprintf(b, "  Its period is %.7f days %s than the archive's, %s the %.7f-day step of the search's period grid there.\n",
+		period, longer, within, m.GridStepDays)
+	fmt.Fprintf(b, "  Its midpoint is %.1f minutes %s than the archive's prediction for %s.\n", mid, later, transit)
+}
+
+// deepestNearest names the neighbor whose place is nearest the center of
+// the difference image's deepest valid pixel, the star, the target or
+// another source, and gives its distance in pixels. A source within half a
+// pixel each way is in the pixel; a star near a pixel's edge shares its dip
+// with the pixel across it, which may then be the deeper.
+func deepestNearest(d pixel.DifferenceImage, places []sourcePixel, neighbors []neighbor) string {
 	deepest := -1
 
 	for k, valid := range d.Valid {
@@ -201,29 +264,29 @@ func deepestHolds(d pixel.DifferenceImage, places []sourcePixel, neighbors []nei
 		}
 	}
 
-	if deepest < 0 {
+	if deepest < 0 || len(places) == 0 {
 		return "-"
 	}
 
-	column, row := deepest%d.Columns, deepest/d.Columns
-	holds := "no source"
+	column, row := float64(deepest%d.Columns), float64(deepest/d.Columns)
+	nearest, distance := 0, math.Inf(1)
 
 	for i, s := range places {
-		if int(math.Round(s.Pixel[0])) != column || int(math.Round(s.Pixel[1])) != row {
-			continue
-		}
-
-		switch {
-		case neighbors[i].Star:
-			return "the star"
-		case neighbors[i].Target:
-			holds = "the target"
-		case holds == "no source":
-			holds = "another source"
+		if r := math.Hypot(s.Pixel[0]-column, s.Pixel[1]-row); r < distance {
+			nearest, distance = i, r
 		}
 	}
 
-	return holds
+	name := "another source"
+
+	switch {
+	case neighbors[nearest].Star:
+		name = "the star"
+	case neighbors[nearest].Target:
+		name = "the target"
+	}
+
+	return fmt.Sprintf("%s, %.2f pixels", name, distance)
 }
 
 func role(n neighbor) string {
@@ -334,6 +397,3 @@ func rowf(b *strings.Builder, format string, args ...any) {
 	b.WriteString(strings.TrimRight(fmt.Sprintf(format, args...), " "))
 	b.WriteByte('\n')
 }
-
-// exact writes x with the fewest digits that read back as x.
-func exact(x float64) string { return strconv.FormatFloat(x, 'g', -1, 64) }

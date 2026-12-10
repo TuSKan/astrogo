@@ -45,8 +45,8 @@ func TestCheckEphemeris(t *testing.T) {
 }
 
 // TestCombine: the mean, formal error and cluster-robust error agree with the
-// same estimator written as Planethunt's vetting writes it, each weight
-// divided by their sum first; a NaN depth or error is skipped but counts
+// same estimator written another way, each weight divided by their sum
+// first; a NaN depth or error is skipped but counts
 // toward n; and with n under 2 the cluster-robust error is the formal one.
 func TestCombine(t *testing.T) {
 	depths, sigmas := []float64{1.3e-3, 2.1e-3, 4.7e-4, 1.9e-3, 8e-4}, []float64{4e-4, 9e-4, 3e-4, 5e-4, 6e-4}

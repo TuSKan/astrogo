@@ -24,9 +24,9 @@ import (
 // ValidPixels counts them; elsewhere Depth and Sigma may be NaN.
 //
 // Mean is each pixel's median flux over the exposures that measured it, and
-// PointNoise its median error, at least 1 in the flux's units, which is
-// Planethunt's floor of 1 e⁻/s for Kepler's calibrated flux. Both are NaN for
-// a pixel never measured.
+// PointNoise its median error, at least 1 in the flux's units, a floor of
+// 1 e⁻/s for Kepler's calibrated flux. Both are NaN for a pixel never
+// measured.
 type DifferenceImage struct {
 	Rows, Columns            int
 	Cycles                   []int
@@ -37,8 +37,7 @@ type DifferenceImage struct {
 	EventDepths, EventSigmas [][]float64
 }
 
-// Difference measures the transit's depth in each pixel of the stamp, as
-// Planethunt's pixel_localize.py does.
+// Difference measures the transit's depth in each pixel of the stamp.
 //
 // A predicted transit is an event if at least 15 exposures lie within 0.4 day
 // of its midpoint, two of them overlapping the transit and four each more than
@@ -51,8 +50,8 @@ type DifferenceImage struct {
 // absolute deviation of successive fluxes' differences, over √2, and the
 // depth's error is inflated by the fit's reduced χ² when that exceeds one.
 // The events are combined as [DifferenceImage] describes; the robust error
-// divides by N − 1 for all N events, as Planethunt does, including those that
-// did not measure the pixel.
+// divides by N − 1 for all N events, including those that did not measure
+// the pixel.
 //
 // It returns an error wrapping [ErrInvalidInput] for a stamp, exposure or
 // ephemeris it cannot use, and one wrapping [ErrNotMeasured] for fewer than
@@ -210,7 +209,7 @@ func (img *DifferenceImage) combine(usable []bool) {
 			depths[e], sigmas[e] = img.EventDepths[e][k], img.EventSigmas[e][k]
 		}
 
-		// Every event counts, measured in the pixel or not, as in Planethunt.
+		// Every event counts, measured in the pixel or not.
 		mu, white, cluster := boxfit.Combine(depths, sigmas, n)
 		sigma := max(white, cluster)
 		img.Depth[k], img.Sigma[k] = mu, sigma
