@@ -130,14 +130,7 @@ func search(rows []sample) (settings, []peak, error) {
 	grid.Periods = append(grid.Periods, unit.Days(upper))
 	cfg.TrialCount = len(grid.Periods)
 
-	var c timeseries.LightCurve
-	for _, r := range rows {
-		c.TimeOffsets = append(c.TimeOffsets, unit.Days(r.TimeBTJD-first))
-		c.Flux = append(c.Flux, r.Flux)
-		c.FluxSigma = append(c.FluxSigma, r.Sigma)
-	}
-
-	trials, err := searchTrials(c, grid, runtime.GOMAXPROCS(0))
+	trials, err := searchTrials(lightCurve(rows, first), grid, runtime.GOMAXPROCS(0))
 	if err != nil {
 		return cfg, nil, fmt.Errorf("BLS search: %w", err)
 	}

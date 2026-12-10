@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/TuSKan/astrogo/fits"
 	"github.com/TuSKan/astrogo/fits/tess"
+	"github.com/TuSKan/astrogo/unit"
 )
 
 // sample is one accepted exposure. Row is one-based within its table; a
@@ -45,13 +48,67 @@ type product struct {
 
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
-// release frees the Arrow batches of a file's tables.
-func release(file *fits.File) {
-	for _, hdu := range file.HDUs {
-		if table, ok := hdu.(*fits.BintableHDU); ok && table.Batch != nil {
-			table.Batch.Release()
+// readFITS reads a FITS file, gzipped or not, and returns it with the
+// SHA-256 of its bytes as stored.
+func readFITS(path string) (*fits.File, string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, "", fmt.Errorf("read FITS file: %w", err)
+	}
+
+	name, sum := filepath.Base(path), fmt.Sprintf("%x", sha256.Sum256(raw))
+
+	if bytes.HasPrefix(raw, []byte{0x1f, 0x8b}) {
+		if raw, err = gunzip(raw); err != nil {
+			return nil, sum, fmt.Errorf("decompress %s: %w", name, err)
 		}
 	}
+
+	file, err := fits.Read(bytes.NewReader(raw))
+	if err != nil {
+		return nil, sum, fmt.Errorf("decode %s: %w", name, err)
+	}
+
+	return file, sum, nil
+}
+
+// gunzip decompresses a whole gzip stream, so its checksum is checked.
+func gunzip(raw []byte) ([]byte, error) {
+	z, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return nil, fmt.Errorf("read gzip header: %w", err)
+	}
+
+	out, err := io.ReadAll(z)
+	if err != nil {
+		return nil, fmt.Errorf("read gzip stream: %w", err)
+	}
+
+	if err := z.Close(); err != nil {
+		return nil, fmt.Errorf("close gzip stream: %w", err)
+	}
+
+	return out, nil
+}
+
+// rejectReason is why a row fails the example's row rules, or "" if it
+// passes them: a zero quality flag, a finite time and flux, a finite positive
+// error and a non-negative cadence number.
+func rejectReason(quality int, t unit.Duration, flux, sigma float64, cadence int) string {
+	switch {
+	case quality != 0:
+		return fmt.Sprintf("quality mask %d", quality)
+	case !finite(t.Days()):
+		return "invalid time"
+	case !finite(flux):
+		return "invalid flux"
+	case !finite(sigma) || sigma <= 0:
+		return "invalid uncertainty"
+	case cadence < 0:
+		return "invalid cadence number"
+	}
+
+	return ""
 }
 
 // readProduct reads a SPOC light curve through fits/tess and applies the
@@ -60,17 +117,10 @@ func release(file *fits.File) {
 func readProduct(path string) (product, error) {
 	var p product
 
-	raw, err := os.ReadFile(path)
+	file, sum, err := readFITS(path)
 	if err != nil {
-		return p, fmt.Errorf("read product: %w", err)
+		return p, err
 	}
-
-	file, err := fits.Read(bytes.NewReader(raw))
-	if err != nil {
-		return p, fmt.Errorf("decode FITS: %w", err)
-	}
-
-	defer release(file)
 
 	lc, err := tess.ReadLightCurve(file)
 	if err != nil {
@@ -78,35 +128,18 @@ func readProduct(path string) (product, error) {
 	}
 
 	p = product{
-		File: filepath.Base(path), SHA256: fmt.Sprintf("%x", sha256.Sum256(raw)),
+		File: filepath.Base(path), SHA256: sum,
 		TIC: lc.TIC, Sector: lc.Sector, Rows: len(lc.TimeOffsets), DataRelease: lc.DataRelease, ProcessingVersion: lc.ProcessingVersion,
 		ReferenceBJD: lc.Origin.JD(), CadenceDays: lc.Cadence.Days(),
 	}
 
 	for j, t := range lc.TimeOffsets {
-		f, sig, q, cad := lc.Flux[j], lc.FluxSigma[j], lc.Quality[j], lc.Cadences[j]
-
-		var reason string
-
-		switch {
-		case q != 0:
-			reason = fmt.Sprintf("quality mask %d", q)
-		case !finite(t.Days()):
-			reason = "invalid time"
-		case !finite(f):
-			reason = "invalid flux"
-		case !finite(sig) || sig <= 0:
-			reason = "invalid uncertainty"
-		case cad < 0:
-			reason = "invalid cadence number"
-		}
-
-		if reason != "" {
+		if reason := rejectReason(lc.Quality[j], t, lc.Flux[j], lc.FluxSigma[j], lc.Cadences[j]); reason != "" {
 			p.Rejected = append(p.Rejected, rejection{Row: j + 1, Reason: reason})
 			continue
 		}
 
-		p.Accepted = append(p.Accepted, sample{Row: j + 1, Cadence: cad, TimeBTJD: t.Days(), Flux: f, Sigma: sig})
+		p.Accepted = append(p.Accepted, sample{Row: j + 1, Cadence: lc.Cadences[j], TimeBTJD: t.Days(), Flux: lc.Flux[j], Sigma: lc.FluxSigma[j]})
 	}
 
 	return p, nil

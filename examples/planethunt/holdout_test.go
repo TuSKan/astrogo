@@ -58,7 +58,7 @@ func TestSplitQuarters(t *testing.T) {
 	}
 }
 
-func TestMedianAndMAD(t *testing.T) {
+func TestMedian(t *testing.T) {
 	odd := []float64{3, 1, 2}
 	if m := median(odd); m != 2 || !slices.Equal(odd, []float64{3, 1, 2}) {
 		t.Errorf("median %v of %v, want 2 with the input left in place", m, odd)
@@ -66,10 +66,6 @@ func TestMedianAndMAD(t *testing.T) {
 
 	if m := median([]float64{4, 1, 3, 2}); m != 2.5 {
 		t.Errorf("even median %v, want the mean of the middle two, 2.5", m)
-	}
-
-	if m := mad([]float64{1, 2, 3, 4, 100}); m != 1.4826 {
-		t.Errorf("mad %v, want 1.4826 times the median absolute deviation, 1", m)
 	}
 }
 

@@ -256,14 +256,14 @@ func localizeQuarterOf(tp targetPixels, neighbors []neighbor, exposure unit.Dura
 		places = append(places, at)
 	}
 
-	d, err := pixel.Difference(tp.stamp, exposure, vetEphemeris(e))
+	d, err := pixel.Difference(tp.stamp, exposure, e.offsets())
 	if err == nil {
 		q.Difference = reportDifference(d)
 	} else if !errors.Is(err, pixel.ErrNotMeasured) {
 		return q, fmt.Errorf("quarter %d: %w", tp.Quarter, err)
 	}
 
-	c, err := pixel.Centroid(tp.stamp, vetEphemeris(e), places)
+	c, err := pixel.Centroid(tp.stamp, e.offsets(), places)
 	if err == nil {
 		q.Centroid = reportCentroid(c, q.Sources)
 	} else if !errors.Is(err, pixel.ErrNotMeasured) {

@@ -1,20 +1,16 @@
 package main
 
 import (
-	"bytes"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/TuSKan/astrogo/fits"
 	"github.com/TuSKan/astrogo/fits/kplr"
 )
 
@@ -70,17 +66,10 @@ type keplerProduct struct {
 func readKepler(path string) (keplerProduct, error) {
 	var p keplerProduct
 
-	raw, err := os.ReadFile(path)
+	file, sum, err := readFITS(path)
 	if err != nil {
-		return p, fmt.Errorf("read product: %w", err)
+		return p, err
 	}
-
-	file, err := fits.Read(bytes.NewReader(raw))
-	if err != nil {
-		return p, fmt.Errorf("decode FITS: %w", err)
-	}
-
-	defer release(file)
 
 	lc, err := kplr.ReadBonusLightCurve(file)
 	if err != nil {
@@ -88,7 +77,7 @@ func readKepler(path string) (keplerProduct, error) {
 	}
 
 	p = keplerProduct{
-		File: filepath.Base(path), SHA256: fmt.Sprintf("%x", sha256.Sum256(raw)), GaiaID: lc.GaiaID,
+		File: filepath.Base(path), SHA256: sum, GaiaID: lc.GaiaID,
 		KIC: lc.KeplerID, OriginTarget: lc.OriginTarget,
 		Version: lc.Version, ProcessingVersion: lc.ProcessingVersion, SoftwareVersion: lc.SoftwareVersion,
 		ExposureSeconds: lc.Exposure.Seconds(),
@@ -114,33 +103,16 @@ func readKepler(path string) (keplerProduct, error) {
 	return p, nil
 }
 
-// read applies the same row rules to one extraction that readProduct applies
-// to a TESS product, with the quarter recorded so rows stay identifiable.
+// read applies the row rules to one extraction, as readProduct does to a
+// TESS product, with the quarter recorded so rows stay identifiable.
 func (x *extraction) read(q kplr.BonusQuarter, m kplr.Photometry) {
 	for j, t := range q.TimeOffsets {
-		f, sig, qual, cad := m.Flux[j], m.FluxSigma[j], q.Quality[j], q.Cadences[j]
-
-		var reason string
-
-		switch {
-		case qual != 0:
-			reason = fmt.Sprintf("quality mask %d", qual)
-		case !finite(t.Days()):
-			reason = "invalid time"
-		case !finite(f):
-			reason = "invalid flux"
-		case !finite(sig) || sig <= 0:
-			reason = "invalid uncertainty"
-		case cad < 0:
-			reason = "invalid cadence number"
-		}
-
-		if reason != "" {
+		if reason := rejectReason(q.Quality[j], t, m.Flux[j], m.FluxSigma[j], q.Cadences[j]); reason != "" {
 			x.Rejected = append(x.Rejected, rejection{Quarter: q.Quarter, Row: j + 1, Reason: reason})
 			continue
 		}
 
-		x.accepted = append(x.accepted, sample{Quarter: q.Quarter, Row: j + 1, Cadence: cad, TimeBTJD: t.Days() + bkjdToBTJD, Flux: f, Sigma: sig})
+		x.accepted = append(x.accepted, sample{Quarter: q.Quarter, Row: j + 1, Cadence: q.Cadences[j], TimeBTJD: t.Days() + bkjdToBTJD, Flux: m.Flux[j], Sigma: m.FluxSigma[j]})
 	}
 }
 

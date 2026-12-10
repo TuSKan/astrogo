@@ -1,12 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
-	"os"
 	"path/filepath"
 
-	"github.com/TuSKan/astrogo/fits"
 	"github.com/TuSKan/astrogo/fits/kplr"
 )
 
@@ -18,20 +15,9 @@ func prfName(module, output int) string {
 
 // readPRF reads a PRF file from dir, gzipped or not.
 func readPRF(dir, name string) (*kplr.PRF, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, name))
+	file, _, err := readFITS(filepath.Join(dir, name))
 	if err != nil {
-		return nil, fmt.Errorf("read the PRF: %w", err)
-	}
-
-	if bytes.HasPrefix(raw, []byte{0x1f, 0x8b}) {
-		if raw, err = gunzip(raw); err != nil {
-			return nil, fmt.Errorf("decompress %s: %w", name, err)
-		}
-	}
-
-	file, err := fits.Read(bytes.NewReader(raw))
-	if err != nil {
-		return nil, fmt.Errorf("decode %s: %w", name, err)
+		return nil, err
 	}
 
 	p, err := kplr.ReadPRF(file)

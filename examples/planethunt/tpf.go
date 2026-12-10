@@ -1,13 +1,9 @@
 package main
 
 import (
-	"bytes"
-	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"path/filepath"
 
 	"github.com/TuSKan/astrogo/angle"
@@ -46,23 +42,10 @@ type targetPixels struct {
 func readTPF(path string) (targetPixels, error) {
 	tp := targetPixels{File: filepath.Base(path)}
 
-	raw, err := os.ReadFile(path)
+	file, _, err := readFITS(path)
 	if err != nil {
-		return tp, fmt.Errorf("read target pixel file: %w", err)
+		return tp, err
 	}
-
-	if bytes.HasPrefix(raw, []byte{0x1f, 0x8b}) {
-		if raw, err = gunzip(raw); err != nil {
-			return tp, fmt.Errorf("decompress %s: %w", tp.File, err)
-		}
-	}
-
-	file, err := fits.Read(bytes.NewReader(raw))
-	if err != nil {
-		return tp, fmt.Errorf("decode %s: %w", tp.File, err)
-	}
-
-	defer release(file)
 
 	pixels, err := kplr.ReadTargetPixels(file)
 	if err != nil {
@@ -74,25 +57,6 @@ func readTPF(path string) (targetPixels, error) {
 	}
 
 	return tp, nil
-}
-
-// gunzip decompresses a whole gzip stream, so its checksum is checked.
-func gunzip(raw []byte) ([]byte, error) {
-	z, err := gzip.NewReader(bytes.NewReader(raw))
-	if err != nil {
-		return nil, fmt.Errorf("read gzip header: %w", err)
-	}
-
-	out, err := io.ReadAll(z)
-	if err != nil {
-		return nil, fmt.Errorf("read gzip stream: %w", err)
-	}
-
-	if err := z.Close(); err != nil {
-		return nil, fmt.Errorf("close gzip stream: %w", err)
-	}
-
-	return out, nil
 }
 
 // read keeps the exposures with a finite time and no quality flag, their

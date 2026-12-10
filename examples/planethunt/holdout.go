@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"slices"
 	"strconv"
 
@@ -131,18 +130,6 @@ func median(xs []float64) float64 {
 	return s[m]
 }
 
-// mad is the median absolute deviation scaled to a Gaussian's sigma.
-func mad(xs []float64) float64 {
-	m := median(xs)
-
-	dev := make([]float64, len(xs))
-	for i, x := range xs {
-		dev[i] = math.Abs(x - m)
-	}
-
-	return 1.4826 * median(dev)
-}
-
 // normalized divides each quarter's flux and errors by the median of that
 // quarter's flux. It does not detrend: each event fits its own line.
 func normalized(rows []sample) []sample {
@@ -170,9 +157,9 @@ func normalized(rows []sample) []sample {
 	return out
 }
 
-// lightCurve is rows, sorted by time, as timeseries/vet takes them: times
-// since BTJD 0, and each row's quarter as its segment.
-func lightCurve(rows []sample) timeseries.LightCurve {
+// lightCurve is rows, in their order, as the timeseries packages take them:
+// times since originBTJD, and each row's quarter as its segment.
+func lightCurve(rows []sample, originBTJD float64) timeseries.LightCurve {
 	lc := timeseries.LightCurve{
 		TimeOffsets: make([]unit.Duration, len(rows)),
 		Flux:        make([]float64, len(rows)),
@@ -181,14 +168,14 @@ func lightCurve(rows []sample) timeseries.LightCurve {
 	}
 
 	for i, r := range rows {
-		lc.TimeOffsets[i], lc.Flux[i], lc.FluxSigma[i], lc.Segments[i] = unit.Days(r.TimeBTJD), r.Flux, r.Sigma, r.Quarter
+		lc.TimeOffsets[i], lc.Flux[i], lc.FluxSigma[i], lc.Segments[i] = unit.Days(r.TimeBTJD-originBTJD), r.Flux, r.Sigma, r.Quarter
 	}
 
 	return lc
 }
 
-// vetEphemeris is e as timeseries/vet takes it, its midpoint since BTJD 0.
-func vetEphemeris(e ephemeris) timeseries.Ephemeris {
+// offsets is e as the timeseries packages take it, its midpoint since BTJD 0.
+func (e ephemeris) offsets() timeseries.Ephemeris {
 	return timeseries.Ephemeris{Period: unit.Days(e.PeriodDays), Midpoint: unit.Days(e.MidBTJD), Duration: unit.Hours(e.DurationHours)}
 }
 
@@ -263,7 +250,7 @@ func holdoutCommand(path string, given *ephemeris, out io.Writer) error {
 	}
 
 	for i, x := range xs {
-		events, err := vet.Events(lightCurve(usable[i]), unit.Seconds(p.ExposureSeconds), vetEphemeris(r.Frozen))
+		events, err := vet.Events(lightCurve(usable[i], 0), unit.Seconds(p.ExposureSeconds), r.Frozen.offsets())
 		if err != nil {
 			return fmt.Errorf("%s holdout: %w", x.Name, err)
 		}
