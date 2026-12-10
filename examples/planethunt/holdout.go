@@ -220,7 +220,9 @@ func holdoutCommand(path string, given *ephemeris, out io.Writer) error {
 		}
 
 		x.accepted = inQuarters(x.accepted, r.DiscoveryQuarters)
-		x.detrend()
+		if err := x.detrend(); err != nil {
+			return err
+		}
 
 		cfg, ranked, err := search(x.accepted)
 		if err != nil {

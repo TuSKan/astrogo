@@ -4,9 +4,10 @@
 // [timeseries.LightCurve] and gives each trial period's best box as a
 // [timeseries.Ephemeris]. For transit work, pass barycentric exposure
 // midpoints relative to one origin. The caller selects the exposures, removes
-// trends and chooses the trial grid, which [NewGrid] can build. [Peaks] ranks the trials of a search, and
-// [Alias] tells whether one peak's period is a simple ratio of another's; the
-// caller judges which candidate periods are real.
+// trends, as [timeseries.Detrend] does, and chooses the trial grid, which
+// [NewGrid] can build. [Peaks] ranks the trials of a search, and [Alias]
+// tells whether one peak's period is a simple ratio of another's; the caller
+// judges which candidate periods are real.
 //
 // The power of a box is half the χ² it removes from a constant light curve
 // when the level outside it is taken as known, ½·W·δ², with W the summed

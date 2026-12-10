@@ -107,7 +107,9 @@ func TestSPOCProduct(t *testing.T) {
 		t.Errorf("provenance %d %q, want DATA_REL 5 and PROCVER spoc-3.3.37-20181207", p.DataRelease, p.ProcessingVersion)
 	}
 
-	p.detrend(nil)
+	if err := p.detrend(nil); err != nil {
+		t.Fatal(err)
+	}
 
 	if len(p.Accepted) != 12 || len(p.Rejected) != 1 || p.Rejected[0].Row != 7 || p.Rejected[0].Reason != "quality mask 16" {
 		t.Fatalf("wrong accepted/rejected row mapping: %+v", p)
@@ -155,14 +157,18 @@ func TestDetrendMasksTransits(t *testing.T) {
 	}
 
 	unmasked := build()
-	unmasked.detrend(nil)
+	if err := unmasked.detrend(nil); err != nil {
+		t.Fatal(err)
+	}
 
 	if v := unmasked.Accepted[mid*720].Flux; v != 0 {
 		t.Errorf("unmasked, mid-transit normalizes to %g; the in-transit median should erase it", v)
 	}
 
 	masked := build()
-	masked.detrend(transitMask(mid, 100, half+.05))
+	if err := masked.detrend(transitMask(mid, 100, half+.05)); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, s := range masked.Accepted {
 		want := 0.

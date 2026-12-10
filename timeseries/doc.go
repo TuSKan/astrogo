@@ -1,6 +1,8 @@
 // Package timeseries holds what its subpackages share: a [LightCurve], and
-// the [Ephemeris] of a transit found in it. The subpackages take them in the
-// order a transit is studied:
+// the [Ephemeris] of a transit found in it. [Detrend] divides a light curve
+// by the running median of its flux, which leaves a transit's fractional
+// depth for the subpackages to find. They take a light curve in the order a
+// transit is studied:
 //
 //   - timeseries/bls searches a light curve for periodic box-shaped dips, and
 //     gives each trial period's best box as an ephemeris.
@@ -13,7 +15,6 @@
 //
 // Times are [unit.Duration] offsets from an origin the caller keeps, and no
 // package performs I/O: fits/kplr and fits/tess read a mission's products
-// from a file the caller has read. The caller selects and normalizes the
-// measurements. To plan observations of a transit, plan.TransitEphemeris
+// from a file the caller has read. The caller selects the measurements. To plan observations of a transit, plan.TransitEphemeris
 // holds an ephemeris in absolute time.
 package timeseries

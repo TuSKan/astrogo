@@ -118,14 +118,16 @@ func (x *extraction) read(q kplr.BonusQuarter, m kplr.Photometry) {
 
 // detrend normalizes each quarter on its own, since each has its own
 // aperture and flux scale, and numbers segments across the whole product.
-func (x *extraction) detrend() {
+func (x *extraction) detrend() error {
 	rows := x.accepted
 	x.accepted = nil
 	segments := 0
 
 	for _, q := range quarterOrder(rows) {
 		part := product{Accepted: slices.DeleteFunc(slices.Clone(rows), func(r sample) bool { return r.Quarter != q })}
-		part.detrend(nil)
+		if err := part.detrend(nil); err != nil {
+			return err
+		}
 
 		last := 0
 		for i := range part.Accepted {
@@ -140,6 +142,8 @@ func (x *extraction) detrend() {
 	}
 
 	x.AcceptedRows = len(x.accepted)
+
+	return nil
 }
 
 func quarterOrder(rows []sample) []int {
@@ -269,7 +273,9 @@ func keplerCommand(path, reported string, out io.Writer) error {
 	r := keplerReport{Product: p}
 
 	for _, x := range []*extraction{&r.Product.PSF, &r.Product.Aperture} {
-		x.detrend()
+		if err := x.detrend(); err != nil {
+			return err
+		}
 
 		cfg, ranked, err := search(x.accepted)
 		if err != nil {

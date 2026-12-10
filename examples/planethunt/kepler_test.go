@@ -249,7 +249,9 @@ func TestKeplerDetrendsEachQuarter(t *testing.T) {
 		x.accepted = append(x.accepted, sample{Quarter: q, Row: i%48 + 1, TimeBTJD: float64(i) / 48, Flux: flux, Sigma: flux / 1000})
 	}
 
-	x.detrend()
+	if err := x.detrend(); err != nil {
+		t.Fatal(err)
+	}
 
 	if x.AcceptedRows != 96 || len(x.Rejected) != 0 {
 		t.Fatalf("accepted %d, rejected %+v", x.AcceptedRows, x.Rejected)

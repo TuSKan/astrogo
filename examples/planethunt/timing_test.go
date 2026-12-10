@@ -83,7 +83,9 @@ func injected(t *testing.T, cfg timingConfig, model *transit.Template, cad int, 
 	}
 
 	search := unit.Minutes(cfg.SearchMinutes)
-	p.detrend(transitMask(predicted, cfg.PeriodDays, (search + model.Duration()/2).Days()))
+	if err := p.detrend(transitMask(predicted, cfg.PeriodDays, (search + model.Duration()/2).Days())); err != nil {
+		t.Fatal(err)
+	}
 
 	var rows []transit.Exposure
 
