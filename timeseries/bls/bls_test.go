@@ -381,10 +381,12 @@ func BenchmarkSearch(b *testing.B) {
 	}
 }
 
-// BenchmarkSearchKeplerLongCadence folds 65,536 exposures, 3.7 years of
-// Kepler's 29.4-minute cadence, the scale at which ordering the folded phases
-// dominated a search.
-func BenchmarkSearchKeplerLongCadence(b *testing.B) {
+// benchmarkKepler searches 65,536 exposures, 3.7 years of Kepler's
+// 29.4-minute cadence, at 16 periods from first spaced first/1300 apart, with
+// the five durations of a Kepler transit search.
+func benchmarkKepler(b *testing.B, first float64) {
+	b.Helper()
+
 	c := timeseries.LightCurve{}
 	for i := range 65536 {
 		c.TimeOffsets = append(c.TimeOffsets, unit.Minutes(29.4244*float64(i)))
@@ -394,7 +396,7 @@ func BenchmarkSearchKeplerLongCadence(b *testing.B) {
 
 	g := bls.Grid{Durations: days(1./24, 2./24, 3./24, 4./24, 6./24)}
 	for i := range 16 {
-		g.Periods = append(g.Periods, unit.Days(13+.01*float64(i)))
+		g.Periods = append(g.Periods, unit.Days(first+first/1300*float64(i)))
 	}
 
 	b.ReportAllocs()
@@ -405,3 +407,15 @@ func BenchmarkSearchKeplerLongCadence(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkSearchKeplerLongCadence searches near 13 days, the scale at which
+// ordering the folded phases dominated a search.
+func BenchmarkSearchKeplerLongCadence(b *testing.B) { benchmarkKepler(b, 13) }
+
+// BenchmarkSearchKeplerShortPeriods searches near half a day, where a period
+// holds the fewest box positions and folding and ordering dominate.
+func BenchmarkSearchKeplerShortPeriods(b *testing.B) { benchmarkKepler(b, .5) }
+
+// BenchmarkSearchKeplerLongPeriods searches near 25 days, where a period
+// holds the most box positions and the box sums dominate.
+func BenchmarkSearchKeplerLongPeriods(b *testing.B) { benchmarkKepler(b, 25) }
