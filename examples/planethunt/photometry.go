@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"crypto/sha256"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/TuSKan/astrogo/fits"
 	"github.com/TuSKan/astrogo/fits/tess"
+	"github.com/TuSKan/astrogo/timeseries"
 	"github.com/TuSKan/astrogo/unit"
 )
 
@@ -145,84 +147,54 @@ func readProduct(path string) (product, error) {
 	return p, nil
 }
 
-// detrend sorts the accepted rows by time, splits them into segments at gaps
-// longer than half a day, and divides each row's flux and error by the median
-// raw flux within ±0.5 day in its segment, then subtracts one from the flux.
-// Rows for which masked reports true still get normalized but are left out
-// of every median, so a known transit does not pull down the baseline around
-// it; nil masks nothing. A row whose window holds fewer than five unmasked
-// rows is rejected. Every median is read from raw flux, so normalizing one
-// row cannot change its neighbor's.
-func (p *product) detrend(masked func(btjd float64) bool) {
+// detrend sorts the accepted rows by time, numbers their segments, the
+// stretches without a gap longer than half a day, and normalizes them with
+// timeseries.Detrend: each row's flux and error divided by the median raw flux
+// within ±0.5 day in its segment, then one subtracted from the flux. Rows for
+// which masked reports true still get normalized but are left out of every
+// median, so a known transit does not pull down the baseline around it; nil
+// masks nothing. A row whose window holds fewer than five unmasked rows, or
+// whose median is not positive, is rejected.
+func (p *product) detrend(masked func(btjd float64) bool) error {
 	rows := slices.Clone(p.Accepted)
 	p.Accepted = nil
 
-	slices.SortStableFunc(rows, func(a, b sample) int {
-		if a.TimeBTJD < b.TimeBTJD {
-			return -1
-		}
+	slices.SortStableFunc(rows, func(a, b sample) int { return cmp.Compare(a.TimeBTJD, b.TimeBTJD) })
 
-		if a.TimeBTJD > b.TimeBTJD {
-			return 1
-		}
-
-		return 0
-	})
-
-	var scratch []float64
+	var mask []bool
 
 	segment := 0
 
-	for first := 0; first < len(rows); {
-		last := first + 1
-		for last < len(rows) && rows[last].TimeBTJD-rows[last-1].TimeBTJD <= .5 {
-			last++
+	for i := range rows {
+		if i == 0 || rows[i].TimeBTJD-rows[i-1].TimeBTJD > .5 {
+			segment++
 		}
 
-		segment++
+		rows[i].Segment = segment
 
-		lo, hi := first, first
-		for _, row := range rows[first:last] {
-			for lo < last && rows[lo].TimeBTJD < row.TimeBTJD-.5 {
-				lo++
-			}
-
-			for hi < last && rows[hi].TimeBTJD <= row.TimeBTJD+.5 {
-				hi++
-			}
-
-			scratch = scratch[:0]
-
-			for _, r := range rows[lo:hi] {
-				if masked == nil || !masked(r.TimeBTJD) {
-					scratch = append(scratch, r.Flux)
-				}
-			}
-
-			if len(scratch) < 5 {
-				p.Rejected = append(p.Rejected, rejection{Quarter: row.Quarter, Row: row.Row, Reason: "fewer than five local samples"})
-				continue
-			}
-
-			slices.Sort(scratch)
-			m := len(scratch) / 2
-
-			median := scratch[m]
-			if len(scratch)%2 == 0 {
-				median = .5*scratch[m-1] + .5*median
-			}
-
-			if median <= 0 || !finite(median) {
-				p.Rejected = append(p.Rejected, rejection{Quarter: row.Quarter, Row: row.Row, Reason: "invalid local median"})
-				continue
-			}
-
-			row.Flux = row.Flux/median - 1
-			row.Sigma /= median
-			row.Segment = segment
-			p.Accepted = append(p.Accepted, row)
+		if masked != nil {
+			mask = append(mask, masked(rows[i].TimeBTJD))
 		}
-
-		first = last
 	}
+
+	lc, kept, err := timeseries.Detrend(lightCurve(rows, 0), unit.Days(1), unit.Days(.5), 5, mask)
+	if err != nil {
+		return fmt.Errorf("detrend: %w", err)
+	}
+
+	next := 0
+
+	for i, row := range rows {
+		if next < len(kept) && kept[next] == i {
+			row.Flux, row.Sigma = lc.Flux[next], lc.FluxSigma[next]
+			p.Accepted = append(p.Accepted, row)
+			next++
+
+			continue
+		}
+
+		p.Rejected = append(p.Rejected, rejection{Quarter: row.Quarter, Row: row.Row, Reason: "fewer than five local samples or no positive median"})
+	}
+
+	return nil
 }
