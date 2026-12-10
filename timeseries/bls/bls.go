@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"math/bits"
 	"slices"
 
 	"github.com/TuSKan/astrogo/timeseries"
@@ -66,7 +65,7 @@ type observation struct {
 // keyed is a measurement's weighted sums under its key: its phase bin on the
 // first folded cycle, shifted up past the offset of its bin on the second.
 type keyed struct {
-	key  uint64
+	key  int64
 	sums sums
 }
 
@@ -248,23 +247,23 @@ func (o *order) fold(data []observation, period, step float64) {
 
 	// The second bin is the first plus the whole bins in a period, or one
 	// more: shift makes room for that offset below the first bin.
-	shift := uint(bits.Len64(uint64(highest - lowest)))
+	shift := length(highest - lowest)
 
-	var largest uint64
+	var largest int64
 
 	for j, obs := range data {
-		k := uint64(o.bins[j])<<shift | uint64(o.bins[n+j]-o.bins[j]-lowest)
+		k := o.bins[j]<<shift | (o.bins[n+j] - o.bins[j] - lowest)
 		o.keys[j] = keyed{k, obs.sums}
 		largest = max(largest, k)
 	}
 
 	ordered := o.sort(largest)
 	g := merge(ordered)
-	mask := uint64(1)<<shift - 1
+	mask := int64(1)<<shift - 1
 
 	for j, k := range ordered[:g] {
-		first := int64(k.key >> shift)
-		o.bins[j], o.bins[g+j] = first, first+int64(k.key&mask)+lowest
+		first := k.key >> shift
+		o.bins[j], o.bins[g+j] = first, first+k.key&mask+lowest
 		o.tree[g+j] = k.sums
 	}
 
@@ -280,8 +279,8 @@ func (o *order) fold(data []observation, period, step float64) {
 // equal keys, and returns whichever of o.keys and o.scratch holds the
 // result. It splits the keys' bits into the fewest digits of at most
 // radixBits, as equal as can be, and skips a digit every key shares.
-func (o *order) sort(largest uint64) []keyed {
-	width := bits.Len64(largest)
+func (o *order) sort(largest int64) []keyed {
+	width := length(largest)
 	digits := (width + radixBits - 1) / radixBits
 	width = (width + max(digits, 1) - 1) / max(digits, 1)
 
@@ -289,7 +288,7 @@ func (o *order) sort(largest uint64) []keyed {
 		o.counts = append(o.counts, [1 << radixBits]int{})
 	}
 
-	size, mask := 1<<width, uint64(1)<<width-1
+	size, mask := 1<<width, int64(1)<<width-1
 	counts := o.counts[:digits]
 
 	for d := range counts {
@@ -325,6 +324,16 @@ func (o *order) sort(largest uint64) []keyed {
 	}
 
 	return src
+}
+
+// length is the number of bits a non-negative x takes.
+func length(x int64) int {
+	n := 0
+	for x>>n != 0 {
+		n++
+	}
+
+	return n
 }
 
 // merge sums each run of equal keys in ordered, in order and compensated,
