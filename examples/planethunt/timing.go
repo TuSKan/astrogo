@@ -75,7 +75,9 @@ func timeProduct(p product, cfg timingConfig) (timingReport, error) {
 	}
 
 	// The transit can sit anywhere in the search, so mask that much more.
-	p.detrend(transitMask(cfg.EpochBTJD, cfg.PeriodDays, (search + model.Duration()/2).Days()))
+	if err := p.detrend(transitMask(cfg.EpochBTJD, cfg.PeriodDays, (search + model.Duration()/2).Days())); err != nil {
+		return timingReport{}, err
+	}
 
 	r := timingReport{Method: "circular-quadratic-ld-v2", File: p.File, ProductSHA256: p.SHA256, TimeSystem: "BJD_TDB - 2457000",
 		Sector: p.Sector, DataRelease: p.DataRelease, ProcessingVersion: p.ProcessingVersion, Config: cfg,
