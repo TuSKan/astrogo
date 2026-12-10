@@ -181,6 +181,9 @@ func TestDownloadableEndpointsAreExactlyTheExpectedSet(t *testing.T) {
 		MPIMainzCrossSections: true,
 		SFDDustMap:            true,
 		CIELuminosity:         true,
+		KBONUSBKG:             true,
+		KeplerTargetPixels:    true,
+		KeplerPRF:             true,
 	}
 
 	for _, ep := range Endpoints() {

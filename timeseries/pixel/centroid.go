@@ -39,9 +39,8 @@ type SourceShift struct {
 	Chi2      float64
 }
 
-// Centroid measures the stamp's flux-weighted centroid test, as Planethunt's
-// kcentroid_tpf.py does, and scores a dip on each of the sources, given as
-// stamp positions, column first.
+// Centroid measures the stamp's flux-weighted centroid test and scores a dip
+// on each of the sources, given as stamp positions, column first.
 //
 // Each transit is measured against a line fitted to its exposures within 0.4
 // day of the midpoint but more than half a duration and 0.03 day from it,

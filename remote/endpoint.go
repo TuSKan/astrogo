@@ -263,6 +263,28 @@ const (
 	// lands; removing it would lose that and tell a reader less. See
 	// docs/storage.md.
 	CopernicusEODATA EndpointID = "copernicus.eodata"
+
+	// KBONUSBKG is MAST's Kepler Bonus Background (KBONUS-BKG) light-curve
+	// archive: one file per star, named by its zero-padded KIC under
+	// directories of its first four digits and of all nine,
+	// "0108/010874614/hlsp_kbonus-bkg_kepler_kepler_kic-010874614_kepler_v1.0_lc.fits".
+	// fits/kplr reads the files.
+	KBONUSBKG EndpointID = "stsci.kbonus-bkg"
+
+	// KeplerTargetPixels is MAST's archive of Kepler target pixel files, laid
+	// out as KBONUSBKG is, "0108/010874614/kplr010874614-2009166043257_lpd-targ.fits.gz",
+	// where the timestamp names the quarter. fits/kplr reads the files.
+	KeplerTargetPixels EndpointID = "stsci.kepler.tpf"
+
+	// KeplerPRF is MAST's copy of the pixel response function files the
+	// Kepler Science Office released in 2011, one per module and output,
+	// "kplr13.4_2011265_prf.fits". fits/kplr reads the files.
+	KeplerPRF EndpointID = "stsci.kepler.prf"
+
+	// ExoplanetArchive is the NASA Exoplanet Archive's TAP service at IPAC,
+	// whose tables hold the Kepler objects of interest and the confirmed
+	// planets.
+	ExoplanetArchive EndpointID = "nasa.exoplanetarchive"
 )
 
 // Kind distinguishes request/response APIs from bulk file downloads. What
@@ -890,6 +912,53 @@ func defaultEndpoints() map[EndpointID]Endpoint {
 			DownloadTimeout: 30 * time.Minute,
 			Mutable:         true, // CAMS publishes new analysis cycles ~4x/day and reprocesses
 			Downloadable:    true,
+		},
+		KBONUSBKG: {
+			ID:              KBONUSBKG,
+			URL:             "https://archive.stsci.edu/hlsps/kbonus-bkg/lcs/",
+			Kind:            KindFile,
+			Subsystem:       "kepler",
+			Description:     "MAST's Kepler Bonus Background light curves, DOI 10.17909/7jbr-w430",
+			ApproxSize:      SizeVaries, // 4.8 MB for Kepler-6's 8 quarters, 8.8 MB for KIC 5689121's 13
+			Enabled:         true,
+			DownloadTimeout: 5 * time.Minute,
+			Mutable:         false, // versioned in the filename
+			Downloadable:    true,
+		},
+		KeplerTargetPixels: {
+			ID:              KeplerTargetPixels,
+			URL:             "https://archive.stsci.edu/missions/kepler/target_pixel_files/",
+			Kind:            KindFile,
+			Subsystem:       "kepler",
+			Description:     "MAST's Kepler target pixel files, gzipped",
+			ApproxSize:      SizeVaries, // 0.5 to 2.2 MB for KIC 5689116's stamps, 0.5 to 5.3 MB for Kepler-6's
+			Enabled:         true,
+			DownloadTimeout: 5 * time.Minute,
+			Mutable:         false, // the mission's final processing
+			Downloadable:    true,
+		},
+		KeplerPRF: {
+			ID:              KeplerPRF,
+			URL:             "https://archive.stsci.edu/missions/kepler/fpc/prf/",
+			Kind:            KindFile,
+			Subsystem:       "kepler",
+			Description:     "MAST's Kepler pixel response function files of 2011",
+			ApproxSize:      6 << 20,
+			Enabled:         true,
+			DownloadTimeout: 5 * time.Minute,
+			Mutable:         false, // versioned in the filename
+			Downloadable:    true,
+		},
+		ExoplanetArchive: {
+			ID:             ExoplanetArchive,
+			URL:            "https://exoplanetarchive.ipac.caltech.edu/TAP/sync",
+			Kind:           KindAPI,
+			Subsystem:      "examples/26_exoplanet",
+			Description:    "NASA Exoplanet Archive TAP sync service",
+			ApproxSize:     10_000,
+			Enabled:        true,
+			Timeout:        60 * time.Second,
+			IdempotentPost: true,
 		},
 	}
 }

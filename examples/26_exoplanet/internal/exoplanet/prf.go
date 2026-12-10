@@ -1,10 +1,11 @@
-package main
+package exoplanet
 
 import (
+	"context"
 	"fmt"
-	"path/filepath"
 
 	"github.com/TuSKan/astrogo/fits/kplr"
+	"github.com/TuSKan/astrogo/remote"
 )
 
 // prfName is the file in which the Kepler Science Office released the pixel
@@ -13,9 +14,9 @@ func prfName(module, output int) string {
 	return fmt.Sprintf("kplr%02d.%d_2011265_prf.fits", module, output)
 }
 
-// readPRF reads a PRF file from dir, gzipped or not.
-func readPRF(dir, name string) (*kplr.PRF, error) {
-	file, _, err := readFITS(filepath.Join(dir, name))
+// readPRF fetches and reads a PRF file.
+func readPRF(ctx context.Context, name string) (*kplr.PRF, error) {
+	file, _, err := fetchFITS(ctx, remote.KeplerPRF, name)
 	if err != nil {
 		return nil, err
 	}
@@ -28,25 +29,24 @@ func readPRF(dir, name string) (*kplr.PRF, error) {
 	return p, nil
 }
 
-// prfLibrary reads the PRF files in a directory, each once.
+// prfLibrary reads each PRF file once.
 type prfLibrary struct {
-	dir   string
 	files map[string]*kplr.PRF
 }
 
-func newPRFLibrary(dir string) *prfLibrary {
-	return &prfLibrary{dir: dir, files: map[string]*kplr.PRF{}}
+func newPRFLibrary() *prfLibrary {
+	return &prfLibrary{files: map[string]*kplr.PRF{}}
 }
 
 // forStamp is the PRF for a target pixel file's stamp, blended by fits/kplr
 // from the file of its module and output, and that file's name.
-func (l *prfLibrary) forStamp(tp targetPixels) (*kplr.StampPRF, string, error) {
+func (l *prfLibrary) forStamp(ctx context.Context, tp targetPixels) (*kplr.StampPRF, string, error) {
 	name := prfName(tp.Module, tp.Output)
 
 	p, ok := l.files[name]
 	if !ok {
 		var err error
-		if p, err = readPRF(l.dir, name); err != nil {
+		if p, err = readPRF(ctx, name); err != nil {
 			return nil, name, err
 		}
 

@@ -1,4 +1,4 @@
-package main
+package exoplanet
 
 import (
 	"errors"
@@ -9,57 +9,21 @@ import (
 	"github.com/TuSKan/astrogo/unit"
 )
 
-var errCoverage = errors.New("insufficient discovery coverage")
+var errCoverage = errors.New("insufficient coverage")
 
+// peak is one ranked peak of a search. MidBTJD is its box's fitted midpoint,
+// Depth is in fractional flux, and SampledCycles counts the predicted boxes
+// holding at least one accepted exposure. Aliases lists the higher-ranked
+// peaks whose period this one's is a simple ratio of.
 type peak struct {
 	PeriodDays, DurationHours, MidBTJD, Depth, DepthSigma, Power float64
 	SampledCycles                                                int
-	// Aliases lists the higher-ranked peaks in the same report whose period
-	// this one's is a simple ratio of.
-	Aliases []alias `json:",omitempty"`
+	Aliases                                                      []alias
 }
 
-// ratio is Numerator/Denominator in lowest terms.
-type ratio struct{ Numerator, Denominator int }
-
-func (q ratio) of(days float64) float64 {
-	return float64(q.Numerator) * days / float64(q.Denominator)
-}
-
-// alias says a peak's period is ratio times the period of the peak at Rank.
-type alias struct {
-	ratio
-
-	Rank int
-}
-
-// aliasRatios returns the ratios m/n in lowest terms, other than 1, with m·n
-// up to 12, simplest first: by m·n, then by m. At m/n of a periodic dip's
-// period, a box catches the dip at one of m phases in one of every n cycles,
-// so the power falls as about 1/(m·n). In the KIC 5689121 search, an eighth
-// of 13.77 days ranks among the top 25 PSF peaks and an eleventh ninth among
-// the aperture peaks.
-func aliasRatios() []ratio {
-	var out []ratio
-
-	for mn := 2; mn <= 12; mn++ {
-		for m := 1; m <= mn; m++ {
-			if n := mn / m; m*n == mn && gcd(m, n) == 1 {
-				out = append(out, ratio{m, n})
-			}
-		}
-	}
-
-	return out
-}
-
-func gcd(a, b int) int {
-	for b != 0 {
-		a, b = b, a%b
-	}
-
-	return a
-}
+// alias says a peak's period is Numerator/Denominator times the period of
+// the peak at Rank.
+type alias struct{ Numerator, Denominator, Rank int }
 
 // labelAliases records, for each peak, every higher-ranked peak whose period
 // its own is an alias of, as bls.Alias judges it: the mismatch, accumulated
@@ -72,7 +36,7 @@ func labelAliases(peaks []peak, spanDays float64) {
 
 		for k, prior := range peaks[:i] {
 			if m, n, ok := bls.Alias(p.ephemeris(), prior.ephemeris(), unit.Days(spanDays)); ok {
-				p.Aliases = append(p.Aliases, alias{ratio: ratio{m, n}, Rank: k + 1})
+				p.Aliases = append(p.Aliases, alias{m, n, k + 1})
 			}
 		}
 	}
@@ -83,13 +47,17 @@ func (p peak) ephemeris() timeseries.Ephemeris {
 	return timeseries.Ephemeris{Period: unit.Days(p.PeriodDays), Duration: unit.Hours(p.DurationHours)}
 }
 
+// settings is the search's grid: periods from MinPeriodDays to
+// MaxPeriodDays, min(25 days, half the span), each PeriodRatio times the one
+// before, and boxes of DurationHours, as bls.NewGrid builds them.
 type settings struct {
-	Config                                                         string
 	MinPeriodDays, MaxPeriodDays, PeriodRatio, FirstBTJD, SpanDays float64
 	TrialCount                                                     int
 	DurationHours                                                  []int
 }
 
+// search runs Box Least Squares over rows, sorted by time, and returns every
+// peak bls.Peaks ranks.
 func search(rows []sample) (settings, []peak, error) {
 	var cfg settings
 	if len(rows) < 2 {
@@ -104,11 +72,7 @@ func search(rows []sample) (settings, []peak, error) {
 		return cfg, nil, fmt.Errorf("%w: span shorter than one day", errCoverage)
 	}
 
-	cfg = settings{Config: "planethunt-v1", MinPeriodDays: .5, MaxPeriodDays: upper, PeriodRatio: 1 + (1.0/24)/(4*span), FirstBTJD: first, SpanDays: span, DurationHours: []int{1, 2, 3, 4, 6}}
-
-	if !finite(span) || cfg.PeriodRatio <= 1 {
-		return cfg, nil, fmt.Errorf("%w: unrepresentable trial grid", errCoverage)
-	}
+	cfg = settings{MinPeriodDays: .5, MaxPeriodDays: upper, PeriodRatio: 1 + (1.0/24)/(4*span), FirstBTJD: first, SpanDays: span, DurationHours: []int{1, 2, 3, 4, 6}}
 
 	var durations []unit.Duration
 	for _, h := range cfg.DurationHours {

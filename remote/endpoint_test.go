@@ -86,10 +86,13 @@ func TestDefaultEndpointsCacheDirsMatchOnDiskLayout(t *testing.T) {
 	SetDataDir(testutil.FileURL(t, t.TempDir()))
 
 	want := map[EndpointID]string{
-		IERSFinals2000A: "iers/",
-		NAIFSPK:         "jpl/",
-		NAIFLSK:         "jpl/",
-		OpenNGC:         "openngc/",
+		IERSFinals2000A:    "iers/",
+		NAIFSPK:            "jpl/",
+		NAIFLSK:            "jpl/",
+		OpenNGC:            "openngc/",
+		KBONUSBKG:          "kepler/",
+		KeplerTargetPixels: "kepler/",
+		KeplerPRF:          "kepler/",
 	}
 
 	for id, prefix := range want {

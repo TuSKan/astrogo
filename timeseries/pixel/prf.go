@@ -44,8 +44,8 @@ type PositionFit struct {
 	Amplitude, AmplitudeSigma, Chi2 float64
 }
 
-// FitPRF fits a PRF to a difference image, as Planethunt's pixel_localize.py
-// does, for sources at the given stamp positions, column and row.
+// FitPRF fits a PRF to a difference image for sources at the given stamp
+// positions, column and row.
 //
 // The offset comes first. Within half a pixel each way, it best fits the
 // image's Mean with the PRFs of the anchors, each at its corrected position,

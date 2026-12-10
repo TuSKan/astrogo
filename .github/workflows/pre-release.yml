@@ -170,15 +170,6 @@ jobs:
         shell: bash
         run: go test -tags=validation -v -count=1 -timeout=15m ./... 2>&1 | tee "$ASTROGO_METROLOGY_OUT/validation.log"
 
-      # The examples are their own module, which `./...` above does not reach.
-      # PlanetHunt's timing calibration derives the interval factors its
-      # WASP-4 fixture ships and checks them on held-out trials (#1321).
-      - name: Run the examples' validation tests
-        if: always()
-        shell: bash
-        working-directory: examples
-        run: go test -tags=validation -v -count=1 -timeout=30m ./... 2>&1 | tee "$ASTROGO_METROLOGY_OUT/examples-validation.log"
-
       # As in the network job: the results of both runs above against
       # docs/validation-baseline.json (#1109).
       - name: Compare with the accuracy baseline

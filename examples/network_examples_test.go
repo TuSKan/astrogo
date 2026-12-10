@@ -31,6 +31,9 @@ var networkExamples = map[string][]remote.EndpointID{
 	"25_sky_brightness_compare": {
 		remote.GaiaStarMap, remote.SFDDustMap, remote.CALSPEC, remote.IERSFinals2000A,
 	},
+	"26_exoplanet": {
+		remote.KBONUSBKG, remote.KeplerTargetPixels, remote.KeplerPRF, remote.GaiaAIP, remote.ExoplanetArchive,
+	},
 }
 
 // control builds a request to the service at base, the endpoint's URL as remote
@@ -45,6 +48,12 @@ type control func(ctx context.Context, base string, mirrors []string) func() err
 var controls = map[remote.EndpointID]control{
 	remote.SIMBAD: func(ctx context.Context, base string, mirrors []string) func() error {
 		return testutil.TAPControl(ctx, base, "basic", "main_id", mirrors...)
+	},
+	remote.GaiaAIP: func(ctx context.Context, base string, mirrors []string) func() error {
+		return testutil.TAPControl(ctx, base, "gaiadr3.gaia_source", "source_id", mirrors...)
+	},
+	remote.ExoplanetArchive: func(ctx context.Context, base string, mirrors []string) func() error {
+		return testutil.TAPControl(ctx, base, "cumulative", "kepid", mirrors...)
 	},
 	remote.MAST: getControl(url.Values{
 		"request": {`{"service":"Mast.Name.Lookup","params":{"input":"M31","format":"json"}}`},
