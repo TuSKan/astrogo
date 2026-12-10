@@ -119,7 +119,7 @@ type modelCase struct {
 
 func modelCases() []modelCase {
 	return []modelCase{
-		// Bouma et al. (2019) Table 1's WASP-4 b, the geometry the example uses.
+		// Bouma et al. (2019) Table 1's WASP-4 b.
 		{"WASP-4 b", Geometry{Period: unit.Days(1.3382312041933788), RadiusRatio: .15201, ScaledSemimajorAxis: 5.451,
 			Impact: 5.451 * math.Cos(89.06*math.Pi/180), U1: .382, U2: .21}},
 		{"small planet, high impact", Geometry{Period: unit.Days(12.5), RadiusRatio: .02, ScaledSemimajorAxis: 22, Impact: .7, U1: .45, U2: .2}},

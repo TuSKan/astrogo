@@ -1,9 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"context"
-	"encoding/json"
 	"errors"
 	"math"
 	"os"
@@ -76,13 +73,8 @@ func TestLocalizeFitsThePRF(t *testing.T) {
 	dir := t.TempDir()
 	writePRF(t, dir, gaussianFixture(), false)
 
-	var out bytes.Buffer
-	if err := localizeCommand(context.Background(), gaia, newPRFLibrary(dir), kbonus, localizeEphemeris, tpfs, &out); err != nil {
-		t.Fatal(err)
-	}
-
-	var r localizeReport
-	if err := json.Unmarshal(out.Bytes(), &r); err != nil {
+	r, err := localizeFile(gaia, newPRFLibrary(dir), kbonus, localizeEphemeris, tpfs...)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -110,8 +102,7 @@ func TestLocalizeFitsThePRF(t *testing.T) {
 		t.Errorf("the star's Δχ² %v, the target's %v", deref(star.PRFDeltaChi2), deref(target.PRFDeltaChi2))
 	}
 
-	err := localizeCommand(context.Background(), gaia, newPRFLibrary(t.TempDir()), kbonus, localizeEphemeris, tpfs, &out)
-	if !errors.Is(err, os.ErrNotExist) {
+	if _, err := localizeFile(gaia, newPRFLibrary(t.TempDir()), kbonus, localizeEphemeris, tpfs...); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("no PRF file: %v", err)
 	}
 }

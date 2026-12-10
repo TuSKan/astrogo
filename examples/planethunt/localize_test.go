@@ -1,9 +1,7 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -11,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -18,6 +17,7 @@ import (
 	"github.com/TuSKan/astrogo/catalog/resolve"
 	"github.com/TuSKan/astrogo/coord"
 	"github.com/TuSKan/astrogo/epoch"
+	"github.com/TuSKan/astrogo/timeseries/pixel"
 )
 
 var errArchiveDown = errors.New("archive down")
@@ -188,32 +188,29 @@ func localizeKBONUS(t *testing.T, scene []sceneSource, extra ...[2]string) strin
 	return writeKBONUS(t, append(primary, extra...), "BJD - 2454833", kbonusFixture()...)
 }
 
-func runLocalize(t *testing.T, gaia *fakeCone, path string, tpfs ...string) localizeReport {
-	t.Helper()
-
-	var out bytes.Buffer
-	if err := localizeCommand(context.Background(), gaia, nil, path, localizeEphemeris, tpfs, &out); err != nil {
-		t.Fatal(err)
+// localizeFile reads the product at path and localizes the dip at e on the
+// target pixel files.
+func localizeFile(gaia *fakeCone, prf *prfLibrary, path string, e ephemeris, tpfs ...string) (*localizeReport, error) {
+	p, err := readKepler(path)
+	if err != nil {
+		return nil, err
 	}
 
-	var r localizeReport
-	if err := json.Unmarshal(out.Bytes(), &r); err != nil {
+	return localize(context.Background(), gaia, prf, p, e, tpfs)
+}
+
+func runLocalize(t *testing.T, gaia *fakeCone, path string, tpfs ...string) *localizeReport {
+	t.Helper()
+
+	r, err := localizeFile(gaia, nil, path, localizeEphemeris, tpfs...)
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	return r
 }
 
-// decodedImage reads a difference image back with its NaN pixels, which
-// JSON carries as null.
-type decodedImage struct {
-	Cycles            []int
-	Difference, Sigma []*float64
-	Valid             []bool
-	ValidPixels       int
-}
-
-func TestLocalizeCommand(t *testing.T) {
+func TestLocalize(t *testing.T) {
 	scene := newScene(t)
 	gaia := &fakeCone{targets: gaiaTargets(scene)}
 
@@ -223,16 +220,7 @@ func TestLocalizeCommand(t *testing.T) {
 	q2.gzip = true
 	q1 := sceneTPF(scene, 1, sceneRows(t, scene, sceneQuarters[0][0], sceneQuarters[0][1], 1))
 
-	var out bytes.Buffer
-	if err := localizeCommand(context.Background(), gaia, nil, localizeKBONUS(t, scene), localizeEphemeris,
-		[]string{writeTPF(t, q2), writeTPF(t, q1)}, &out); err != nil {
-		t.Fatal(err)
-	}
-
-	var r localizeReport
-	if err := json.Unmarshal(out.Bytes(), &r); err != nil {
-		t.Fatal(err)
-	}
+	r := runLocalize(t, gaia, localizeKBONUS(t, scene), writeTPF(t, q2), writeTPF(t, q1))
 
 	// The cone is the star's KBONUS position, 30″.
 	if len(gaia.asked) != 1 || gaia.asked[0].Radius.Arcseconds() != 30 ||
@@ -252,15 +240,12 @@ func TestLocalizeCommand(t *testing.T) {
 	checkNeighbors(t, scene, r.Neighbors)
 	checkSourcePixels(t, scene, r.Quarters)
 
-	var images struct {
-		Quarters []struct{ Difference decodedImage }
-	}
-	if err := json.Unmarshal(out.Bytes(), &images); err != nil {
-		t.Fatal(err)
-	}
-
 	for i, cycles := range [][]int{{0, 1, 2, 3}, {4, 5}} {
-		checkDifference(t, scene, r.Quarters[i].Quarter, images.Quarters[i].Difference, cycles)
+		if r.Quarters[i].Difference == nil {
+			t.Fatalf("quarter %d has no difference image", r.Quarters[i].Quarter)
+		}
+
+		checkDifference(t, scene, r.Quarters[i].Quarter, *r.Quarters[i].Difference, cycles)
 	}
 
 	// Quarter 2's two transits make no centroid test. Quarter 1's sums the
@@ -288,6 +273,34 @@ func TestLocalizeCommand(t *testing.T) {
 	if n := r.Neighbors; n[0].CentroidChi2 > 15 || n[1].DeltaChi2 < 50 || n[2].DeltaChi2 < 50 || r.NoShiftChi2 < 50 {
 		t.Errorf("centroid χ²: star %g, target Δ %g, faint Δ %g, no shift %g",
 			n[0].CentroidChi2, n[1].DeltaChi2, n[2].DeltaChi2, r.NoShiftChi2)
+	}
+
+	// The summary lists each quarter's events, valid pixels, the source in
+	// the deepest pixel and the centroid test's events; with no PRF, no
+	// free fit.
+	var b strings.Builder
+
+	walkthrough{Product: keplerProduct{OriginTarget: 5689116}, Localize: r}.writeLocalize(&b)
+
+	quarters := map[string][]string{}
+
+	for line := range strings.Lines(b.String()) {
+		if f := strings.Fields(line); len(f) > 0 && (f[0] == "1" || f[0] == "2") {
+			quarters[f[0]] = f
+		}
+	}
+
+	for q, want := range map[string][]string{
+		"1": {"1", strconv.Itoa(len(q1.rows) - 2), "4", "19", "the", "star", "4", "events", "-"},
+		"2": {"2", strconv.Itoa(r.Quarters[1].Exposures), "2", "19", "the", "star", "-", "-"},
+	} {
+		if !slices.Equal(quarters[q], want) {
+			t.Errorf("quarter %s's summary row %q, want %q in\n%s", q, quarters[q], want, b.String())
+		}
+	}
+
+	if !strings.Contains(b.String(), scene[0].name) || !strings.Contains(b.String(), "the star\n") || !strings.Contains(b.String(), "the target\n") {
+		t.Errorf("the summary does not mark the star and the target:\n%s", b.String())
 	}
 }
 
@@ -370,22 +383,22 @@ func checkSourcePixels(t *testing.T, scene []sceneSource, quarters []localizeQua
 // checkDifference: each pixel's depth is the star's 2% of its share of
 // the pixel, and it is deepest in the star's own pixel, column 2, row 1.
 // Pixel 19, missing from a fifth of the exposures, has none.
-func checkDifference(t *testing.T, scene []sceneSource, quarter int, img decodedImage, cycles []int) {
+func checkDifference(t *testing.T, scene []sceneSource, quarter int, img pixel.DifferenceImage, cycles []int) {
 	t.Helper()
 
 	if !slices.Equal(img.Cycles, cycles) {
 		t.Errorf("quarter %d: cycles %v, want %v", quarter, img.Cycles, cycles)
 	}
 
-	if img.Valid[19] || img.Difference[19] != nil || img.ValidPixels != 19 {
-		t.Errorf("quarter %d: pixel 19 valid %v, difference %v, %d valid pixels", quarter, img.Valid[19], img.Difference[19], img.ValidPixels)
+	if img.Valid[19] || finite(img.Depth[19]) || img.ValidPixels != 19 {
+		t.Errorf("quarter %d: pixel 19 valid %v, depth %v, %d valid pixels", quarter, img.Valid[19], img.Depth[19], img.ValidPixels)
 	}
 
 	best, deepest := -1, 0.0
 
 	for k := range 19 {
 		want := .02 * scene[0].flux * gaussian(float64(k%5)-scene[0].x, float64(k/5)-scene[0].y)
-		d, s := *img.Difference[k], *img.Sigma[k]
+		d, s := img.Depth[k], img.Sigma[k]
 
 		if math.Abs(d-want) > 5*s {
 			t.Errorf("quarter %d pixel %d: depth %g ± %g, want %g", quarter, k, d, s, want)
@@ -407,14 +420,12 @@ func TestLocalizeRefusals(t *testing.T) {
 	path := localizeKBONUS(t, scene)
 
 	run := func(gaia *fakeCone, kbonus string, e ephemeris, tpfs ...string) error {
-		return localizeCommand(context.Background(), gaia, nil, kbonus, e, tpfs, &bytes.Buffer{})
+		_, err := localizeFile(gaia, nil, kbonus, e, tpfs...)
+
+		return err
 	}
 
 	gaia := &fakeCone{targets: gaiaTargets(scene)}
-	if err := run(gaia, path, ephemeris{"given", 3.3, 201 + bkjdToBTJD, 24}, tpf); !errors.Is(err, errUsage) {
-		t.Errorf("a duration over 0.23 of the period: %v", err)
-	}
-
 	if err := run(gaia, writeKBONUS(t, kbonusPrimary(), "BJD - 2454833", kbonusFixture()...), localizeEphemeris, tpf); !errors.Is(err, errKepler) {
 		t.Errorf("a product with no position: %v", err)
 	}
@@ -452,32 +463,5 @@ func TestLocalizeRefusals(t *testing.T) {
 	r := runLocalize(t, &fakeCone{targets: far}, path, tpf)
 	if slices.ContainsFunc(r.Neighbors, func(n neighbor) bool { return n.Target }) || r.Neighbors[2].V != nil || r.Neighbors[2].DeltaV != nil {
 		t.Errorf("neighbors = %+v", r.Neighbors)
-	}
-}
-
-func TestLocalizeUsage(t *testing.T) {
-	if err := command([]string{"localize", "a.fits", "3.3", "x", "3", "b.fits"}); !errors.Is(err, errUsage) || !strings.Contains(err.Error(), `ephemeris value "x"`) {
-		t.Errorf("unparsable midpoint: %v", err)
-	}
-
-	if err := command([]string{"localize", "a.fits", "3.3", "201", "3"}); !errors.Is(err, errUsage) {
-		t.Errorf("no target pixel file: %v", err)
-	}
-
-	if err := command([]string{"localize", "-prf"}); !errors.Is(err, errUsage) {
-		t.Errorf("-prf without a directory: %v", err)
-	}
-
-	if err := command([]string{"localize", "-psf", "dir", "a.fits", "3.3", "201", "3", "b.fits"}); !errors.Is(err, errUsage) {
-		t.Errorf("an unknown flag: %v", err)
-	}
-
-	missing := filepath.Join(t.TempDir(), "missing.fits")
-	if err := command([]string{"localize", missing, "3.3", "201", "3", missing}); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("a missing product: %v", err)
-	}
-
-	if err := command([]string{"localize", "-prf", t.TempDir(), missing, "3.3", "201", "3", missing}); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("a missing product with a PRF: %v", err)
 	}
 }

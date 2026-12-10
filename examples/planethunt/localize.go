@@ -3,10 +3,8 @@ package main
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"slices"
 
@@ -37,11 +35,11 @@ var neighborRadius, targetMatch = angle.Arcsec(30), angle.Arcsec(2)
 // PRFDeltaChi2 is that less the star's.
 type neighbor struct {
 	Designation             string
-	Star, Target            bool `json:",omitempty"`
+	Star, Target            bool
 	SeparationArcsec        float64
-	V, DeltaV, FluxRatio    *float64 `json:",omitempty"`
+	V, DeltaV, FluxRatio    *float64
 	CentroidChi2, DeltaChi2 float64
-	PRFChi2, PRFDeltaChi2   *float64 `json:",omitempty"`
+	PRFChi2, PRFDeltaChi2   *float64
 	position                coord.ICRS
 }
 
@@ -62,24 +60,22 @@ type localizeQuarter struct {
 	Quarter, Channel, Rows, Columns int
 	CCDColumn, CCDRow, Exposures    int
 	Sources                         []sourcePixel
-	Difference                      *differenceImage `json:",omitempty"`
-	Centroid                        *centroidShift   `json:",omitempty"`
-	PRF                             *prfQuarter      `json:",omitempty"`
+	Difference                      *pixel.DifferenceImage
+	Centroid                        *centroidShift
+	PRF                             *prfQuarter
 }
 
 // localizeReport is the localization. NoShiftChi2 sums the centroid test
 // against no shift at all over the quarters, with two degrees of freedom
 // per quarter tested.
 type localizeReport struct {
-	Product                  keplerProduct
-	Ephemeris                ephemeris
 	Neighbors                []neighbor
 	Quarters                 []localizeQuarter
 	NoShiftChi2              float64
 	CentroidDegreesOfFreedom int
 }
 
-// localizeCommand asks where a KBONUS-BKG star's transit is, in the target
+// localize asks where a KBONUS-BKG star's transit is, in the target
 // pixel files the star was extracted from, at a fixed ephemeris, as
 // Planethunt does. Every file must hold the product's origin target, each
 // quarter once.
@@ -88,37 +84,28 @@ type localizeReport struct {
 // quarter's difference image, boxing each exposure with the product's
 // XPOSURE, and runs the centroid test against every source. Given prf, it
 // fits each difference image with the PRF of the stamp's module output.
-func localizeCommand(ctx context.Context, gaia resolve.ConeSearcher, prf *prfLibrary, path string, e ephemeris, tpfs []string, out io.Writer) error {
-	if err := e.check(); err != nil {
-		return err
-	}
-
-	p, err := readKepler(path)
-	if err != nil {
-		return err
-	}
-
+func localize(ctx context.Context, gaia resolve.ConeSearcher, prf *prfLibrary, p keplerProduct, e ephemeris, tpfs []string) (*localizeReport, error) {
 	if p.RA == nil || p.Dec == nil || p.GaiaID == "" {
-		return fmt.Errorf("%w: no RA_OBJ, DEC_OBJ and GAIAID to find the star by", errKepler)
+		return nil, fmt.Errorf("%w: no RA_OBJ, DEC_OBJ and GAIAID to find the star by", errKepler)
 	}
 
 	pixels, err := readTargetPixels(p, tpfs)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	neighbors, err := gaiaNeighbors(ctx, gaia, p, pixels[0])
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	r := localizeReport{Product: p, Ephemeris: e, Neighbors: neighbors}
+	r := localizeReport{Neighbors: neighbors}
 	exposure := unit.Seconds(p.ExposureSeconds)
 
 	for _, tp := range pixels {
 		q, err := localizeQuarterOf(tp, neighbors, exposure, e, prf)
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		r.Quarters = append(r.Quarters, q)
@@ -126,11 +113,7 @@ func localizeCommand(ctx context.Context, gaia resolve.ConeSearcher, prf *prfLib
 
 	r.score()
 
-	if err := json.NewEncoder(out).Encode(r); err != nil {
-		return fmt.Errorf("write localization report: %w", err)
-	}
-
-	return nil
+	return &r, nil
 }
 
 // readTargetPixels reads the target pixel files, in quarter order, each of
@@ -258,7 +241,7 @@ func localizeQuarterOf(tp targetPixels, neighbors []neighbor, exposure unit.Dura
 
 	d, err := pixel.Difference(tp.stamp, exposure, e.offsets())
 	if err == nil {
-		q.Difference = reportDifference(d)
+		q.Difference = &d
 	} else if !errors.Is(err, pixel.ErrNotMeasured) {
 		return q, fmt.Errorf("quarter %d: %w", tp.Quarter, err)
 	}

@@ -1,13 +1,11 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -122,7 +120,7 @@ func boxFraction(x float64) float64 {
 	return float64(in) / n
 }
 
-// holdoutFixture is four 8-day quarters a day apart, each with its own flux
+// holdoutTables is four 8-day quarters a day apart, each with its own flux
 // scale, holding an exposure-integrated 3-hour, 1% dip every 3.3 days. Both
 // extractions scatter by 0.1%. The PSF errors understate that fivefold, so
 // the empirical floor must replace them; the aperture errors overstate it
@@ -151,11 +149,14 @@ func holdoutTables() []kbonusTable {
 	return tables
 }
 
-func TestHoldoutCommand(t *testing.T) {
+// The walk holds out the last two of four quarters, freezes the PSF
+// search's 3.3-day peak or a given ephemeris, and measures the events in the
+// held-out quarters with each extraction's own errors.
+func TestWalkMeasuresTheHeldOutQuarters(t *testing.T) {
 	tables := holdoutTables()
 	path := writeKBONUS(t, kbonusPrimary(), "BJD - 2454833", tables...)
 	mid := 201. + bkjdToBTJD
-	given := ephemeris{"given", 3.3, mid, 3}
+	given := ephemeris{"as given", 3.3, mid, 3}
 
 	// The transits in the held-out quarters; the one at 217.5 falls in the
 	// gap before them.
@@ -167,47 +168,42 @@ func TestHoldoutCommand(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		given *ephemeris
-	}{{"discovery", nil}, {"given", &given}} {
-		var out bytes.Buffer
-		if err := holdoutCommand(path, tc.given, &out); err != nil {
+	}{{"search", nil}, {"given", &given}} {
+		w, err := walk(t.Context(), options{path: path, given: tc.given})
+		if err != nil {
 			t.Fatal(err)
 		}
 
-		var r holdoutReport
-		if err := json.Unmarshal(out.Bytes(), &r); err != nil {
-			t.Fatal(err)
-		}
-
-		if !slices.Equal(r.DiscoveryQuarters, []int{1, 2}) || !slices.Equal(r.HoldoutQuarters, []int{3, 4}) || r.Rule != holdoutRule {
-			t.Errorf("%s: split %v / %v under %q", tc.name, r.DiscoveryQuarters, r.HoldoutQuarters, r.Rule)
+		if !slices.Equal(w.Searched, []int{1, 2}) || !slices.Equal(w.HeldOut, []int{3, 4}) || !slices.Equal(w.Usable, []int{1, 2, 3, 4}) {
+			t.Errorf("%s: searched %v, held out %v of %v", tc.name, w.Searched, w.HeldOut, w.Usable)
 		}
 
 		switch {
-		case tc.given == nil && (len(r.Discovery) != 2 || r.Frozen.Source != "PSF discovery search, rank 1" || math.Abs(r.Frozen.PeriodDays-3.3) > .01):
-			t.Errorf("discovery: froze %+v from %d searches, want the PSF search's 3.3-day peak", r.Frozen, len(r.Discovery))
-		case tc.given != nil && (len(r.Discovery) != 0 || r.Frozen != given):
-			t.Errorf("given: froze %+v after %d searches, want %+v and no search", r.Frozen, len(r.Discovery), given)
+		case tc.given == nil && (len(w.Discovery) != 2 || w.Frozen.Source != "the PSF search's highest-ranked peak" || math.Abs(w.Frozen.PeriodDays-3.3) > .01):
+			t.Errorf("search: froze %+v from %d searches, want the PSF search's 3.3-day peak", w.Frozen, len(w.Discovery))
+		case tc.given != nil && (len(w.Discovery) != 0 || w.Frozen != given):
+			t.Errorf("given: froze %+v after %d searches, want %+v and no search", w.Frozen, len(w.Discovery), given)
 		}
 
-		if len(r.Holdout) != 2 || r.Holdout[0].Extraction != "PSF" || r.Holdout[1].Extraction != "aperture" {
-			t.Fatalf("%s: holdout %+v", tc.name, r.Holdout)
+		if len(w.Holdout) != 2 || w.Holdout[0].Extraction != "PSF" || w.Holdout[1].Extraction != "aperture" {
+			t.Fatalf("%s: holdout %+v", tc.name, w.Holdout)
 		}
 
-		for _, h := range r.Holdout {
+		for _, h := range w.Holdout {
 			if len(h.Events) != len(predicted) {
 				t.Errorf("%s, %s: %d events, want %d", tc.name, h.Extraction, len(h.Events), len(predicted))
 				continue
 			}
 
 			for i, e := range h.Events {
-				if math.Abs(e.PredictedBTJD-predicted[i]) > .05 || !slices.Contains(r.HoldoutQuarters, e.Quarter) {
+				if math.Abs(e.Predicted.Days()-predicted[i]) > .05 || !slices.Contains(w.HeldOut, e.Segment) {
 					t.Errorf("%s, %s: event %+v, want one at %g in a held-out quarter", tc.name, h.Extraction, e, predicted[i])
 				}
 			}
 
 			// The floor is a median of a few dozen differences, so one event's
 			// can land well off the scatter, and its inflation then makes up
-			// for it; a drifting discovery ephemeris also inflates. With the
+			// for it; a drifting searched ephemeris also inflates. With the
 			// given ephemeris, the typical PSF event sits at the scatter.
 			if h.Extraction == "PSF" && tc.given != nil {
 				var floors, inflations []float64
@@ -228,50 +224,41 @@ func TestHoldoutCommand(t *testing.T) {
 		// The PSF errors are the empirical floor, which may sit a little
 		// above the scatter, and may be inflated, so the ratio can fall a
 		// little under five.
-		if ratio := r.Holdout[1].Combined.WhiteSigma / r.Holdout[0].Combined.WhiteSigma; ratio < 3 || ratio > 6 {
+		if ratio := w.Holdout[1].Combined.WhiteSigma / w.Holdout[0].Combined.WhiteSigma; ratio < 3 || ratio > 6 {
 			t.Errorf("%s: aperture white error %g times the PSF's, want about 5, not the 1 of a shared error column", tc.name, ratio)
 		}
 	}
 
 	// A file listing its quarters in reverse measures the same events.
-	holdout := func(path string) []byte {
-		var out bytes.Buffer
-		if err := holdoutCommand(path, &given, &out); err != nil {
-			t.Fatal(err)
-		}
-
-		var r holdoutReport
-		if err := json.Unmarshal(out.Bytes(), &r); err != nil {
-			t.Fatal(err)
-		}
-
-		b, err := json.Marshal(r.Holdout)
+	holdout := func(path string) []heldOut {
+		w, err := walk(t.Context(), options{path: path, given: &given})
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		return b
+		return w.Holdout
 	}
 
 	forward := holdout(path)
 
 	slices.Reverse(tables)
 
-	if reversed := holdout(writeKBONUS(t, kbonusPrimary(), "BJD - 2454833", tables...)); !bytes.Equal(forward, reversed) {
-		t.Errorf("quarters in reverse measured %s, want %s", reversed, forward)
+	if reversed := holdout(writeKBONUS(t, kbonusPrimary(), "BJD - 2454833", tables...)); !reflect.DeepEqual(forward, reversed) {
+		t.Errorf("quarters in reverse measured %+v, want %+v", reversed, forward)
+	}
+}
+
+func TestParseEphemeris(t *testing.T) {
+	mid := 201. + bkjdToBTJD
+
+	e, err := parseEphemeris(fmt.Sprintf(" 3.3, %s ,3", exact(mid)))
+	if want := (ephemeris{"as given", 3.3, mid, 3}); err != nil || e != want {
+		t.Errorf("parsed %+v, %v; want %+v", e, err, want)
 	}
 
-	if _, err := parseEphemeris([]string{"3.3", "x", "3"}); !errors.Is(err, errUsage) {
-		t.Errorf("an unparsable midpoint: %v, want a usage error", err)
-	}
-
-	for _, bad := range []ephemeris{{"given", 3.3, mid, 0}, {"given", 3.3, mid, .23 * 3.3 * 24}, {"given", -3.3, mid, 3}, {"given", math.NaN(), mid, 3}, {"given", 3.3, math.Inf(1), 3}} {
-		if err := holdoutCommand(path, &bad, io.Discard); !errors.Is(err, errUsage) {
-			t.Errorf("ephemeris %+v: %v, want a usage error", bad, err)
+	for _, bad := range []string{"3.3,x,3", "3.3,-2000", "3.3,-2000,3,1", "3.3,-2000,0", "3.3,-2000,18.3", "-3.3,-2000,3", "NaN,-2000,3", "3.3,+Inf,3"} {
+		if _, err := parseEphemeris(bad); !errors.Is(err, errUsage) {
+			t.Errorf("-ephemeris %s: %v, want a usage error", bad, err)
 		}
-	}
-
-	if err := command([]string{"holdout", path, "3.3"}); !errors.Is(err, errUsage) {
-		t.Errorf("a period alone: %v, want a usage error", err)
 	}
 }

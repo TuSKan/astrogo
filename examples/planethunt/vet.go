@@ -1,9 +1,7 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
 	"math"
 	"slices"
@@ -16,18 +14,12 @@ import (
 // Kepler pilot and audit do.
 const vetControls = 24
 
-// vetExtraction is timeseries/vet's report on one extraction, with its
-// events in BTJD and quarters: Planethunt's fixed-ephemeris vetting. A
-// combination with no events is null.
-type vetExtraction struct {
-	Extraction                    string
-	Primary, Odd, Even, Secondary *vet.Combined
-	OddEvenSigma                  *float64
-	Controls                      vet.PhaseControls
-	Flags                         []vet.Flag
-	Events                        []transitEvent
+// vetted is timeseries/vet's report on one extraction: Planethunt's
+// fixed-ephemeris vetting.
+type vetted struct {
+	vet.Report
 
-	events []vet.Event
+	Extraction string
 }
 
 // depthRatio is the aperture depth over the PSF depth. Sigma propagates both
@@ -50,23 +42,12 @@ type quarterComparison struct {
 	ApertureToPSF                     *depthRatio
 }
 
-// seasonComparison combines the quarters of one season, whose apertures
-// cover the same pixels.
-type seasonComparison struct {
-	Season        int
-	Quarters      []int
-	PSF, Aperture *vet.Combined
-	ApertureToPSF *depthRatio
-}
-
+// vetReport vets both extractions over the usable quarters and compares
+// their depths, overall and quarter by quarter.
 type vetReport struct {
-	Product        keplerProduct
-	UsableQuarters []int
-	Ephemeris      ephemeris
-	Extractions    []vetExtraction
-	ApertureToPSF  *depthRatio
-	Seasons        []seasonComparison
-	Quarters       []quarterComparison
+	Extractions   []vetted
+	ApertureToPSF *depthRatio
+	Quarters      []quarterComparison
 }
 
 func depthRatioOf(aperture, psf *vet.Combined) *depthRatio {
@@ -83,61 +64,35 @@ func eventsIn(events []vet.Event, qs []int) []vet.Event {
 	return slices.DeleteFunc(slices.Clone(events), func(e vet.Event) bool { return !slices.Contains(qs, e.Segment) })
 }
 
-// vetRows measures one extraction's usable rows, normalized and sorted by
-// time, at the ephemeris e.
-func vetRows(name string, rows []sample, exposure unit.Duration, e ephemeris) (vetExtraction, error) {
-	r, err := vet.Vet(lightCurve(rows, 0), exposure, e.offsets(), vetControls)
-	if err != nil {
-		return vetExtraction{}, fmt.Errorf("vet %s: %w", name, err)
-	}
-
-	return vetExtraction{
-		Extraction: name, Primary: r.Primary, Odd: r.Odd, Even: r.Even, Secondary: r.Secondary,
-		OddEvenSigma: r.OddEvenSigma, Controls: r.Controls, Flags: r.Flags, Events: transitEvents(r.Events), events: r.Events,
-	}, nil
-}
-
-// vetCommand vets both extractions of a KBONUS product's usable quarters at
-// a given ephemeris, as Planethunt's independent vetting does, and compares
-// their depths quarter by quarter and season by season.
-func vetCommand(path string, e ephemeris, out io.Writer) error {
-	if err := e.check(); err != nil {
-		return err
-	}
-
-	p, err := readKepler(path)
-	if err != nil {
-		return err
-	}
-
-	r := vetReport{Product: p, UsableQuarters: usableQuarters(p), Ephemeris: e}
-	if len(r.UsableQuarters) == 0 {
-		return fmt.Errorf("%w: no usable quarter", errCoverage)
-	}
+// vetQuarters vets both extractions of the usable quarters at the ephemeris
+// e, as Planethunt's independent vetting does, and compares their depths
+// quarter by quarter.
+func vetQuarters(p keplerProduct, usable []int, e ephemeris) (vetReport, error) {
+	var r vetReport
 
 	for _, x := range []extraction{p.PSF, p.Aperture} {
-		v, err := vetRows(x.Name, usableRows(x.accepted, r.UsableQuarters), unit.Seconds(p.ExposureSeconds), e)
+		v, err := vet.Vet(lightCurve(usableRows(x.accepted, usable), 0), unit.Seconds(p.ExposureSeconds), e.offsets(), vetControls)
 		if err != nil {
-			return err
+			return r, fmt.Errorf("vet %s: %w", x.Name, err)
 		}
 
-		r.Extractions = append(r.Extractions, v)
+		r.Extractions = append(r.Extractions, vetted{Report: v, Extraction: x.Name})
 	}
 
 	psf, aperture := r.Extractions[0], r.Extractions[1]
 	r.ApertureToPSF = depthRatioOf(aperture.Primary, psf.Primary)
 
-	seasons := map[int][]int{}
+	quarters := map[int]quarter{}
 
 	for _, meta := range p.Quarters {
-		if !slices.Contains(r.UsableQuarters, meta.Quarter) {
-			continue
+		if slices.Contains(usable, meta.Quarter) {
+			quarters[meta.Quarter] = meta
 		}
+	}
 
-		seasons[meta.Season] = append(seasons[meta.Season], meta.Quarter)
-
+	for _, q := range slices.Sorted(maps.Keys(quarters)) {
 		quarterMedian := func(rows []sample) float64 {
-			in := inQuarters(rows, []int{meta.Quarter})
+			in := inQuarters(rows, []int{q})
 			flux := make([]float64, 0, len(in))
 
 			for _, s := range in {
@@ -147,28 +102,14 @@ func vetCommand(path string, e ephemeris, out io.Writer) error {
 			return median(flux)
 		}
 
+		meta := quarters[q]
 		c := quarterComparison{quarter: meta, MedianPSFFlux: quarterMedian(p.PSF.accepted), MedianApertureFlux: quarterMedian(p.Aperture.accepted)}
 		c.OnTargetRatio = meta.FluxFraction * c.MedianPSFFlux / c.MedianApertureFlux
-		c.PSF = vet.Combine(eventsIn(psf.events, []int{meta.Quarter}))
-		c.Aperture = vet.Combine(eventsIn(aperture.events, []int{meta.Quarter}))
+		c.PSF = vet.Combine(eventsIn(psf.Events, []int{q}))
+		c.Aperture = vet.Combine(eventsIn(aperture.Events, []int{q}))
 		c.ApertureToPSF = depthRatioOf(c.Aperture, c.PSF)
 		r.Quarters = append(r.Quarters, c)
 	}
 
-	slices.SortFunc(r.Quarters, func(a, b quarterComparison) int { return a.Quarter - b.Quarter })
-
-	for _, season := range slices.Sorted(maps.Keys(seasons)) {
-		qs := seasons[season]
-		slices.Sort(qs)
-
-		c := seasonComparison{Season: season, Quarters: qs, PSF: vet.Combine(eventsIn(psf.events, qs)), Aperture: vet.Combine(eventsIn(aperture.events, qs))}
-		c.ApertureToPSF = depthRatioOf(c.Aperture, c.PSF)
-		r.Seasons = append(r.Seasons, c)
-	}
-
-	if err := json.NewEncoder(out).Encode(r); err != nil {
-		return fmt.Errorf("write vet report: %w", err)
-	}
-
-	return nil
+	return r, nil
 }

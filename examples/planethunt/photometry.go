@@ -13,40 +13,33 @@ import (
 	"slices"
 
 	"github.com/TuSKan/astrogo/fits"
-	"github.com/TuSKan/astrogo/fits/tess"
 	"github.com/TuSKan/astrogo/timeseries"
 	"github.com/TuSKan/astrogo/unit"
 )
 
-// sample is one accepted exposure. Row is one-based within its table; a
-// Kepler product has a table per quarter, so Quarter completes the row's
-// identity there and is zero for TESS.
+// sample is one accepted exposure: Row is one-based within its quarter's
+// table, and TimeBTJD is BJD_TDB − 2457000.
 type sample struct {
-	Quarter               int `json:",omitempty"`
-	Row, Cadence, Segment int
+	Quarter, Row, Cadence int
 	TimeBTJD, Flux, Sigma float64
 }
 
+// rejection is a row the example did not keep, and why.
 type rejection struct {
-	Quarter int `json:",omitempty"`
-	Row     int
-	Reason  string
+	Quarter, Row int
+	Reason       string
 }
 
-// product is one SPOC light curve. DataRelease and ProcessingVersion are the
-// primary header's DATA_REL and PROCVER: the archive's release notes are
-// keyed to them, including the reprocessing that corrected early sectors'
-// timestamps by up to 2 s, so a timing result is traceable to the product it came
-// from.
-type product struct {
-	File, SHA256              string
-	TIC, Sector, Rows         int
-	DataRelease               int
-	ProcessingVersion         string
-	ReferenceBJD, CadenceDays float64
-	Accepted                  []sample
-	Rejected                  []rejection
-}
+// The reasons a row is not kept.
+const (
+	rejectQuality     = "a quality flag"
+	rejectTime        = "an invalid time"
+	rejectFlux        = "an invalid flux"
+	rejectSigma       = "an invalid error"
+	rejectCadence     = "an invalid cadence number"
+	rejectDetrend     = "fewer than five neighbors or no positive median to detrend by"
+	detrendHalfWindow = .5 // days
+)
 
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
@@ -99,102 +92,52 @@ func gunzip(raw []byte) ([]byte, error) {
 func rejectReason(quality int, t unit.Duration, flux, sigma float64, cadence int) string {
 	switch {
 	case quality != 0:
-		return fmt.Sprintf("quality mask %d", quality)
+		return rejectQuality
 	case !finite(t.Days()):
-		return "invalid time"
+		return rejectTime
 	case !finite(flux):
-		return "invalid flux"
+		return rejectFlux
 	case !finite(sigma) || sigma <= 0:
-		return "invalid uncertainty"
+		return rejectSigma
 	case cadence < 0:
-		return "invalid cadence number"
+		return rejectCadence
 	}
 
 	return ""
 }
 
-// readProduct reads a SPOC light curve through fits/tess and applies the
-// example's row rules. The light curve's origin is BTJD 0, so a time offset
-// in days is the row's BTJD.
-func readProduct(path string) (product, error) {
-	var p product
-
-	file, sum, err := readFITS(path)
-	if err != nil {
-		return p, err
-	}
-
-	lc, err := tess.ReadLightCurve(file)
-	if err != nil {
-		return p, fmt.Errorf("read SPOC light curve: %w", err)
-	}
-
-	p = product{
-		File: filepath.Base(path), SHA256: sum,
-		TIC: lc.TIC, Sector: lc.Sector, Rows: len(lc.TimeOffsets), DataRelease: lc.DataRelease, ProcessingVersion: lc.ProcessingVersion,
-		ReferenceBJD: lc.Origin.JD(), CadenceDays: lc.Cadence.Days(),
-	}
-
-	for j, t := range lc.TimeOffsets {
-		if reason := rejectReason(lc.Quality[j], t, lc.Flux[j], lc.FluxSigma[j], lc.Cadences[j]); reason != "" {
-			p.Rejected = append(p.Rejected, rejection{Row: j + 1, Reason: reason})
-			continue
-		}
-
-		p.Accepted = append(p.Accepted, sample{Row: j + 1, Cadence: lc.Cadences[j], TimeBTJD: t.Days(), Flux: lc.Flux[j], Sigma: lc.FluxSigma[j]})
-	}
-
-	return p, nil
-}
-
-// detrend sorts the accepted rows by time, numbers their segments, the
-// stretches without a gap longer than half a day, and normalizes them with
-// timeseries.Detrend: each row's flux and error divided by the median raw flux
-// within ±0.5 day in its segment, then one subtracted from the flux. Rows for
-// which masked reports true still get normalized but are left out of every
-// median, so a known transit does not pull down the baseline around it; nil
-// masks nothing. A row whose window holds fewer than five unmasked rows, or
-// whose median is not positive, is rejected.
-func (p *product) detrend(masked func(btjd float64) bool) error {
-	rows := slices.Clone(p.Accepted)
-	p.Accepted = nil
-
+// detrend sorts one quarter's rows by time and normalizes them with
+// timeseries.Detrend: each row's flux and error divided by the median raw
+// flux within ±half a day, never across a gap longer than half a day, then
+// one subtracted from the flux. A row whose window holds fewer than five
+// rows, or whose median is not positive, is rejected.
+func detrend(rows []sample) ([]sample, []rejection, error) {
+	rows = slices.Clone(rows)
 	slices.SortStableFunc(rows, func(a, b sample) int { return cmp.Compare(a.TimeBTJD, b.TimeBTJD) })
 
-	var mask []bool
-
-	segment := 0
-
-	for i := range rows {
-		if i == 0 || rows[i].TimeBTJD-rows[i-1].TimeBTJD > .5 {
-			segment++
-		}
-
-		rows[i].Segment = segment
-
-		if masked != nil {
-			mask = append(mask, masked(rows[i].TimeBTJD))
-		}
-	}
-
-	lc, kept, err := timeseries.Detrend(lightCurve(rows, 0), unit.Days(1), unit.Days(.5), 5, mask)
+	lc, kept, err := timeseries.Detrend(lightCurve(rows, 0), unit.Days(2*detrendHalfWindow), unit.Days(detrendHalfWindow), 5, nil)
 	if err != nil {
-		return fmt.Errorf("detrend: %w", err)
+		return nil, nil, fmt.Errorf("detrend: %w", err)
 	}
+
+	var (
+		accepted []sample
+		rejected []rejection
+	)
 
 	next := 0
 
 	for i, row := range rows {
 		if next < len(kept) && kept[next] == i {
 			row.Flux, row.Sigma = lc.Flux[next], lc.FluxSigma[next]
-			p.Accepted = append(p.Accepted, row)
+			accepted = append(accepted, row)
 			next++
 
 			continue
 		}
 
-		p.Rejected = append(p.Rejected, rejection{Quarter: row.Quarter, Row: row.Row, Reason: "fewer than five local samples or no positive median"})
+		rejected = append(rejected, rejection{Quarter: row.Quarter, Row: row.Row, Reason: rejectDetrend})
 	}
 
-	return nil
+	return accepted, rejected, nil
 }

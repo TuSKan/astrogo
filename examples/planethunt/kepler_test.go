@@ -3,11 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -170,7 +168,7 @@ func TestKBONUSProduct(t *testing.T) {
 		t.Fatalf("PSF rows = %+v,\nwant %+v", p.PSF.accepted, psf)
 	}
 
-	if want := []rejection{{1, 3, "quality mask 128"}, {2, 2, "invalid uncertainty"}}; !slices.Equal(p.PSF.Rejected, want) {
+	if want := []rejection{{1, 3, rejectQuality}, {2, 2, rejectSigma}}; !slices.Equal(p.PSF.Rejected, want) {
 		t.Fatalf("PSF rejections = %+v, want %+v", p.PSF.Rejected, want)
 	}
 
@@ -186,7 +184,7 @@ func TestKBONUSProduct(t *testing.T) {
 		t.Fatalf("aperture rows = %+v,\nwant %+v", p.Aperture.accepted, aperture)
 	}
 
-	if want := []rejection{{1, 3, "quality mask 128"}, {1, 5, "invalid flux"}, {1, 6, "invalid uncertainty"}}; !slices.Equal(p.Aperture.Rejected, want) {
+	if want := []rejection{{1, 3, rejectQuality}, {1, 5, rejectFlux}, {1, 6, rejectSigma}}; !slices.Equal(p.Aperture.Rejected, want) {
 		t.Fatalf("aperture rejections = %+v, want %+v", p.Aperture.Rejected, want)
 	}
 }
@@ -235,8 +233,9 @@ func TestKBONUSRefusesWhatItCannotRead(t *testing.T) {
 }
 
 // Each quarter is normalized by its own medians. Here the two quarters
-// abut with no gap and differ threefold in flux; a median taken across
-// the boundary would leave both sides offset from zero.
+// abut with no gap and differ threefold in flux; a median taken across the
+// boundary would leave both sides offset from zero. A third quarter's three
+// rows have too few neighbors to detrend by.
 func TestKeplerDetrendsEachQuarter(t *testing.T) {
 	var x extraction
 
@@ -249,103 +248,28 @@ func TestKeplerDetrendsEachQuarter(t *testing.T) {
 		x.accepted = append(x.accepted, sample{Quarter: q, Row: i%48 + 1, TimeBTJD: float64(i) / 48, Flux: flux, Sigma: flux / 1000})
 	}
 
-	if err := x.detrend(); err != nil {
+	for i := range 3 {
+		x.accepted = append(x.accepted, sample{Quarter: 3, Row: i + 1, TimeBTJD: 10 + float64(i)/48, Flux: 500, Sigma: 1})
+	}
+
+	rows, rejected, err := x.detrended([]int{1, 2, 3})
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if x.AcceptedRows != 96 || len(x.Rejected) != 0 {
-		t.Fatalf("accepted %d, rejected %+v", x.AcceptedRows, x.Rejected)
+	if len(rows) != 96 {
+		t.Fatalf("kept %d rows, want the 96 of quarters 1 and 2", len(rows))
 	}
 
-	for _, r := range x.accepted {
-		if r.Flux != 0 || r.Sigma != .001 {
-			t.Fatalf("quarter %d row %d normalized to %g ± %g, want 0 ± 0.001", r.Quarter, r.Row, r.Flux, r.Sigma)
-		}
-
-		if r.Segment != r.Quarter {
-			t.Fatalf("quarter %d row %d is in segment %d; segments must not span quarters", r.Quarter, r.Row, r.Segment)
-		}
-	}
-}
-
-func TestParsePeriod(t *testing.T) {
-	for _, tc := range []struct {
-		in              string
-		days, precision float64
-	}{{"13.77", 13.77, .005}, {"14", 14, .5}, {"13.7694", 13.7694, .00005}, {"0.5", .5, .05}} {
-		days, precision, err := parsePeriod(tc.in)
-		if err != nil || days != tc.days || math.Abs(precision-tc.precision) > 1e-18 {
-			t.Errorf("parsePeriod(%q) = %g, %g, %v; want %g, %g", tc.in, days, precision, err, tc.days, tc.precision)
+	for i, r := range rows {
+		if r.Flux != 0 || r.Sigma != .001 || r.TimeBTJD != float64(i)/48 {
+			t.Fatalf("quarter %d row %d at %g normalized to %g ± %g, want 0 ± 0.001 in time order", r.Quarter, r.Row, r.TimeBTJD, r.Flux, r.Sigma)
 		}
 	}
 
-	for _, bad := range []string{"", "1.377e1", "-13.77", "0", "+13.77", "NaN", "Inf", "13,77", "days"} {
-		if _, _, err := parsePeriod(bad); !errors.Is(err, errUsage) {
-			t.Errorf("parsePeriod(%q) = %v, want a usage error", bad, err)
-		}
-	}
-}
-
-func TestLocateReportedPeriod(t *testing.T) {
-	cfg := settings{MinPeriodDays: .5, MaxPeriodDays: 25, PeriodRatio: 1 + 1e-5}
-	ranked := []peak{{PeriodDays: 6.8849}, {PeriodDays: 3.1}, {PeriodDays: 13.7694}, {PeriodDays: 13.774}, {PeriodDays: 13.8}}
-
-	r := locate(13.77, .005, cfg, ranked, len(ranked))
-
-	// Half of 13.77 is 6.885, within 0.0025 + half the local grid spacing.
-	// No other alias ratio of 13.77 lands on 3.1 or 13.8.
-	if len(r.Matches) != 2 {
-		t.Fatalf("matches = %+v, want the period itself and its half", r.Matches)
-	}
-
-	one := r.Matches[0]
-	if one.ratio != (ratio{1, 1}) || one.Rank != 3 || math.Abs(one.OffsetDays-(-.0006)) > 1e-12 || !slices.Equal(one.OtherRanks, []int{4}) || one.OutsideGrid {
-		t.Fatalf("ratio 1 = %+v, want rank 3 with rank 4 also matching", one)
-	}
-
-	if half := r.Matches[1]; half.ratio != (ratio{1, 2}) || half.Rank != 1 || math.Abs(half.ToleranceDays-(.0025+6.885e-5/2)) > 1e-12 {
-		t.Fatalf("ratio 1/2 = %+v, want rank 1", half)
-	}
-
-	if r.Nearest != nil {
-		t.Fatalf("nearest = %+v, given only when nothing matches", r.Nearest)
-	}
-
-	// An alias matching only below the listed peaks is left out; the period
-	// itself is always reported.
-	if r = locate(13.77, .005, cfg, ranked, 0); len(r.Matches) != 1 || r.Matches[0].Rank != 3 {
-		t.Fatalf("none listed: %+v, want only the period itself, still at rank 3", r.Matches)
-	}
-
-	// 13.7 is 0.07 days from the nearest peak, far outside 0.05 + spacing.
-	r = locate(13.7, .05, cfg, ranked, len(ranked))
-	if r.Matches[0].Peak != nil || r.NearestRank != 3 {
-		t.Fatalf("13.7: %+v, want no match and the nearest at rank 3", r)
-	}
-
-	if r = locate(27.54, .005, cfg, ranked, len(ranked)); !r.Matches[0].OutsideGrid || r.Matches[0].Peak != nil {
-		t.Fatalf("27.54: %+v, want the period outside the 25-day grid", r.Matches[0])
-	}
-}
-
-func TestAliasRatios(t *testing.T) {
-	got := aliasRatios()
-
-	want := []ratio{{1, 2}, {2, 1}, {1, 3}, {3, 1}, {1, 4}, {4, 1}, {1, 5}, {5, 1}, {1, 6}, {2, 3}, {3, 2}, {6, 1}}
-	if !slices.Equal(got[:len(want)], want) {
-		t.Fatalf("simplest ratios = %v, want %v", got[:len(want)], want)
-	}
-
-	// Every m·n from 2 to 12 splits as 1·mn and mn·1; 6 and 10 also as 2·3
-	// and 2·5, and 12 as 3·4, each both ways: 22 + 6.
-	if len(got) != 28 {
-		t.Fatalf("%d ratios, want 28", len(got))
-	}
-
-	for _, q := range got {
-		if gcd(q.Numerator, q.Denominator) != 1 || q.Numerator*q.Denominator > 12 || q == (ratio{1, 1}) {
-			t.Errorf("ratio %v is not in lowest terms with m·n up to 12, or is 1", q)
-		}
+	want := []rejection{{3, 1, rejectDetrend}, {3, 2, rejectDetrend}, {3, 3, rejectDetrend}}
+	if !slices.Equal(rejected, want) {
+		t.Fatalf("rejected %+v, want %+v", rejected, want)
 	}
 }
 
@@ -361,7 +285,7 @@ func TestLabelAliases(t *testing.T) {
 
 	labelAliases(peaks, 1000)
 
-	want := [][]alias{nil, {{ratio{1, 2}, 1}}, {{ratio{1, 3}, 1}, {ratio{2, 3}, 2}}, nil, {{ratio{3, 2}, 1}, {ratio{3, 1}, 2}}, nil, {{ratio{1, 11}, 1}}, nil}
+	want := [][]alias{nil, {{1, 2, 1}}, {{1, 3, 1}, {2, 3, 2}}, nil, {{3, 2, 1}, {3, 1, 2}}, nil, {{1, 11, 1}}, nil}
 	for i, p := range peaks {
 		if !slices.Equal(p.Aliases, want[i]) {
 			t.Errorf("peak %d (%v d): aliases %v, want %v", i+1, p.PeriodDays, p.Aliases, want[i])
@@ -374,76 +298,5 @@ func TestLabelAliases(t *testing.T) {
 
 	if got := peaks[4].Aliases; got != nil {
 		t.Errorf("over 10000 days, 15.0004 d aliases %v, want none", got)
-	}
-}
-
-// A 3.3-day box, 1% deep, in two quarters of 29.4-minute exposures with
-// different flux scales, found in both extractions, and located when the
-// reported period is the true one or half of it.
-func TestKeplerCommand(t *testing.T) {
-	rng := rand.New(rand.NewPCG(3, 4))
-	cadence := 1765.464 / 86400
-
-	tables := make([]kbonusTable, 0, 2)
-
-	for q, span := range [][2]float64{{200, 220}, {221, 241}} {
-		table := kbonusTable{name: fmt.Sprintf("LIGHTCURVE_Q%d", q+1), cards: quarterCards(q + 1)}
-		scale := 1000 * float64(q+1)
-
-		for i, tm := 0, span[0]; tm < span[1]; i, tm = i+1, tm+cadence {
-			dip := 1.
-			if phase := math.Mod(tm-201, 3.3); phase < 1.5/24 || phase > 3.3-1.5/24 {
-				dip = .99
-			}
-
-			table.rows = append(table.rows, kbonusRow{Time: tm, Cadence: int32(10000*(q+1) + i),
-				Flux: scale * (dip + 1e-3*rng.NormFloat64()), FluxErr: scale * 1e-3,
-				SAPFlux: .9 * scale * (dip + 1.2e-3*rng.NormFloat64()), SAPErr: .9 * scale * 1.2e-3})
-		}
-
-		tables = append(tables, table)
-	}
-
-	path := writeKBONUS(t, kbonusPrimary(), "BJD - 2454833", tables...)
-
-	for _, tc := range []struct {
-		reported string
-		ratio    ratio
-	}{{"3.3", ratio{1, 1}}, {"1.65", ratio{2, 1}}} {
-		var out bytes.Buffer
-		if err := keplerCommand(path, tc.reported, &out); err != nil {
-			t.Fatal(err)
-		}
-
-		var r keplerReport
-		if err := json.Unmarshal(out.Bytes(), &r); err != nil {
-			t.Fatal(err)
-		}
-
-		if len(r.Searches) != 2 || r.Searches[0].Extraction != "PSF" || r.Searches[1].Extraction != "aperture" {
-			t.Fatalf("searches = %+v", r.Searches)
-		}
-
-		for _, s := range r.Searches {
-			top := s.Peaks[0]
-			if math.Abs(top.PeriodDays-3.3) > .01 || top.SampledCycles < 11 || math.Abs(top.Depth-.01) > .002 {
-				t.Errorf("%s: top peak %+v, want 3.3 days, 1%% deep, at least 11 sampled cycles", s.Extraction, top)
-			}
-
-			i := slices.IndexFunc(s.Reported.Matches, func(m periodMatch) bool { return m.ratio == tc.ratio })
-			if i < 0 || s.Reported.Matches[i].Rank != 1 {
-				t.Errorf("%s, reported %s: matches %+v, want the top peak at ratio %v", s.Extraction, tc.reported, s.Reported.Matches, tc.ratio)
-			}
-
-			// The half period ranks among the listed peaks, labeled as half
-			// of the top one.
-			if half := s.Reported.Matches[0]; tc.reported == "1.65" && (half.Peak == nil || half.Rank > keplerPeaks || !slices.Contains(half.Peak.Aliases, alias{ratio{1, 2}, 1})) {
-				t.Errorf("%s: 1.65 days %+v, want a listed peak labeled half of rank 1", s.Extraction, half)
-			}
-		}
-	}
-
-	if err := keplerCommand(path, "1e1", &bytes.Buffer{}); !errors.Is(err, errUsage) {
-		t.Fatalf("an exponent reported period: %v, want a usage error", err)
 	}
 }
