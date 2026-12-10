@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -241,16 +240,5 @@ func TestReadTPFRefusesWhatItCannotRead(t *testing.T) {
 
 	if _, err := readTPF(bad); err == nil || !strings.Contains(err.Error(), "decompress") {
 		t.Errorf("corrupt gzip: %v", err)
-	}
-}
-
-func TestPixelValuesEncodeNull(t *testing.T) {
-	b, err := json.Marshal(pixelValues{1, math.NaN(), math.Inf(-1), -.5, 1e-300})
-	if err != nil || string(b) != "[1,null,null,-0.5,1e-300]" {
-		t.Fatalf("encoded %s (%v)", b, err)
-	}
-
-	if b, err := json.Marshal(pixelValues{}); err != nil || string(b) != "[]" {
-		t.Fatalf("empty encoded %s (%v)", b, err)
 	}
 }

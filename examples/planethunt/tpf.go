@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -13,8 +12,7 @@ import (
 	"github.com/TuSKan/astrogo/unit"
 )
 
-// errTPF reports a target pixel file that lacks what the localize command
-// needs.
+// errTPF reports a target pixel file that lacks what localization needs.
 var errTPF = errors.New("invalid Kepler target pixel file")
 
 // targetPixels is one quarter of a Kepler long-cadence target pixel file, as
@@ -60,8 +58,7 @@ func readTPF(path string) (targetPixels, error) {
 }
 
 // read keeps the exposures with a finite time and no quality flag, their
-// times moved to BTJD's origin. The localize command needs the target's
-// position.
+// times moved to BTJD's origin. Localization needs the target's position.
 func (tp *targetPixels) read(px *kplr.TargetPixels) error {
 	if px.RA == nil || px.Dec == nil {
 		return fmt.Errorf("%w: no RA_OBJ and DEC_OBJ", errTPF)
@@ -96,47 +93,4 @@ func (tp *targetPixels) pixel(ra, dec float64) ([2]float64, error) {
 	}
 
 	return [2]float64{p[0] - 1, p[1] - 1}, nil
-}
-
-// pixelValues is one value per pixel, row by row. It encodes in JSON with
-// null for a pixel that has no value.
-type pixelValues []float64
-
-func (v pixelValues) MarshalJSON() ([]byte, error) {
-	values := make([]*float64, len(v))
-
-	for k := range v {
-		if finite(v[k]) {
-			values[k] = &v[k]
-		}
-	}
-
-	b, err := json.Marshal(values)
-	if err != nil {
-		return nil, fmt.Errorf("encode pixel values: %w", err)
-	}
-
-	return b, nil
-}
-
-// differenceImage is a quarter's difference image as the report writes it:
-// timeseries/pixel's, with null for a pixel that has no value.
-type differenceImage struct {
-	Cycles                              []int
-	Difference, Sigma, Mean, PointNoise pixelValues
-	Valid                               []bool
-	ValidPixels                         int
-	EventDepths, EventSigmas            []pixelValues
-}
-
-func reportDifference(d pixel.DifferenceImage) *differenceImage {
-	img := &differenceImage{Cycles: d.Cycles, Difference: d.Depth, Sigma: d.Sigma, Mean: d.Mean, PointNoise: d.PointNoise,
-		Valid: d.Valid, ValidPixels: d.ValidPixels}
-
-	for i := range d.EventDepths {
-		img.EventDepths = append(img.EventDepths, d.EventDepths[i])
-		img.EventSigmas = append(img.EventSigmas, d.EventSigmas[i])
-	}
-
-	return img
 }

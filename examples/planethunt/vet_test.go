@@ -1,15 +1,10 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"math"
 	"math/rand/v2"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/TuSKan/astrogo/timeseries/vet"
@@ -71,28 +66,27 @@ func vetTables(even, secondary float64, seed uint64) []kbonusTable {
 func runVet(t *testing.T, path string, e ephemeris) vetReport {
 	t.Helper()
 
-	var out bytes.Buffer
-	if err := vetCommand(path, e, &out); err != nil {
+	p, err := readKepler(path)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	var r vetReport
-	if err := json.Unmarshal(out.Bytes(), &r); err != nil {
+	r, err := vetQuarters(p, usableQuarters(p), e)
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	return r
 }
 
-func TestVetCommand(t *testing.T) {
-	e := ephemeris{"given", 3.3, 201 + bkjdToBTJD, 3}
+func TestVetQuarters(t *testing.T) {
+	e := ephemeris{"as given", 3.3, 201 + bkjdToBTJD, 3}
 	onTarget := .91 / 1.41
 
 	planet := runVet(t, writeKBONUS(t, kbonusPrimary(), "BJD - 2454833", vetTables(.01, 0, 11)...), e)
 
-	if !slices.Equal(planet.UsableQuarters, []int{1, 2, 3, 4, 5, 6, 7, 8}) || len(planet.Extractions) != 2 ||
-		planet.Extractions[0].Extraction != "PSF" || planet.Extractions[1].Extraction != "aperture" {
-		t.Fatalf("usable %v, extractions %d", planet.UsableQuarters, len(planet.Extractions))
+	if len(planet.Extractions) != 2 || planet.Extractions[0].Extraction != "PSF" || planet.Extractions[1].Extraction != "aperture" {
+		t.Fatalf("extractions %+v", planet.Extractions)
 	}
 
 	psf := planet.Extractions[0]
@@ -135,16 +129,6 @@ func TestVetCommand(t *testing.T) {
 		}
 	}
 
-	if len(planet.Seasons) != 4 {
-		t.Fatalf("%d seasons, want 4", len(planet.Seasons))
-	}
-
-	for s, season := range planet.Seasons {
-		if season.Season != s || !slices.Equal(season.Quarters, []int{(s+1)%4 + 1, (s+1)%4 + 5}) || season.PSF == nil || season.Aperture == nil {
-			t.Errorf("season %+v, want season %d of quarters %d and %d", season, s, (s+1)%4+1, (s+1)%4+5)
-		}
-	}
-
 	// An eclipsing binary: unequal eclipses on alternate cycles, and a
 	// secondary between them.
 	binary := runVet(t, writeKBONUS(t, kbonusPrimary(), "BJD - 2454833", vetTables(.005, .003, 12)...), e)
@@ -172,25 +156,5 @@ func TestVetCommand(t *testing.T) {
 		if m.Events < 3 {
 			t.Errorf("one quarter: control %+v holds under three events", m)
 		}
-	}
-
-	path := writeKBONUS(t, kbonusPrimary(), "BJD - 2454833", vetTables(.01, 0, 11)...)
-	for _, bad := range []ephemeris{{"given", 3.3, e.MidBTJD, 0}, {"given", 3.3, e.MidBTJD, .23 * 3.3 * 24}, {"given", math.NaN(), e.MidBTJD, 3}} {
-		if err := vetCommand(path, bad, io.Discard); !errors.Is(err, errUsage) {
-			t.Errorf("ephemeris %+v: %v, want a usage error", bad, err)
-		}
-	}
-
-	if err := command([]string{"vet", path, "3.3", "x", "3"}); !errors.Is(err, errUsage) || !strings.Contains(err.Error(), `ephemeris value "x"`) {
-		t.Errorf("an unparsable midpoint: %v, want a usage error naming it", err)
-	}
-
-	if err := command([]string{"vet", path}); !errors.Is(err, errUsage) {
-		t.Errorf("no ephemeris: %v, want a usage error", err)
-	}
-
-	// Two quarters too short for the 300-row screen leave nothing to vet.
-	if err := vetCommand(writeKBONUS(t, kbonusPrimary(), "BJD - 2454833", kbonusFixture()...), e, io.Discard); !errors.Is(err, errCoverage) {
-		t.Errorf("no usable quarter: %v, want a coverage error", err)
 	}
 }

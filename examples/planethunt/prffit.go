@@ -13,7 +13,7 @@ type prfFit struct {
 // quarter's offset. It is absent where its PRF reaches no valid pixel.
 type prfSource struct {
 	Designation string
-	Fit         *prfFit `json:",omitempty"`
+	Fit         *prfFit
 }
 
 // prfFree is the PRF fitted with its place free: Center on the stamp, 0-based
@@ -32,7 +32,7 @@ type prfQuarter struct {
 	File    string
 	Offset  [2]float64
 	Sources []prfSource
-	Free    *prfFree `json:",omitempty"`
+	Free    *prfFree
 }
 
 // reportPRF is a quarter's PRF fit from file, each source named, and the free

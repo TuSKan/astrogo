@@ -27,16 +27,16 @@ func TestRejectReason(t *testing.T) {
 		want        string
 	}{
 		{"accepted", 0, unit.Days(1), 1, .1, 0, ""},
-		{"flagged", 16, unit.Days(1), 1, .1, 0, "quality mask 16"},
-		{"flagged before invalid", 4, unit.Duration(nan), nan, -1, -1, "quality mask 4"},
-		{"NaN time", 0, unit.Duration(nan), 1, .1, 0, "invalid time"},
-		{"infinite time", 0, unit.Duration(inf), 1, .1, 0, "invalid time"},
-		{"NaN flux", 0, unit.Days(1), nan, .1, 0, "invalid flux"},
-		{"infinite flux", 0, unit.Days(1), -inf, .1, 0, "invalid flux"},
-		{"zero error", 0, unit.Days(1), 1, 0, 0, "invalid uncertainty"},
-		{"negative error", 0, unit.Days(1), 1, -.1, 0, "invalid uncertainty"},
-		{"NaN error", 0, unit.Days(1), 1, nan, 0, "invalid uncertainty"},
-		{"negative cadence", 0, unit.Days(1), 1, .1, -1, "invalid cadence number"},
+		{"flagged", 16, unit.Days(1), 1, .1, 0, rejectQuality},
+		{"flagged before invalid", 4, unit.Duration(nan), nan, -1, -1, rejectQuality},
+		{"NaN time", 0, unit.Duration(nan), 1, .1, 0, rejectTime},
+		{"infinite time", 0, unit.Duration(inf), 1, .1, 0, rejectTime},
+		{"NaN flux", 0, unit.Days(1), nan, .1, 0, rejectFlux},
+		{"infinite flux", 0, unit.Days(1), -inf, .1, 0, rejectFlux},
+		{"zero error", 0, unit.Days(1), 1, 0, 0, rejectSigma},
+		{"negative error", 0, unit.Days(1), 1, -.1, 0, rejectSigma},
+		{"NaN error", 0, unit.Days(1), 1, nan, 0, rejectSigma},
+		{"negative cadence", 0, unit.Days(1), 1, .1, -1, rejectCadence},
 	} {
 		if got := rejectReason(c.quality, c.time, c.flux, c.sigma, c.cadence); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
@@ -63,7 +63,7 @@ func gzipped(t *testing.T, b []byte) []byte {
 }
 
 func TestReadFITS(t *testing.T) {
-	plain := testProduct(t, "TDB")
+	plain := writeKBONUS(t, kbonusPrimary(), "BJD - 2454833", kbonusFixture()...)
 
 	raw, err := os.ReadFile(plain)
 	if err != nil {

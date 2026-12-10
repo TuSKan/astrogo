@@ -2,68 +2,42 @@ package main
 
 import (
 	"cmp"
-	"encoding/json"
 	"fmt"
-	"io"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/TuSKan/astrogo/timeseries"
 	"github.com/TuSKan/astrogo/timeseries/vet"
 	"github.com/TuSKan/astrogo/unit"
 )
 
-// holdoutRule is the split Planethunt's Kepler pilot declares before its
-// search.
-const holdoutRule = "the last max(2, ceil(N/4)) of the N usable quarters, those with a PSF fraction of at least 0.5 and at least 300 accepted PSF rows, chosen before the search"
-
-// ephemeris is the frozen period, midpoint and box duration the held-out
-// quarters are measured at, and where it came from.
+// ephemeris is the frozen period, midpoint and box duration every step after
+// the search measures at, and where it came from.
 type ephemeris struct {
 	Source                             string
 	PeriodDays, MidBTJD, DurationHours float64
 }
 
-// transitEvent is a timeseries/vet event as the reports give it: its segment
-// is its quarter, and its predicted midpoint a BTJD.
-type transitEvent struct {
-	Cycle, Quarter        int
-	PredictedBTJD         float64
-	InBox, Before, After  int
-	Depth, DepthSigma     float64
-	NoiseFloor, Inflation float64
-}
+// parseEphemeris reads "PERIOD_DAYS,MID_BTJD,DURATION_HOURS".
+func parseEphemeris(s string) (ephemeris, error) {
+	e := ephemeris{Source: "as given"}
 
-type holdoutExtraction struct {
-	Extraction string
-	Events     []transitEvent
-	Combined   *vet.Combined `json:",omitempty"`
-}
-
-type holdoutReport struct {
-	Product                            keplerProduct
-	Rule                               string
-	DiscoveryQuarters, HoldoutQuarters []int
-	Discovery                          []keplerSearch `json:",omitempty"`
-	Frozen                             ephemeris
-	Holdout                            []holdoutExtraction
-}
-
-// parseEphemeris reads a period in days, a midpoint in BTJD and a duration in
-// hours. The command checks the values once the ephemeris is frozen.
-func parseEphemeris(args []string) (ephemeris, error) {
-	e := ephemeris{Source: "given"}
+	parts := strings.Split(s, ",")
+	if len(parts) != 3 {
+		return e, fmt.Errorf("%w: -ephemeris takes PERIOD_DAYS,MID_BTJD,DURATION_HOURS", errUsage)
+	}
 
 	for i, v := range []*float64{&e.PeriodDays, &e.MidBTJD, &e.DurationHours} {
-		x, err := strconv.ParseFloat(args[i], 64)
+		x, err := strconv.ParseFloat(strings.TrimSpace(parts[i]), 64)
 		if err != nil {
-			return e, fmt.Errorf("%w: ephemeris value %q", errUsage, args[i])
+			return e, fmt.Errorf("%w: ephemeris value %q", errUsage, parts[i])
 		}
 
 		*v = x
 	}
 
-	return e, nil
+	return e, e.check()
 }
 
 // check refuses an ephemeris whose transit windows cannot be fitted.
@@ -75,47 +49,9 @@ func (e ephemeris) check() error {
 	return nil
 }
 
-// usableQuarters lists in order the quarters with a PSF fraction of at least
-// 0.5 and at least 300 accepted PSF rows.
-func usableQuarters(p keplerProduct) []int {
-	var usable []int
-
-	for _, q := range p.Quarters {
-		rows := len(inQuarters(p.PSF.accepted, []int{q.Quarter}))
-		if q.PSFFraction >= .5 && rows >= 300 {
-			usable = append(usable, q.Quarter)
-		}
-	}
-
-	slices.Sort(usable)
-
-	return usable
-}
-
-// usableRows keeps the rows of the quarters qs, each quarter divided by its
-// median flux, sorted by time.
-func usableRows(rows []sample, qs []int) []sample {
-	out := normalized(inQuarters(rows, qs))
-	slices.SortStableFunc(out, func(a, b sample) int { return cmp.Compare(a.TimeBTJD, b.TimeBTJD) })
-
-	return out
-}
-
-// splitQuarters returns the discovery and held-out quarters under
-// holdoutRule.
-func splitQuarters(p keplerProduct) ([]int, []int, error) {
-	usable := usableQuarters(p)
-
-	n := max(2, (len(usable)+3)/4)
-	if len(usable) <= n {
-		return nil, nil, fmt.Errorf("%w: %d usable quarters leave none to search after holding out %d", errCoverage, len(usable), n)
-	}
-
-	return usable[:len(usable)-n], usable[len(usable)-n:], nil
-}
-
-func inQuarters(rows []sample, qs []int) []sample {
-	return slices.DeleteFunc(slices.Clone(rows), func(r sample) bool { return !slices.Contains(qs, r.Quarter) })
+// offsets is e as the timeseries packages take it, its midpoint since BTJD 0.
+func (e ephemeris) offsets() timeseries.Ephemeris {
+	return timeseries.Ephemeris{Period: unit.Days(e.PeriodDays), Midpoint: unit.Days(e.MidBTJD), Duration: unit.Hours(e.DurationHours)}
 }
 
 func median(xs []float64) float64 {
@@ -135,24 +71,29 @@ func median(xs []float64) float64 {
 func normalized(rows []sample) []sample {
 	out := slices.Clone(rows)
 
-	for _, q := range quarterOrder(rows) {
-		var flux []float64
-
-		for _, r := range rows {
-			if r.Quarter == q {
-				flux = append(flux, r.Flux)
-			}
-		}
-
-		m := median(flux)
-
-		for i := range out {
-			if out[i].Quarter == q {
-				out[i].Flux /= m
-				out[i].Sigma /= m
-			}
-		}
+	quarters := map[int][]float64{}
+	for _, r := range rows {
+		quarters[r.Quarter] = append(quarters[r.Quarter], r.Flux)
 	}
+
+	medians := map[int]float64{}
+	for q, flux := range quarters {
+		medians[q] = median(flux)
+	}
+
+	for i := range out {
+		out[i].Flux /= medians[out[i].Quarter]
+		out[i].Sigma /= medians[out[i].Quarter]
+	}
+
+	return out
+}
+
+// usableRows keeps the rows of the quarters qs, each quarter divided by its
+// median flux, sorted by time.
+func usableRows(rows []sample, qs []int) []sample {
+	out := normalized(inQuarters(rows, qs))
+	slices.SortStableFunc(out, func(a, b sample) int { return cmp.Compare(a.TimeBTJD, b.TimeBTJD) })
 
 	return out
 }
@@ -174,96 +115,29 @@ func lightCurve(rows []sample, originBTJD float64) timeseries.LightCurve {
 	return lc
 }
 
-// offsets is e as the timeseries packages take it, its midpoint since BTJD 0.
-func (e ephemeris) offsets() timeseries.Ephemeris {
-	return timeseries.Ephemeris{Period: unit.Days(e.PeriodDays), Midpoint: unit.Days(e.MidBTJD), Duration: unit.Hours(e.DurationHours)}
+// heldOut is one extraction measured in the held-out quarters.
+type heldOut struct {
+	Extraction string
+	Events     []vet.Event
+	Combined   *vet.Combined
 }
 
-func transitEvents(events []vet.Event) []transitEvent {
-	out := make([]transitEvent, len(events))
-	for i, e := range events {
-		out[i] = transitEvent{
-			Cycle: e.Cycle, Quarter: e.Segment, PredictedBTJD: e.Predicted.Days(),
-			InBox: e.InBox, Before: e.Before, After: e.After,
-			Depth: e.Depth, DepthSigma: e.DepthSigma, NoiseFloor: e.NoiseFloor, Inflation: e.Inflation,
-		}
-	}
+// measureHoldout fits every predicted transit of each extraction's usable
+// quarters at the frozen ephemeris e, undetrended and with that extraction's
+// own errors, and combines the events in the held-out quarters, as
+// Planethunt's Kepler pilot does.
+func measureHoldout(p keplerProduct, usable, held []int, e ephemeris) ([]heldOut, error) {
+	var out []heldOut
 
-	return out
-}
-
-// holdoutCommand reproduces Planethunt's Kepler holdout measurement: split
-// the quarters before any search, freeze an ephemeris, and fit every
-// predicted transit of each extraction's usable quarters, undetrended and
-// with that extraction's own errors, keeping the events in held-out quarters.
-// Without a given ephemeris it searches each extraction's discovery quarters
-// and freezes the PSF extraction's highest-ranked peak.
-func holdoutCommand(path string, given *ephemeris, out io.Writer) error {
-	p, err := readKepler(path)
-	if err != nil {
-		return err
-	}
-
-	r := holdoutReport{Product: p, Rule: holdoutRule}
-	if r.DiscoveryQuarters, r.HoldoutQuarters, err = splitQuarters(p); err != nil {
-		return err
-	}
-
-	xs := []*extraction{&r.Product.PSF, &r.Product.Aperture}
-	usable := make([][]sample, len(xs))
-
-	for i, x := range xs {
-		usable[i] = usableRows(x.accepted, slices.Concat(r.DiscoveryQuarters, r.HoldoutQuarters))
-
-		if given != nil {
-			continue
-		}
-
-		x.accepted = inQuarters(x.accepted, r.DiscoveryQuarters)
-		if err := x.detrend(); err != nil {
-			return err
-		}
-
-		cfg, ranked, err := search(x.accepted)
+	for _, x := range []extraction{p.PSF, p.Aperture} {
+		events, err := vet.Events(lightCurve(usableRows(x.accepted, usable), 0), unit.Seconds(p.ExposureSeconds), e.offsets())
 		if err != nil {
-			return fmt.Errorf("%s discovery search: %w", x.Name, err)
+			return nil, fmt.Errorf("%s holdout: %w", x.Name, err)
 		}
 
-		s := keplerSearch{Extraction: x.Name, Search: cfg, Peaks: ranked[:min(len(ranked), keplerPeaks)]}
-		labelAliases(s.Peaks, cfg.SpanDays)
-		r.Discovery = append(r.Discovery, s)
-
-		if i == 0 {
-			if len(ranked) == 0 {
-				return fmt.Errorf("%w: no peak in the PSF discovery search", errCoverage)
-			}
-
-			top := ranked[0]
-			r.Frozen = ephemeris{"PSF discovery search, rank 1", top.PeriodDays, top.MidBTJD, top.DurationHours}
-		}
+		events = slices.DeleteFunc(events, func(ev vet.Event) bool { return !slices.Contains(held, ev.Segment) })
+		out = append(out, heldOut{Extraction: x.Name, Events: events, Combined: vet.Combine(events)})
 	}
 
-	if given != nil {
-		r.Frozen = *given
-	}
-
-	if err := r.Frozen.check(); err != nil {
-		return err
-	}
-
-	for i, x := range xs {
-		events, err := vet.Events(lightCurve(usable[i], 0), unit.Seconds(p.ExposureSeconds), r.Frozen.offsets())
-		if err != nil {
-			return fmt.Errorf("%s holdout: %w", x.Name, err)
-		}
-
-		held := slices.DeleteFunc(events, func(e vet.Event) bool { return !slices.Contains(r.HoldoutQuarters, e.Segment) })
-		r.Holdout = append(r.Holdout, holdoutExtraction{Extraction: x.Name, Events: transitEvents(held), Combined: vet.Combine(held)})
-	}
-
-	if err := json.NewEncoder(out).Encode(r); err != nil {
-		return fmt.Errorf("write holdout report: %w", err)
-	}
-
-	return nil
+	return out, nil
 }

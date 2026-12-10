@@ -1,9 +1,13 @@
-// Command planethunt searches a cached SPOC light curve with astrogo.
+// Command planethunt walks one Kepler Bonus Background light curve through
+// astrogo's time-series packages, as Planethunt checks KIC 5689121: it
+// searches part of the light curve for a periodic dip, freezes the best
+// ephemeris, measures the quarters it held out, vets the transit, and, given
+// the target pixel files, asks which Gaia source the dip is on. It prints a
+// plain-text summary.
 package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,128 +17,62 @@ import (
 	"github.com/TuSKan/astrogo/catalog/gaia"
 )
 
-var errUsage = errors.New("usage: planethunt tess FILE.fits | planethunt timing CONFIG.json FILE.fits | planethunt kepler FILE.fits [REPORTED_PERIOD_DAYS] | planethunt holdout FILE.fits [PERIOD_DAYS MID_BTJD DURATION_HOURS] | planethunt vet FILE.fits PERIOD_DAYS MID_BTJD DURATION_HOURS | planethunt localize [-prf DIR] FILE.fits PERIOD_DAYS MID_BTJD DURATION_HOURS TPF.fits [TPF.fits ...]")
-
-type report struct {
-	Product product
-	Search  settings
-	Ranked  []peak
-}
-
-func run(path string) (report, error) {
-	p, err := readProduct(path)
-	if err != nil {
-		return report{}, err
-	}
-
-	// A discovery search knows no ephemeris, so it masks nothing.
-	if err := p.detrend(nil); err != nil {
-		return report{}, err
-	}
-
-	cfg, ranked, err := search(p.Accepted)
-	if err != nil {
-		return report{}, err
-	}
-
-	labelAliases(ranked, cfg.SpanDays)
-
-	return report{p, cfg, ranked}, nil
-}
+var errUsage = errors.New("usage: planethunt [-ephemeris PERIOD_DAYS,MID_BTJD,DURATION_HOURS] [-prf DIR] KBONUS.fits [TPF.fits ...]")
 
 func main() {
-	if err := command(os.Args[1:]); err != nil {
+	if err := command(context.Background(), os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-// localize parses the localize command's arguments: -prf names the
-// directory holding the Kepler PRF files, kplrMM.O_2011265_prf.fits, and
-// without it the PRF is not fitted.
-func localize(args []string) error {
-	flags := flag.NewFlagSet("localize", flag.ContinueOnError)
+// command parses the arguments, walks the light curve and writes the
+// summary to out. -ephemeris freezes a given ephemeris instead of searching
+// for one. -prf names the directory holding the Kepler PRF files,
+// kplrMM.O_2011265_prf.fits, to fit to the difference images; it needs
+// target pixel files, and the target pixel files need the Gaia archive.
+func command(ctx context.Context, args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("planethunt", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
+	given := flags.String("ephemeris", "", "")
 	dir := flags.String("prf", "", "")
 
-	if err := flags.Parse(args); err != nil || flags.NArg() < 5 {
+	if err := flags.Parse(args); err != nil || flags.NArg() < 1 {
 		return errUsage
 	}
 
-	args = flags.Args()
+	o := options{path: flags.Arg(0), tpfs: flags.Args()[1:]}
 
-	e, err := parseEphemeris(args[1:4])
-	if err != nil {
-		return err
-	}
-
-	var prf *prfLibrary
-	if *dir != "" {
-		prf = newPRFLibrary(*dir)
-	}
-
-	provider, err := gaia.New(gaia.DefaultEndpoint)
-	if err != nil {
-		return fmt.Errorf("gaia: %w", err)
-	}
-
-	return localizeCommand(context.Background(), provider, prf, args[0], e, args[4:], os.Stdout)
-}
-
-func command(args []string) error {
-	if len(args) == 3 && args[0] == "timing" {
-		return timingCommand(args[1], args[2], os.Stdout)
-	}
-
-	if (len(args) == 2 || len(args) == 3) && args[0] == "kepler" {
-		reported := ""
-		if len(args) == 3 {
-			reported = args[2]
-		}
-
-		return keplerCommand(args[1], reported, os.Stdout)
-	}
-
-	if (len(args) == 2 || len(args) == 5) && args[0] == "holdout" {
-		var given *ephemeris
-
-		if len(args) == 5 {
-			e, err := parseEphemeris(args[2:])
-			if err != nil {
-				return err
-			}
-
-			given = &e
-		}
-
-		return holdoutCommand(args[1], given, os.Stdout)
-	}
-
-	if len(args) == 5 && args[0] == "vet" {
-		e, err := parseEphemeris(args[2:])
+	if *given != "" {
+		e, err := parseEphemeris(*given)
 		if err != nil {
 			return err
 		}
 
-		return vetCommand(args[1], e, os.Stdout)
+		o.given = &e
 	}
 
-	if len(args) > 0 && args[0] == "localize" {
-		return localize(args[1:])
+	if *dir != "" {
+		if len(o.tpfs) == 0 {
+			return fmt.Errorf("%w: -prf needs target pixel files", errUsage)
+		}
+
+		o.prf = newPRFLibrary(*dir)
 	}
 
-	if len(args) != 2 || args[0] != "tess" {
-		return errUsage
+	if len(o.tpfs) > 0 {
+		provider, err := gaia.New(gaia.DefaultEndpoint)
+		if err != nil {
+			return fmt.Errorf("gaia: %w", err)
+		}
+
+		o.gaia = provider
 	}
 
-	r, err := run(args[1])
+	w, err := walk(ctx, o)
 	if err != nil {
 		return err
 	}
 
-	if err := json.NewEncoder(os.Stdout).Encode(r); err != nil {
-		return fmt.Errorf("write discovery report: %w", err)
-	}
-
-	return nil
+	return w.write(out)
 }
