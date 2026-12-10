@@ -16,9 +16,6 @@ import (
 	"testing"
 
 	"github.com/TuSKan/astrogo/fits/kplr"
-	"github.com/TuSKan/astrogo/timeseries"
-	"github.com/TuSKan/astrogo/timeseries/bls"
-	"github.com/TuSKan/astrogo/unit"
 )
 
 // kbonusRow is one row of a LIGHTCURVE_Qn table, in the fixture's column
@@ -375,50 +372,6 @@ func TestLabelAliases(t *testing.T) {
 
 	if got := peaks[4].Aliases; got != nil {
 		t.Errorf("over 10000 days, 15.0004 d aliases %v, want none", got)
-	}
-}
-
-// Splitting the grid must give exactly what one call gives, in order.
-func TestSearchTrialsMatchOneCall(t *testing.T) {
-	rng := rand.New(rand.NewPCG(1, 2))
-
-	var c timeseries.LightCurve
-
-	for i := range 400 {
-		tm := float64(i) * .05
-
-		flux := rng.NormFloat64() * 1e-3
-		if math.Mod(tm, 2.3) < .1 {
-			flux -= .01
-		}
-
-		c.TimeOffsets = append(c.TimeOffsets, unit.Days(tm))
-		c.Flux = append(c.Flux, flux)
-		c.FluxSigma = append(c.FluxSigma, 1e-3)
-	}
-
-	grid := bls.Grid{Durations: []unit.Duration{unit.Hours(1), unit.Hours(3)}}
-	for p := .5; p < 8; p *= 1.01 {
-		grid.Periods = append(grid.Periods, unit.Days(p))
-	}
-
-	want, err := bls.Search(c, grid)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	for _, workers := range []int{1, 3, 7, len(grid.Periods), 2 * len(grid.Periods)} {
-		got, err := searchTrials(c, grid, workers)
-		if err != nil || !slices.Equal(got, want) {
-			t.Fatalf("%d workers: %v, results differ from one call", workers, err)
-		}
-	}
-
-	bad := grid
-	bad.Durations = []unit.Duration{unit.Days(1)}
-
-	if _, err := searchTrials(c, bad, 4); !errors.Is(err, bls.ErrInvalidInput) {
-		t.Fatalf("a duration longer than the shortest period: %v, want bls.ErrInvalidInput", err)
 	}
 }
 

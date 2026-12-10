@@ -6,6 +6,8 @@ import (
 	"math/rand/v2"
 	"slices"
 	"testing"
+
+	"github.com/TuSKan/astrogo/unit"
 )
 
 // TestFoldIsMathMod holds fold to math.Mod bit for bit: on exact and rounded
@@ -143,6 +145,65 @@ func TestFoldGroupsByBin(t *testing.T) {
 				t.Errorf("%s: a total sums %+v, want %d measurements", name, total, n)
 			}
 		}
+	}
+}
+
+// TestLessCarriesBothErrors: (1 − 2⁻⁵⁴) − 2⁻⁵⁴ is 1 − 2⁻⁵³, which a float64
+// holds. 1 − 2⁻⁵⁴ rounds to 1, so the difference of the sums alone, or with
+// only one of the two errors carried, rounds to 1.
+func TestLessCarriesBothErrors(t *testing.T) {
+	if got, want := less(1, -0x1p-54, 0x1p-54, 0), 1-0x1p-53; got != want {
+		t.Errorf("less = %.17g, want %.17g", got, want)
+	}
+
+	// 10¹⁰ + 300, carried as a sum and its error, less 10¹⁰: 300 exactly.
+	s, c := compensated(sums{}, sums{}, sums{1e10, 0})
+	s, c = compensated(s, c, sums{300 + 0x1p-40, 0})
+
+	if got := less(s.weight, c.weight, 1e10, 0); got != 300+0x1p-40 {
+		t.Errorf("less = %.17g, want %.17g", got, 300+0x1p-40)
+	}
+}
+
+// TestRefitDropsANonPositiveDepth refits two boxes in one fold of sixteen
+// measurements, one a phase bin apart: the box over a rise, which a search
+// picks only when its own sums put the depth within rounding of zero, leaves
+// the trial unsupported, and the box over a dip keeps its fit.
+func TestRefitDropsANonPositiveDepth(t *testing.T) {
+	const n = 16
+
+	data := make([]observation, n)
+
+	var total, totalC sums
+
+	for k := range data {
+		flux := 1.
+
+		switch k {
+		case 4, 5:
+			flux = 1.01
+		case 10, 11:
+			flux = .99
+		}
+
+		data[k] = observation{.25 * float64(k), sums{1, flux}}
+		total, totalC = compensated(total, totalC, data[k].sums)
+	}
+
+	o := newOrder(n)
+	o.fold(data, 4, .25)
+
+	best := Trial{Period: unit.Days(4), Valid: true, Depth: 1, DepthSigma: 1, Power: 1}
+
+	rise, err := o.refit(best, box{4, 2}, data, total, totalC)
+	if err != nil || rise != (Trial{Period: best.Period}) {
+		t.Errorf("box over the rise: %+v, %v, want an unsupported trial", rise, err)
+	}
+
+	dip, err := o.refit(best, box{10, 2}, data, total, totalC)
+	// The baseline: twelve measurements of 1 and the rise's two of 1.01.
+	if want := .02/14 + .01; err != nil || !dip.Valid || math.Abs(dip.Depth-want) > 1e-15 {
+		t.Errorf("box over the dip: %+v, %v, want depth %.17g", dip, err, want)
 	}
 }
 

@@ -2,6 +2,7 @@ package timeseries_test
 
 import (
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/TuSKan/astrogo/timeseries"
@@ -47,6 +48,36 @@ func TestPredicted(t *testing.T) {
 
 		if got := e.Cycle(p); got != n {
 			t.Fatalf("cycle %d's predicted midpoint is in cycle %d", n, got)
+		}
+	}
+}
+
+// TestSampled: a transit counts once however many times fall in its window,
+// which holds its start and not its end, before cycle 0 as after it, and times
+// between windows count toward none.
+func TestSampled(t *testing.T) {
+	e := timeseries.Ephemeris{Period: 10, Midpoint: 3, Duration: 2}
+
+	for _, tc := range []struct {
+		times []unit.Duration
+		want  int
+	}{
+		{nil, 0},
+		{[]unit.Duration{2}, 1},
+		{[]unit.Duration{4}, 0},
+		{[]unit.Duration{3.999}, 1},
+		{[]unit.Duration{7, 8, 9, -1}, 0},
+		{[]unit.Duration{12.5, -7.5, 2, 12.7, 13.99, 2, -25, 7}, 3},
+		{[]unit.Duration{-27}, 1},
+		{[]unit.Duration{-8, -6, 22, 24}, 2},
+	} {
+		input := slices.Clone(tc.times)
+		if got := e.Sampled(tc.times); got != tc.want {
+			t.Errorf("%v: %d transits sampled, want %d", tc.times, got, tc.want)
+		}
+
+		if !slices.Equal(tc.times, input) {
+			t.Errorf("Sampled reordered %v", input)
 		}
 	}
 }
