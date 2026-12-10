@@ -11,9 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/TuSKan/astrogo/timeseries/bls"
-	"github.com/TuSKan/astrogo/unit"
 )
 
 // Write known FITS bytes independently of the reader. The two segments have
@@ -186,24 +183,5 @@ func TestDetrendMasksTransits(t *testing.T) {
 
 	if len(masked.Accepted) != 3*720 || len(masked.Rejected) != 0 {
 		t.Errorf("masking rejected rows: %d accepted, %d rejected", len(masked.Accepted), len(masked.Rejected))
-	}
-}
-
-func TestRankingAndEventCoverage(t *testing.T) {
-	a := make([]bls.Trial, 0, 6)
-	for i, p := range []float64{1, 2, 3, 4, 5, 6} {
-		a = append(a, bls.Trial{Period: unit.Days(p), Duration: unit.Hours(2), Power: []float64{2, 3, 3, 1, 4, 2}[i], Valid: true})
-	}
-
-	r := rank(a, 27)
-	if len(r) != 2 || r[0].Period != unit.Days(5) || r[1].Period != unit.Days(2) {
-		t.Fatalf("wrong plateau or ranking: %v", r)
-	}
-
-	p := peak{MidBTJD: 1, PeriodDays: 2, DurationHours: 2}
-
-	rows := []sample{{TimeBTJD: .98}, {TimeBTJD: 1.02}, {TimeBTJD: 3.4}, {TimeBTJD: 5}}
-	if n := sampledCycles(rows, p); n != 2 {
-		t.Fatalf("sampled cycles %d, want 2", n)
 	}
 }

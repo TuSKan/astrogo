@@ -4,8 +4,10 @@
 // [timeseries.LightCurve] and gives each trial period's best box as a
 // [timeseries.Ephemeris]. For transit work, pass barycentric exposure
 // midpoints relative to one origin. The caller selects the exposures, removes
-// trends, chooses the trial grid, and interprets aliases and candidate
-// periods.
+// trends, as [timeseries.Detrend] does, and chooses the trial grid, which
+// [NewGrid] can build. [Peaks] ranks the trials of a search, and [Alias]
+// tells whether one peak's period is a simple ratio of another's; the caller
+// judges which candidate periods are real.
 //
 // The power of a box is half the χ² it removes from a constant light curve
 // when the level outside it is taken as known, ½·W·δ², with W the summed
@@ -20,7 +22,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime"
 	"slices"
+	"sync"
+	"sync/atomic"
 
 	"github.com/TuSKan/astrogo/timeseries"
 	"github.com/TuSKan/astrogo/unit"
@@ -145,10 +150,17 @@ func phaseStep(grid Grid) (float64, error) {
 // whole period is skipped at that period. Windows include their left
 // edge and exclude their right edge. Bins wrap across phase zero.
 // Exact power ties prefer the shorter fitted width, then the earliest canonical
-// midpoint. An unsupported trial retains its period and has zero fit fields.
+// midpoint. The chosen box's Depth, DepthSigma and Power are fitted to its
+// measurements summed one at a time in input order, so two trials whose boxes
+// hold the same measurements report the same fit, bit for bit, whatever their
+// periods. An unsupported trial retains its period and has zero fit fields.
 // Invalid inputs or unrepresentable numerical results return an error and no
-// partial results, wrapping [ErrInvalidInput] or [ErrNumericRange]. Concurrent
-// searches can share inputs. Search neither mutates nor retains them.
+// partial results, wrapping [ErrInvalidInput] or [ErrNumericRange]; the error
+// is the first failing period's, in grid order. Search spreads the periods
+// over up to GOMAXPROCS goroutines, and its result does not depend on how
+// many; each goroutine works in its own memory, proportional to the number of
+// measurements. Concurrent searches can share inputs. Search neither mutates
+// nor retains them.
 func Search(curve timeseries.LightCurve, grid Grid) ([]Trial, error) {
 	step, err := phaseStep(grid)
 	if err != nil {
@@ -160,25 +172,137 @@ func Search(curve timeseries.LightCurve, grid Grid) ([]Trial, error) {
 		return nil, err
 	}
 
-	n := len(data)
-	o := newOrder(n)
+	var total, totalC sums
+	for _, obs := range data {
+		total, totalC = compensated(total, totalC, obs.sums)
+	}
 
 	trials := make([]Trial, len(grid.Periods))
-	for i, p := range grid.Periods {
-		o.fold(data, p.Days(), step)
 
-		best := Trial{Period: p}
-		for _, d := range grid.Durations {
-			err = searchWidth(&best, &o, step, origin, d.Days())
-			if err != nil {
-				return nil, err
+	var (
+		next   atomic.Int64
+		failed atomic.Bool
+		mu     sync.Mutex
+		wg     sync.WaitGroup
+	)
+
+	first, firstErr := len(trials), error(nil)
+
+	for range min(runtime.GOMAXPROCS(0), len(trials)) {
+		wg.Go(func() {
+			o := newOrder(len(data))
+
+			// Periods are handed out in index order and each one taken runs
+			// to its end, so when one fails every earlier one is searched:
+			// the error kept is the one a search in order would return.
+			for !failed.Load() {
+				i := int(next.Add(1) - 1)
+				if i >= len(trials) {
+					return
+				}
+
+				trial, err := o.search(data, grid.Periods[i], grid.Durations, step, origin, total, totalC)
+				if err != nil {
+					mu.Lock()
+					if i < first {
+						first, firstErr = i, err
+					}
+					mu.Unlock()
+					failed.Store(true)
+
+					return
+				}
+
+				trials[i] = trial
 			}
-		}
+		})
+	}
 
-		trials[i] = best
+	wg.Wait()
+
+	if firstErr != nil {
+		return nil, firstErr
 	}
 
 	return trials, nil
+}
+
+// box is a window on the phase grid: width bins from bin start, on either
+// folded cycle.
+type box struct{ start, width int64 }
+
+func (b box) holds(bin int64) bool { return bin >= b.start && bin < b.start+b.width }
+
+// search returns the trial at period: the most powerful box of any duration,
+// refitted against total, the sum of data with its carried error totalC.
+func (o *order) search(data []observation, period unit.Duration, durations []unit.Duration, step, origin float64, total, totalC sums) (Trial, error) {
+	o.fold(data, period.Days(), step)
+
+	best, chosen := Trial{Period: period}, box{}
+	for _, d := range durations {
+		if err := searchWidth(&best, &chosen, o, step, origin, d.Days()); err != nil {
+			return Trial{}, err
+		}
+	}
+
+	if !best.Valid {
+		return best, nil
+	}
+
+	return o.refit(best, chosen, data, total, totalC)
+}
+
+// refit fits best again to the measurements its box b holds, summed one at a
+// time in input order, against the rest: total, the sum of every measurement
+// with its carried error, less the box's. The search's sums, grouped by the
+// period's phase bins, agree with these to rounding; these depend only on
+// which measurements the box holds. A refitted depth can fall to zero only if
+// the search's was within rounding of it, and the trial is then unsupported.
+func (o *order) refit(best Trial, b box, data []observation, total, totalC sums) (Trial, error) {
+	n := len(data)
+
+	var inner, innerC sums
+
+	for j := range n {
+		if b.holds(o.measured[j]) || b.holds(o.measured[n+j]) {
+			inner, innerC = compensated(inner, innerC, data[j].sums)
+		}
+	}
+
+	outer := sums{less(total.weight, totalC.weight, inner.weight, innerC.weight), less(total.flux, totalC.flux, inner.flux, innerC.flux)}
+
+	depth, sigma, power, err := fit(inner.plus(innerC), outer, best.Period)
+	if err != nil {
+		return Trial{}, err
+	}
+
+	if !(depth > 0) {
+		return Trial{Period: best.Period}, nil
+	}
+
+	best.Depth, best.DepthSigma, best.Power = depth, sigma, power
+
+	return best, nil
+}
+
+// fit returns the depth of a box holding inner below a baseline of outer and,
+// if the box is a dip, the depth's error and the box's power. An
+// unrepresentable error or power is an error.
+func fit(inner, outer sums, period unit.Duration) (depth, sigma, power float64, err error) {
+	depth = outer.flux/outer.weight - inner.flux/inner.weight
+	if !(depth > 0) {
+		return depth, 0, 0, nil
+	}
+
+	score := (depth * math.Sqrt(inner.weight)) / math.Sqrt2
+	power = score * score
+
+	sigma = math.Hypot(1/math.Sqrt(inner.weight), 1/math.Sqrt(outer.weight))
+	if !finite(power) || !finite(sigma) {
+		return 0, 0, 0, fmt.Errorf("%w: unrepresentable fit at period %v", ErrNumericRange, period)
+	}
+
+	return depth, sigma, power, nil
 }
 
 // fold returns math.Mod(t, period), bit for bit, for finite t ≥ 0 and finite
@@ -208,11 +332,12 @@ func fold(t, period float64) float64 {
 // bins. bins[g] is the g-th group's bin on the first cycle and bins[groups+g]
 // its bin on the second, both non-decreasing in g. tree is a sum tree over
 // the groups in that order, and prefix[g] and suffix[g] sum those before and
-// from g.
+// from g. measured[j] and measured[n+j] are the j-th of the n measurements'
+// bins on the two cycles.
 type order struct {
 	groups         int
 	keys, scratch  []keyed
-	bins           []int64
+	bins, measured []int64
 	tree           []sums
 	prefix, suffix []sums
 	counts         [][1 << radixBits]int
@@ -224,7 +349,7 @@ const radixBits = 11
 // newOrder allocates an order for n measurements.
 func newOrder(n int) order {
 	return order{
-		keys: make([]keyed, n), scratch: make([]keyed, n), bins: make([]int64, 2*n),
+		keys: make([]keyed, n), scratch: make([]keyed, n), bins: make([]int64, 2*n), measured: make([]int64, 2*n),
 		tree: make([]sums, 2*n), prefix: make([]sums, n+1), suffix: make([]sums, n+1),
 	}
 }
@@ -241,7 +366,7 @@ func (o *order) fold(data []observation, period, step float64) {
 	for j, obs := range data {
 		phase := fold(obs.time, period)
 		first, second := int64(math.Floor(phase/step)), int64(math.Floor((phase+period)/step))
-		o.bins[j], o.bins[n+j] = first, second
+		o.measured[j], o.measured[n+j] = first, second
 		lowest, highest = min(lowest, second-first), max(highest, second-first)
 	}
 
@@ -252,7 +377,7 @@ func (o *order) fold(data []observation, period, step float64) {
 	var largest int64
 
 	for j, obs := range data {
-		k := o.bins[j]<<shift | (o.bins[n+j] - o.bins[j] - lowest)
+		k := o.measured[j]<<shift | (o.measured[n+j] - o.measured[j] - lowest)
 		o.keys[j] = keyed{k, obs.sums}
 		largest = max(largest, k)
 	}
@@ -386,6 +511,17 @@ func (o *order) accumulate() {
 	o.suffix[g] = sums{}
 }
 
+// less returns (a + ac) − (b + bc), a and b running sums and ac and bc their
+// carried errors, with a − b's rounding error found by TwoSum and carried, so
+// a small difference of large sums keeps the precision of the sums' carried
+// errors rather than of a and b.
+func less(a, ac, b, bc float64) float64 {
+	s := a - b
+	z := s - a
+
+	return s + (((a - (s - z)) + (-b - z)) + (ac - bc))
+}
+
 // compensated adds x to the running sum s, carrying each addition's exact
 // rounding error, found by Knuth's TwoSum, in c.
 func compensated(s, c, x sums) (sums, sums) {
@@ -437,7 +573,9 @@ func wrap(x, period float64) float64 {
 	return x
 }
 
-func searchWidth(best *Trial, o *order, step, origin, requested float64) error {
+// searchWidth slides a box of the requested width over the phase grid and
+// keeps in best, and its window in chosen, any box more powerful than best.
+func searchWidth(best *Trial, chosen *box, o *order, step, origin, requested float64) error {
 	period := best.Period.Days()
 	width := int64(math.Round(requested / step))
 
@@ -475,16 +613,12 @@ func searchWidth(best *Trial, o *order, step, origin, requested float64) error {
 				inner, outer = sumRange(tree, lo, hi), o.prefix[lo].plus(o.suffix[hi])
 			}
 
-			depth := outer.flux/outer.weight - inner.flux/inner.weight
+			depth, sigma, power, err := fit(inner, outer, best.Period)
+			if err != nil {
+				return err
+			}
+
 			if depth > 0 {
-				score := (depth * math.Sqrt(inner.weight)) / math.Sqrt2
-				power := score * score
-
-				sigma := math.Hypot(1/math.Sqrt(inner.weight), 1/math.Sqrt(outer.weight))
-				if !finite(power) || !finite(sigma) {
-					return fmt.Errorf("%w: unrepresentable fit at period %v", ErrNumericRange, best.Period)
-				}
-
 				mid := unit.Days(wrap(float64(start)*step+mid0, period))
 				if mid >= best.Period {
 					mid = 0
@@ -496,6 +630,7 @@ func searchWidth(best *Trial, o *order, step, origin, requested float64) error {
 						Period: best.Period, Midpoint: mid, Duration: d,
 						Valid: true, Depth: depth, DepthSigma: sigma, Power: power,
 					}
+					*chosen = box{start, width}
 				}
 			}
 		}

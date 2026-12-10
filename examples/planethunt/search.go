@@ -1,14 +1,8 @@
 package main
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
-	"math"
-	"runtime"
-	"slices"
-	"sort"
-	"sync"
 
 	"github.com/TuSKan/astrogo/timeseries"
 	"github.com/TuSKan/astrogo/timeseries/bls"
@@ -68,27 +62,25 @@ func gcd(a, b int) int {
 }
 
 // labelAliases records, for each peak, every higher-ranked peak whose period
-// its own is within an alias ratio of. The match uses the ranking's
-// distinctness rule: the mismatch, accumulated over the span, stays within the
-// higher-ranked peak's duration. Each higher-ranked peak contributes its
-// simplest matching ratio.
+// its own is an alias of, as bls.Alias judges it: the mismatch, accumulated
+// over the span, stays within the higher-ranked peak's duration. Each
+// higher-ranked peak contributes its simplest matching ratio.
 func labelAliases(peaks []peak, spanDays float64) {
-	ratios := aliasRatios()
-
 	for i := range peaks {
 		p := &peaks[i]
 		p.Aliases = nil
 
 		for k, prior := range peaks[:i] {
-			for _, q := range ratios {
-				target := q.of(prior.PeriodDays)
-				if spanDays*math.Abs(p.PeriodDays-target)/target <= prior.DurationHours/24 {
-					p.Aliases = append(p.Aliases, alias{ratio: q, Rank: k + 1})
-					break
-				}
+			if m, n, ok := bls.Alias(p.ephemeris(), prior.ephemeris(), unit.Days(spanDays)); ok {
+				p.Aliases = append(p.Aliases, alias{ratio: ratio{m, n}, Rank: k + 1})
 			}
 		}
 	}
+}
+
+// ephemeris is p's period and duration as bls.Alias takes them.
+func (p peak) ephemeris() timeseries.Ephemeris {
+	return timeseries.Ephemeris{Period: unit.Days(p.PeriodDays), Duration: unit.Hours(p.DurationHours)}
 }
 
 type settings struct {
@@ -118,132 +110,31 @@ func search(rows []sample) (settings, []peak, error) {
 		return cfg, nil, fmt.Errorf("%w: unrepresentable trial grid", errCoverage)
 	}
 
-	var grid bls.Grid
+	var durations []unit.Duration
 	for _, h := range cfg.DurationHours {
-		grid.Durations = append(grid.Durations, unit.Hours(float64(h)))
+		durations = append(durations, unit.Hours(float64(h)))
 	}
 
-	for p := cfg.MinPeriodDays; p < upper; p *= cfg.PeriodRatio {
-		grid.Periods = append(grid.Periods, unit.Days(p))
+	grid, err := bls.NewGrid(unit.Days(span), unit.Days(cfg.MinPeriodDays), unit.Days(upper), durations)
+	if err != nil {
+		return cfg, nil, fmt.Errorf("%w: %w", errCoverage, err)
 	}
 
-	grid.Periods = append(grid.Periods, unit.Days(upper))
 	cfg.TrialCount = len(grid.Periods)
+	c := lightCurve(rows, first)
 
-	trials, err := searchTrials(lightCurve(rows, first), grid, runtime.GOMAXPROCS(0))
+	trials, err := bls.Search(c, grid)
 	if err != nil {
 		return cfg, nil, fmt.Errorf("BLS search: %w", err)
 	}
 
-	ranked := rank(trials, span)
+	ranked := bls.Peaks(trials, unit.Days(span))
 
 	result := make([]peak, 0, len(ranked))
 	for _, t := range ranked {
-		p := peak{PeriodDays: t.Period.Days(), DurationHours: t.Duration.Hours(), MidBTJD: first + t.Midpoint.Days(), Depth: t.Depth, DepthSigma: t.DepthSigma, Power: t.Power}
-		p.SampledCycles = sampledCycles(rows, p)
-		result = append(result, p)
+		result = append(result, peak{PeriodDays: t.Period.Days(), DurationHours: t.Duration.Hours(), MidBTJD: first + t.Midpoint.Days(),
+			Depth: t.Depth, DepthSigma: t.DepthSigma, Power: t.Power, SampledCycles: t.Sampled(c.TimeOffsets)})
 	}
 
 	return cfg, result, nil
-}
-
-// searchTrials splits the period grid into contiguous parts and searches
-// them concurrently. A trial depends only on its own period, the data and
-// the durations, so the result is the same as one bls.Search call over the
-// whole grid, in the same order.
-func searchTrials(c timeseries.LightCurve, grid bls.Grid, workers int) ([]bls.Trial, error) {
-	n := len(grid.Periods)
-	size := max(1, (n+workers-1)/max(1, workers))
-	parts := make([][]bls.Trial, (n+size-1)/size)
-	errs := make([]error, len(parts))
-
-	var wg sync.WaitGroup
-
-	for k := range parts {
-		wg.Go(func() {
-			part := bls.Grid{Periods: grid.Periods[k*size : min(n, (k+1)*size)], Durations: grid.Durations}
-			parts[k], errs[k] = bls.Search(c, part)
-		})
-	}
-
-	wg.Wait()
-
-	if err := errors.Join(errs...); err != nil {
-		return nil, err
-	}
-
-	return slices.Concat(parts...), nil
-}
-
-func rank(trials []bls.Trial, span float64) []bls.Trial {
-	var peaks []bls.Trial
-
-	for i := 0; i < len(trials); {
-		t := trials[i]
-		if !t.Valid {
-			i++
-			continue
-		}
-
-		end := i + 1
-		for end < len(trials) && trials[end].Valid && trials[end].Power == t.Power {
-			end++
-		}
-
-		left := i == 0 || !trials[i-1].Valid || trials[i-1].Power < t.Power
-
-		right := end == len(trials) || !trials[end].Valid || trials[end].Power < t.Power
-		if left && right {
-			peaks = append(peaks, t)
-		}
-
-		i = end
-	}
-
-	slices.SortFunc(peaks, func(a, b bls.Trial) int {
-		if v := cmp.Compare(b.Power, a.Power); v != 0 {
-			return v
-		}
-
-		return cmp.Compare(a.Period, b.Period)
-	})
-
-	var kept []bls.Trial
-
-	for _, p := range peaks {
-		closePeak := false
-
-		for _, q := range kept {
-			if span*math.Abs(p.Period.Days()-q.Period.Days())/q.Period.Days() <= q.Duration.Days() {
-				closePeak = true
-				break
-			}
-		}
-
-		if !closePeak {
-			kept = append(kept, p)
-		}
-	}
-
-	return kept
-}
-
-// A sampled cycle has at least one accepted midpoint in its half-open box.
-// This is a cadence-coverage count, independent of the measured flux.
-func sampledCycles(rows []sample, p peak) int {
-	half := p.DurationHours / 48
-	start := int(math.Ceil((rows[0].TimeBTJD - p.MidBTJD - half) / p.PeriodDays))
-	stop := int(math.Floor((rows[len(rows)-1].TimeBTJD - p.MidBTJD + half) / p.PeriodDays))
-	n := 0
-
-	for k := start; k <= stop; k++ {
-		mid := p.MidBTJD + float64(k)*p.PeriodDays
-
-		index := sort.Search(len(rows), func(i int) bool { return rows[i].TimeBTJD >= mid-half })
-		if index < len(rows) && rows[index].TimeBTJD < mid+half {
-			n++
-		}
-	}
-
-	return n
 }
