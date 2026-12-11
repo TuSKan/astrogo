@@ -91,6 +91,13 @@ var (
 	// ErrInvalidTransitWindow indicates a transit window with a negative
 	// baseline or margin, or a margin that grows by a period or more a cycle.
 	ErrInvalidTransitWindow = errors.New("plan: invalid transit window")
+
+	// ErrInvalidMeasuredTransits indicates measured transits no ephemeris can
+	// be fitted to: midpoints at fewer than two distinct cycles, a midpoint
+	// that is not a finite TDB instant, or an uncertainty that is not
+	// positive.
+	ErrInvalidMeasuredTransits = errors.New("plan: invalid measured transits")
+
 	// ErrStepTooLarge indicates a step that risks missing short visibility windows.
 	ErrStepTooLarge = errors.New("step exceeds maximum: large steps risk missing short visibility windows")
 	// ErrNotObservable indicates the object does not implement Observable.
