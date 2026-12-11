@@ -172,9 +172,10 @@ func (s Scale) String() string {
 
 // uniform reports whether one unit of s is one SI second, everywhere.
 //
-// TAI, TT and TDB are uniform: they run at a constant rate by construction, so
-// advancing a label by d and advancing the physical instant by d are the same
-// operation, and the difference of two labels is elapsed time. Duration
+// TAI, TT, TDB, TCG, TCB, GPST and BDT are uniform: they run at a constant
+// rate by construction, so advancing a label by d and advancing the physical
+// instant by d are the same operation, and the difference of two labels is
+// elapsed time. Duration
 // arithmetic in these scales needs no conversion at all — which is why the
 // hot paths that use them pay nothing for [Time.Add] and [Time.Sub].
 //
@@ -889,15 +890,22 @@ func FromGoDuration(d time.Duration) unit.Duration {
 	return unit.Seconds(d.Seconds())
 }
 
-// Sub returns the physical time elapsed from other to t, in SI seconds.
+// Sub returns the time elapsed from other to t, in seconds.
 //
-// # Not the difference of the calendar labels
+// # The scale the interval is counted in
 //
-// Both operands are converted to TT first, whatever scale they are in. For two
-// UTC epochs that is the whole point: UTC is not a uniform scale, so the
-// difference of two UTC labels is short by every leap second between them —
-// 27 s across 1972-2026, which is 207 km of ISS track and about 16 arcsec of
-// lunar motion.
+// Two epochs in the same uniform scale, TAI, TT, TDB, TCG, TCB, GPST or BDT,
+// are subtracted as they are: the difference of their labels is already the
+// time elapsed in that scale. Two TDB epochs give a TDB interval, the one an
+// ephemeris tabulated in TDB days expects, not the TT interval between the
+// same instants, which differs by the change in the periodic TDB − TT term,
+// up to twice its 1.7 ms amplitude.
+//
+// Any other pair is converted to TT first: epochs in different scales, to
+// make them comparable, and two UTC or two UT1 epochs, whose scales are not
+// uniform. For two UTC epochs that is the whole point: the difference of two
+// UTC labels is short by every leap second between them — 27 s across
+// 1972-2026, which is 207 km of ISS track and about 16 arcsec of lunar motion.
 //
 // # Range
 //
