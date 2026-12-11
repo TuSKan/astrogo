@@ -61,6 +61,7 @@ func FitTransitEphemeris(transits []MeasuredTransit, duration unit.Duration) (e 
 	// The fit is made about the weighted mean cycle, where the intercept and
 	// the slope are uncorrelated, and moved to cycle zero after.
 	var sw, swn float64
+
 	for _, tr := range transits {
 		w := 1 / (tr.Sigma.Days() * tr.Sigma.Days())
 		sw += w
@@ -70,6 +71,7 @@ func FitTransitEphemeris(transits []MeasuredTransit, duration unit.Duration) (e 
 	mean := swn / sw
 
 	var swy, swnn, swny float64
+
 	for _, tr := range transits {
 		w := 1 / (tr.Sigma.Days() * tr.Sigma.Days())
 		n := float64(tr.Cycle) - mean

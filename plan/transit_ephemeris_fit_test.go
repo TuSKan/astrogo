@@ -39,6 +39,7 @@ func TestFitTransitEphemerisRecoversAnExactLine(t *testing.T) {
 
 	truth := fitTruth()
 	cycles := []int{-3, 0, 2, 7, 11}
+
 	got, chi2, err := FitTransitEphemeris(measureAt(truth, cycles, make([]float64, 5), []float64{30, 90, 45, 20, 60}), truth.Duration)
 	if err != nil {
 		t.Fatal(err)
@@ -69,6 +70,7 @@ func TestFitTransitEphemerisTwoMidpoints(t *testing.T) {
 	t.Parallel()
 
 	truth := fitTruth()
+
 	got, chi2, err := FitTransitEphemeris(measureAt(truth, []int{0, 10}, []float64{20, -15}, []float64{30, 40}), truth.Duration)
 	if err != nil {
 		t.Fatal(err)
@@ -115,6 +117,7 @@ func TestFitTransitEphemerisMatchesTheStraightLineClosedForm(t *testing.T) {
 	ref := measured[0].Mid
 
 	var s, sx, sy, sxx, sxy float64
+
 	for _, m := range measured {
 		w := 1 / (m.Sigma.Seconds() * m.Sigma.Seconds())
 		x, y := float64(m.Cycle), m.Mid.Sub(ref).Seconds()
@@ -129,6 +132,7 @@ func TestFitTransitEphemerisMatchesTheStraightLineClosedForm(t *testing.T) {
 	a, b := (sxx*sy-sx*sxy)/delta, (s*sxy-sx*sy)/delta
 
 	var wantChi2 float64
+
 	for _, m := range measured {
 		r := (m.Mid.Sub(ref).Seconds() - a - b*float64(m.Cycle)) / m.Sigma.Seconds()
 		wantChi2 += r * r
@@ -161,6 +165,7 @@ func TestFitTransitEphemerisLeastUncertaintyAtTheWeightedMeanCycle(t *testing.T)
 	t.Parallel()
 
 	truth := fitTruth()
+
 	got, _, err := FitTransitEphemeris(measureAt(truth, []int{2, 5, 7, 10}, []float64{25, -40, 10, 5}, []float64{60, 60, 60, 60}), truth.Duration)
 	if err != nil {
 		t.Fatal(err)
