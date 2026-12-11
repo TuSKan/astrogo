@@ -29,6 +29,8 @@ var wallClockAllowed = map[string]string{
 	"remote/cache_test.go":                                  "a download lock's age is measured from the present; eviction must honor a fresh one and take over one past 30 minutes",
 	"remote/fetch_test.go":                                  "a download lock's age is measured from the present; the test needs one older than twice the timeout and younger than the 30-minute default",
 	"remote/file/lock_test.go":                              "lock acquisition timing is the subject",
+	"remote/file/promote_test.go":                           "a failed promotion that waiting cannot cure must be reported at once; how long Close took is the subject",
+	"remote/file/promote_windows_test.go":                   "a promotion's wait on a held destination is bounded and ends with its context; how long Close waited is the subject",
 	"remote/file/trylock_test.go":                           "a lock's age is measured from the present; the tests need one under 30 minutes old and one past it",
 	"remote/unreachable_test.go":                            "a silent host's cooldown is defined relative to now, and a refusal's speed is the subject",
 	"remote/unreachable_source_test.go":                     "a silent source's freshness check is bounded by a timeout; how long it waited is the subject",
