@@ -489,7 +489,7 @@ func (l *localFS) Create(name string) (io.WriteCloser, error) {
 
 	// This root outlives the call: the writer needs it for the rename on
 	// Close, and closes it there.
-	return &stagedWrite{root: root, f: f, staging: staging, final: name}, nil
+	return &stagedWrite{root: root, f: f, staging: staging, final: name, ctx: l.ctx}, nil
 }
 
 // CreateExcl implements [CreateExclFS].
@@ -656,6 +656,9 @@ type stagedWrite struct {
 	staging string
 	final   string
 	failed  bool
+	// ctx is the filesystem's bound context, or nil. It ends a promotion's
+	// retries; see [stagedWrite.promote].
+	ctx context.Context //nolint:containedctx // the io/fs contract has nowhere else to put it
 }
 
 func (w *stagedWrite) Write(p []byte) (int, error) {
@@ -705,7 +708,7 @@ func (w *stagedWrite) Close() error {
 		return fmt.Errorf("%w: %s", ErrDiscarded, w.final)
 	}
 
-	if err := w.root.Rename(w.staging, w.final); err != nil {
+	if err := w.promote(); err != nil {
 		_ = w.root.Remove(w.staging)
 
 		return fmt.Errorf("remote/file: promote %s: %w", w.final, err)
