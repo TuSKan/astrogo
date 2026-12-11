@@ -42,26 +42,37 @@ const promoteBudget = 2 * time.Second
 // The filesystem's bound context ends the wait: a caller who cancels gets the
 // last rename error together with the context's.
 func (w *stagedWrite) promote() error {
+	return waitOut(w.ctx, promoteBudget, renameMayClear, func() error {
+		return w.root.Rename(w.staging, w.final)
+	})
+}
+
+// waitOut runs op until it succeeds, fails with an error mayClear rejects, or
+// budget has passed since op first failed, and returns op's last error. The
+// wait between attempts starts at 1 ms and grows by a random fraction of
+// itself. ctx, which may be nil, ends the waiting early: the error returned
+// then carries op's last error and the context's cause.
+func waitOut(ctx context.Context, budget time.Duration, mayClear func(error) bool, op func() error) error {
 	var (
-		done  <-chan struct{} // nil, which never fires, when no context is bound
+		done  <-chan struct{} // nil, which never fires, when there is no context
 		start time.Time
 		wait  = time.Millisecond
 	)
 
-	if w.ctx != nil {
-		done = w.ctx.Done()
+	if ctx != nil {
+		done = ctx.Done()
 	}
 
 	for {
-		err := w.root.Rename(w.staging, w.final)
-		if err == nil || !renameMayClear(err) {
-			return err //nolint:wrapcheck // Close names the operation and the object
+		err := op()
+		if err == nil || !mayClear(err) {
+			return err
 		}
 
 		if start.IsZero() {
 			start = time.Now()
-		} else if time.Since(start)+wait >= promoteBudget {
-			return err //nolint:wrapcheck // Close names the operation and the object
+		} else if time.Since(start)+wait >= budget {
+			return err
 		}
 
 		timer := time.NewTimer(wait)
@@ -70,7 +81,7 @@ func (w *stagedWrite) promote() error {
 		case <-done:
 			timer.Stop()
 
-			return fmt.Errorf("%w (stopped waiting: %w)", err, context.Cause(w.ctx))
+			return fmt.Errorf("%w (stopped waiting: %w)", err, context.Cause(ctx))
 		case <-timer.C:
 		}
 
