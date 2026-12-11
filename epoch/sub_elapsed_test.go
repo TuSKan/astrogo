@@ -84,8 +84,9 @@ func TestSubAcrossASingleLeapSecondIs86401(t *testing.T) {
 
 // TestSubInAUniformScaleIsUnchanged pins what this fix must *not* touch.
 //
-// TAI, TT and TDB run at a constant rate, so the difference of two labels is
-// already elapsed time and no conversion is needed. Routing them through TT
+// The seven uniform scales, TAI, TT, TDB, TCG, TCB, GPST and BDT, run at a
+// constant rate, so the difference of two labels is already elapsed time and
+// no conversion is needed. Routing them through TT
 // anyway would be wasted work for TAI and TT, and wrong for TDB: TDB and TT
 // differ by a periodic term of ±1.7 ms, so a TDB interval converted to TT and
 // back would move by up to a microsecond per hour — and an ephemeris
@@ -100,6 +101,10 @@ func TestSubInAUniformScaleIsUnchanged(t *testing.T) {
 		{"TAI", base.TAI()},
 		{"TT", base.TT()},
 		{"TDB", base.TDB()},
+		{"TCG", base.TCG()},
+		{"TCB", base.TCB()},
+		{"GPST", base.GPST()},
+		{"BDT", base.BDT()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Half a year, so a TDB round-trip through TT would show up: the
@@ -118,6 +123,46 @@ func TestSubInAUniformScaleIsUnchanged(t *testing.T) {
 					"conversion should happen at all.", got, label, tc.name)
 			}
 		})
+	}
+}
+
+// TestSubOfTwoTDBEpochsIsNotTheTTInterval: two TDB epochs half a year apart
+// give the TDB interval, which differs from the TT interval between the same
+// instants by the change in the periodic TDB − TT term. Its 1.7 ms amplitude
+// bounds the change at twice that; from mid-March to mid-September it is
+// near the bound.
+func TestSubOfTwoTDBEpochsIsNotTheTTInterval(t *testing.T) {
+	start := epoch.Date(2026, time.March, 15, 6, 0, 0, 0, time.UTC).TDB()
+	end := start.Add(unit.Days(182.5))
+
+	tdb := end.Sub(start).Seconds()
+	tt := end.TT().Sub(start.TT()).Seconds()
+	t.Logf("TDB and TT intervals differ by %.4f ms", (tdb-tt)*1e3)
+
+	if got := math.Abs(tdb - tt); got < 1e-3 || got > 3.5e-3 {
+		t.Errorf("TDB interval %.9f s, TT interval %.9f s: %.3g s apart, want 1 to 3.5 ms",
+			tdb, tt, got)
+	}
+
+	if math.Abs(tdb-182.5*86400) > 1e-6 {
+		t.Errorf("TDB interval %.9f s, want the 182.5 days added to the label", tdb)
+	}
+}
+
+// TestSubOfAMixedPairGoesThroughTT: a TDB and a TT epoch are made comparable
+// by converting both to TT, so the interval is the TT one.
+func TestSubOfAMixedPairGoesThroughTT(t *testing.T) {
+	start := epoch.Date(2026, time.March, 15, 6, 0, 0, 0, time.UTC).TDB()
+	end := start.Add(unit.Days(182.5)).TT()
+
+	want := end.Sub(start.TT()).Seconds()
+
+	if got := end.Sub(start).Seconds(); math.Abs(got-want) > 1e-9 {
+		t.Errorf("TT minus TDB is %.9f s, but the TT interval is %.9f s", got, want)
+	}
+
+	if got := start.Sub(end).Seconds(); math.Abs(got+want) > 1e-9 {
+		t.Errorf("TDB minus TT is %.9f s, want %.9f s", got, -want)
 	}
 }
 
