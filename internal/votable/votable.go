@@ -19,8 +19,9 @@
 // archive writes for a VOTable, its TAP answers and its DataLink epoch products
 // alike, and BINARY what ARI Heidelberg's Gaia mirror writes, so a provider
 // asking every mirror for "votable" reads each answer. Both are checked against
-// the same rows as ARI renders them in TABLEDATA and in CSV, and every datatype
-// against bytes written from the specification. The FITS serialization, and a
+// the same rows as ARI renders them in TABLEDATA and in CSV, BINARY2 also
+// against a Gaia DR4 epoch-astrometry product as ESA renders it in TABLEDATA,
+// and every datatype against bytes written from the specification. The FITS serialization, and a
 // stream fetched by href or gzipped, are not read: FITS produces a table with
 // no rows, and such a stream an error, rather than a wrong table.
 //
