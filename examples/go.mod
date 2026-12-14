@@ -11,7 +11,7 @@
 // directly, where a replace directive is ignored.
 module github.com/TuSKan/astrogo/examples
 
-go 1.27
+go 1.27.0
 
 require github.com/TuSKan/astrogo v0.28.0
 
@@ -28,11 +28,11 @@ require (
 	github.com/klauspost/cpuid/v2 v2.4.2 // indirect
 	github.com/klauspost/pgzip v1.3.0 // indirect
 	github.com/pierrec/lz4/v4 v4.1.35 // indirect
-	github.com/scigolib/hdf5 v0.15.0 // indirect
-	github.com/zeebo/xxh3 v1.1.0 // indirect
+	github.com/scigolib/hdf5 v0.15.1 // indirect
+	github.com/zeebo/xxh3 v1.2.0 // indirect
 	golang.org/x/exp v0.0.0-20260410095643-746e56fc9e2f // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 )
 
 replace github.com/TuSKan/astrogo => ../
