@@ -7,6 +7,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -162,6 +163,86 @@ func TestBinaryMatchesTheArchivesOtherRenderings(t *testing.T) {
 	}
 }
 
+// TestBinary2MatchesESAsEpochAstrometry reads one Gaia DR4 epoch-astrometry
+// product, Barnard's star's, as ESA's DataLink service wrote it in BINARY2 and
+// in TABLEDATA (testdata/esa_epoch_astrometry). Every cell of the BINARY2
+// decoding holds, element by element, what ESA wrote in TABLEDATA. Each row is
+// one transit, and most of its fields are variable arrays with one element per
+// CCD: long, double, float, short and boolean. The product also holds arrays
+// empty in every row, a NaN inside an array, and null scalars.
+func TestBinary2MatchesESAsEpochAstrometry(t *testing.T) {
+	t.Parallel()
+
+	const dir = "testdata/esa_epoch_astrometry/"
+
+	want := readTable(t, dir+"tabledata.xml")
+	got := readTable(t, dir+"binary2.xml")
+	types := fieldTypes(t, dir+"binary2.xml")
+
+	if !slices.Equal(got.Fields, want.Fields) || len(got.Rows) != len(want.Rows) {
+		t.Fatalf("BINARY2 has %d rows of %v, TABLEDATA %d of %v", len(got.Rows), got.Fields, len(want.Rows), want.Fields)
+	}
+
+	for r := range got.Rows {
+		for _, field := range got.Fields {
+			g, w := got.Value(got.Rows[r], field), want.Value(want.Rows[r], field)
+			if !sameCell(types[field], g, w) {
+				t.Errorf("row %d, %s (%s): %q, TABLEDATA has %q", r, field, types[field], g, w)
+			}
+		}
+	}
+
+	// The fixture is worth what it covers: an array of more than one element
+	// of each datatype the product has, an empty array, a NaN inside an array
+	// and a null scalar.
+	some := func(field string, holds func(string) bool) bool {
+		return slices.ContainsFunc(want.Rows, func(row []string) bool { return holds(want.Value(row, field)) })
+	}
+
+	for field, dt := range map[string]string{
+		"obs_time_tcb":     "long",
+		"scan_pos_angle":   "double",
+		"colour_factor_al": "float",
+		"ccd_proc_flags":   "short",
+		"used_by_agis_al":  "boolean",
+	} {
+		if types[field] != dt || !some(field, func(v string) bool { return len(strings.Fields(v)) > 1 }) {
+			t.Errorf("the fixture holds no %s array %s of more than one element, which this test is for", dt, field)
+		}
+	}
+
+	if !some("centroid_pos_ac", func(v string) bool { return v == "" }) {
+		t.Error("the fixture holds no empty centroid_pos_ac, which this test is for")
+	}
+
+	if !some("source_dist_to_last_ci", func(v string) bool { return slices.Contains(strings.Fields(v), "NaN") }) {
+		t.Error("the fixture holds no NaN inside source_dist_to_last_ci, which this test is for")
+	}
+
+	if !some("zeta", func(v string) bool { return v == "" }) {
+		t.Error("the fixture holds no null zeta, which this test is for")
+	}
+}
+
+// readTable reads a VOTable file with this package.
+func readTable(t *testing.T, path string) *votable.Table {
+	t.Helper()
+
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = f.Close() }()
+
+	table, err := votable.Read(f)
+	if err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+
+	return table
+}
+
 // readCSV reads a CSV file whole, its header first.
 func readCSV(t *testing.T, path string) [][]string {
 	t.Helper()
@@ -218,23 +299,54 @@ func fieldTypes(t *testing.T, path string) map[string]string {
 	}
 }
 
-// sameCell compares one cell exactly at the precision of datatype dt: a float
-// as the 32-bit value both texts round to, a double as the 64-bit one, and
-// anything else as text.
+// sameCell compares one cell exactly at the precision of datatype dt, element
+// by element: a float as the 32-bit value both texts round to, a double as the
+// 64-bit one, a NaN as equal to a NaN, a boolean by its value whichever
+// spelling each text uses, and anything else as text. A char or unicodeChar
+// cell is one string, spaces included.
 func sameCell(dt, got, want string) bool {
-	if got == "" || want == "" {
+	if dt == "char" || dt == "unicodeChar" {
 		return got == want
 	}
 
-	bits := map[string]int{"float": 32, "double": 64}[dt]
-	if bits == 0 {
+	return slices.EqualFunc(strings.Fields(got), strings.Fields(want), func(g, w string) bool {
+		return sameElement(dt, g, w)
+	})
+}
+
+// sameElement compares one element of datatype dt, as sameCell does.
+func sameElement(dt, got, want string) bool {
+	switch dt {
+	case "boolean":
+		return truth(got) == truth(want)
+	case "float", "double":
+		bits := 64
+		if dt == "float" {
+			bits = 32
+		}
+
+		g, err1 := strconv.ParseFloat(got, bits)
+		w, err2 := strconv.ParseFloat(want, bits)
+
+		return err1 == nil && err2 == nil && (g == w || (math.IsNaN(g) && math.IsNaN(w)))
+	default:
 		return got == want
 	}
+}
 
-	g, err1 := strconv.ParseFloat(got, bits)
-	w, err2 := strconv.ParseFloat(want, bits)
-
-	return err1 == nil && err2 == nil && g == w
+// truth spells a boolean one way. The VOTable specification lets TABLEDATA
+// write true as T, t, 1 or true in any case, and false as F, f, 0 or false,
+// and ESA's epoch products use two of them: F for a scalar and false inside an
+// array.
+func truth(s string) string {
+	switch strings.ToLower(s) {
+	case "t", "1", "true":
+		return "T"
+	case "f", "0", "false":
+		return "F"
+	default:
+		return s
+	}
 }
 
 // TestBinaryNullIsTheDeclaredValue: a BINARY row carries no null flags, so a

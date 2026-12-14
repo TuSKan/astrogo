@@ -98,6 +98,9 @@ var americanSpelling = map[string]string{
 var britishAllowed = []*regexp.Regexp{
 	// Gaia archive table names.
 	regexp.MustCompile(`hipparcos2_best_neighbour|tycho2tdsc_merge_best_neighbour|dr3_neighbourhood`),
+	// Gaia DR4 epoch-astrometry field names, as ESA's DataLink products
+	// declare them.
+	regexp.MustCompile(`colour_factor_a[lc]`),
 	// The Canadian Space Weather Forecast Centre's name, also across a
 	// wrapped comment line.
 	regexp.MustCompile(`Forecast(?:\s*(?://\s*)?)Centre`),
