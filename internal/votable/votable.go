@@ -105,6 +105,14 @@ type Table struct {
 	// inspection, and a caller comparing two services would otherwise compare
 	// two arbitrary subsets.
 	Truncated bool
+
+	// Params holds the value of each PARAM declared before the first table's
+	// rows, by name, or by ID when it has no name: what a document states
+	// once for every row, as ESA's Gaia DataLink products state their source
+	// and its reference point. Of two PARAMs with one name the first is kept.
+	// A PARAM after the rows belongs to whatever follows the result, such as
+	// a TAP answer's description of its DataLink service, and is not read.
+	Params map[string]string
 }
 
 // Column returns the index of a named field, and whether it is present.
@@ -210,13 +218,16 @@ func Read(r io.Reader) (*Table, error) {
 				// Only before any rows, and only the first table's: a second
 				// table's fields must not be appended to the first's header.
 				if !gotRows && tableDepth < 0 {
-					name := attr(t, "name")
-					if name == "" {
-						name = attr(t, "ID")
-					}
-
+					name := nameOrID(t)
 					table.Fields = append(table.Fields, name)
 					bin.field(t, name)
+				}
+
+			case "param":
+				// Only the first table's, and only before its rows, as for
+				// its fields.
+				if !gotRows && tableDepth < 0 {
+					table.keepParam(t)
 				}
 
 			case "values":
@@ -351,4 +362,28 @@ func attr(e xml.StartElement, name string) string {
 	}
 
 	return ""
+}
+
+// nameOrID is a FIELD's or PARAM's name, or its ID when it has no name.
+func nameOrID(e xml.StartElement) string {
+	if name := attr(e, "name"); name != "" {
+		return name
+	}
+
+	return attr(e, "ID")
+}
+
+// keepParam records a PARAM's value in t.Params, unless a PARAM by its name
+// came first.
+func (t *Table) keepParam(e xml.StartElement) {
+	name := nameOrID(e)
+	if _, seen := t.Params[name]; seen {
+		return
+	}
+
+	if t.Params == nil {
+		t.Params = map[string]string{}
+	}
+
+	t.Params[name] = attr(e, "value")
 }

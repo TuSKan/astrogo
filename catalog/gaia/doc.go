@@ -14,4 +14,8 @@
 // motion. Such a target names its model in
 // [github.com/TuSKan/astrogo/catalog/resolve.Target.AstrometryModel], and
 // [github.com/TuSKan/astrogo/plan.FromCatalog] refuses to move it.
+//
+// [FetchEpochAstrometry] reads the observations behind a DR4 source's
+// astrometry, transit by transit and CCD by CCD, from ESA's DataLink service
+// ([github.com/TuSKan/astrogo/remote.GaiaDataLink]).
 package gaia

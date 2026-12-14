@@ -29,3 +29,20 @@ func FuzzParseResult(f *testing.F) {
 		}
 	})
 }
+
+// FuzzParseEpochAstrometry holds the DR4 epoch-astrometry reader to never
+// panicking or hanging on whatever ESA's DataLink service answers: a product
+// whose rows are shorter than its fields, whose arrays differ in length from
+// one field to the next, or whose PARAMs are missing or not numbers.
+func FuzzParseEpochAstrometry(f *testing.F) {
+	f.Add(minimalEpochProduct)
+	f.Add(strings.Replace(minimalEpochProduct, "<TD>1</TD><TD>0.5</TD>", "<TD>1</TD>", 1))
+	f.Add(strings.Replace(minimalEpochProduct, "<TD>1000000000 2000000001</TD>", "<TD>-9223372036854775808</TD>", 1))
+	f.Add(strings.Replace(minimalEpochProduct, `value="-20"`, `value="x"`, 1))
+	f.Add(`<VOTABLE><RESOURCE><TABLE><PARAM name="release" value="Gaia DR4"/></TABLE></RESOURCE></VOTABLE>`)
+	f.Add("")
+
+	f.Fuzz(func(_ *testing.T, s string) {
+		_, _ = parseEpochAstrometry(strings.NewReader(s))
+	})
+}
