@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/TuSKan/astrogo/catalog/resolve"
 	"github.com/TuSKan/astrogo/epoch"
+	"github.com/TuSKan/astrogo/internal/votable"
 	"github.com/TuSKan/astrogo/remote"
 )
 
@@ -391,6 +394,15 @@ func TestEpochAstrometryRefusesWhatItCannotRead(t *testing.T) {
 func serveEpochProduct(t *testing.T, body []byte) func() url.Values {
 	t.Helper()
 
+	return serveEpochAnswers(t, func(w http.ResponseWriter) { _, _ = w.Write(body) })
+}
+
+// serveEpochAnswers points remote.GaiaDataLink at a server that answers every
+// request with answer, and returns a function giving the last request's
+// query.
+func serveEpochAnswers(t *testing.T, answer func(http.ResponseWriter)) func() url.Values {
+	t.Helper()
+
 	var (
 		mu   sync.Mutex
 		last url.Values
@@ -401,7 +413,7 @@ func serveEpochProduct(t *testing.T, body []byte) func() url.Values {
 		last = r.URL.Query()
 		mu.Unlock()
 
-		_, _ = w.Write(body)
+		answer(w)
 	}))
 	t.Cleanup(server.Close)
 
@@ -486,5 +498,51 @@ func TestFetchEpochAstrometryRefusesAnotherSourcesProduct(t *testing.T) {
 
 	if _, err := FetchEpochAstrometry(ctx, 1); !errors.Is(err, ErrInvalidProduct) {
 		t.Errorf("%v, want ErrInvalidProduct", err)
+	}
+}
+
+// TestFetchEpochAstrometryReportsWhatWentWrong: the archive refusing the
+// request, an answer cut off part way, and a web page in place of a product
+// are each an error, none of them resolve.ErrNotFound, and each says which:
+// the archive's status, the cut, and the page not being a VOTable.
+func TestFetchEpochAstrometryReportsWhatWentWrong(t *testing.T) {
+	raw, err := os.ReadFile(epochFixture + "binary2.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range []struct {
+		name   string
+		answer func(http.ResponseWriter)
+		check  func(error) bool
+	}{
+		{"a refusal", func(w http.ResponseWriter) {
+			http.Error(w, "Invalid ID", http.StatusBadRequest)
+		}, func(err error) bool {
+			var status *remote.HTTPError
+
+			return errors.As(err, &status) && status.HTTPStatus() == http.StatusBadRequest
+		}},
+		{"a cut answer", func(w http.ResponseWriter) {
+			// Declaring the whole product and sending half of it, the
+			// server closes the connection when the handler returns.
+			w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+			_, _ = w.Write(raw[:len(raw)/2])
+		}, func(err error) bool { return errors.Is(err, io.ErrUnexpectedEOF) }},
+		{"a web page", func(w http.ResponseWriter) {
+			_, _ = io.WriteString(w, "<html><body>SERVICE ERROR - 500</body></html>")
+		}, func(err error) bool { return errors.Is(err, votable.ErrNotVOTable) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			serveEpochAnswers(t, c.answer)
+
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+
+			_, err := FetchEpochAstrometry(ctx, barnardDR4)
+			if !c.check(err) || errors.Is(err, resolve.ErrNotFound) {
+				t.Errorf("%v", err)
+			}
+		})
 	}
 }
