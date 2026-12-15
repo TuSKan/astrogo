@@ -1,5 +1,5 @@
-// Package transit measures individual transit midpoints on barycentric
-// photometry with a fixed, exposure-averaged model of a circular transit.
+// Package transit fits an exposure-averaged model of a circular transit to
+// barycentric photometry, and measures individual transit midpoints with it.
 //
 // The model is the flux a planet blocks as it crosses a limb-darkened star,
 // the quantity Mandel & Agol (2002, ApJ 580, L171) give in closed form,
@@ -12,7 +12,8 @@
 // local linear baseline, so a sequence of fits measures transit-timing
 // variations rather than assuming a linear ephemeris. The geometry and limb
 // darkening are held fixed, and every error Fit reports is conditional on
-// them.
+// them. [FitGeometry] fits that geometry to every transit of a light curve
+// at once, from the period, midpoint and duration a box search finds.
 package transit
 
 import (
@@ -53,8 +54,8 @@ type Geometry struct {
 // one at mid-transit. It is immutable and safe for concurrent use. Only
 // [NewTemplate] makes a usable one.
 type Template struct {
-	period, outer, inner, step float64
-	value, area                []float64
+	period, outer, inner, step, depth float64
+	value, area                       []float64
 }
 
 func finite(x float64) bool { return !math.IsNaN(x) && !math.IsInf(x, 0) }
@@ -91,8 +92,11 @@ func NewTemplate(g Geometry) (*Template, error) {
 	}
 
 	// Positive: the geometry puts the planet inside the star at conjunction,
-	// and the limb-darkening limits keep the brightness positive there.
+	// and the limb-darkening limits keep the brightness positive there. The
+	// star's whole flux, in the same units, is π(1 − U1/3 − U2/6).
 	peak := m.value[0]
+	m.depth = peak / (math.Pi * (1 - g.U1/3 - g.U2/6))
+
 	for i := range m.value {
 		m.value[i] /= peak
 		if i > 0 {
@@ -134,15 +138,12 @@ func blocked(z float64, g Geometry) float64 {
 
 	lo, hi := math.Abs(z-k), min(1., z+k)
 
-	const n = 64
-
 	partial := 0.
 	// Composite Simpson integration after the cosine substitution. Both
 	// endpoint integrands vanish, including the fully covered inner boundary.
-	for j := range n - 1 {
+	for j := range simpsonNodes - 1 {
 		i := j + 1
-		theta := float64(i) * math.Pi / n
-		s, c := math.Sincos(theta)
+		s, c := simpsonSin[i], simpsonCos[i]
 		r := lo + (hi-lo)*(1-c)/2
 		mu := math.Sqrt(max(0., 1-r*r))
 		intensity := 1 - g.U1*(1-mu) - g.U2*(1-mu)*(1-mu)
@@ -151,7 +152,22 @@ func blocked(z float64, g Geometry) float64 {
 		partial += weight * r * intensity * angle * s
 	}
 
-	return full + partial*(hi-lo)*math.Pi/(3*n)
+	return full + partial*(hi-lo)*math.Pi/(3*simpsonNodes)
+}
+
+// simpsonNodes is the number of intervals blocked integrates the partly
+// covered annuli over, and simpsonSin and simpsonCos the sine and cosine of
+// its nodes' angles, i·π/simpsonNodes, the same at every call.
+const simpsonNodes = 64
+
+var simpsonSin, simpsonCos = simpsonTrig()
+
+func simpsonTrig() (sines, cosines [simpsonNodes + 1]float64) {
+	for i := range sines {
+		sines[i], cosines[i] = math.Sincos(float64(i) * math.Pi / simpsonNodes)
+	}
+
+	return sines, cosines
 }
 
 // Duration is the time from first to fourth contact.
