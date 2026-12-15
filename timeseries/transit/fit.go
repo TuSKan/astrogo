@@ -10,8 +10,9 @@ import (
 	"github.com/TuSKan/astrogo/unit"
 )
 
-// ErrInvalidInput marks a malformed geometry, exposure sequence or search
-// interval, or a fit whose result float64 cannot represent.
+// ErrInvalidInput marks a malformed geometry, exposure sequence, search
+// interval, light curve or ephemeris, a light curve with no transit to fit,
+// or a fit whose result float64 cannot represent or that does not converge.
 var ErrInvalidInput = errors.New("transit: invalid input")
 
 // Exposure is one flux measurement. Offset is its barycentric mid-exposure
