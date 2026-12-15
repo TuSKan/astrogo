@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.0] — 2026-12-15
+
+### Added
+- **The exoplanet example vets a Kepler Bonus light curve's transit at a fixed ephemeris**: its odd and even cycles, a secondary eclipse, phase controls and flags, with each quarter's aperture-to-PSF depth ratio beside the ratio a dip on the star predicts. (#1331)
+- **The exoplanet example locates a Kepler Bonus dip on the target pixel file's pixels**: per-pixel difference images, and a centroid test scoring each Gaia DR3 neighbor within 30″ at that quarter's epoch. KIC 5689121's dip is on KIC 5689121 itself, not on KIC 5689116, the star whose pixels hold it. (#1335)
+- **`fits.BintableHDU.GetFloatVectorColumn` reads a column holding a vector per row as one float64 slice per row**, NaN for an undefined element or row, so a target pixel file's images or a table of spectra need no Arrow types. (#1335)
+- **The exoplanet example fits Kepler's pixel response function to its difference images**, from the 2011 PRF files, for every Gaia neighbor. (#1336)
+- **`fits.ImageHDU.PhysicalValues` returns the physical values of a box of an image**, BZERO + BSCALE·stored with NaN for an integer image's BLANK, and an unsigned image's offset applied once. An image opened lazily reads only the box, and a caller needs no Arrow types. (#1336)
+- **Fixed-ephemeris vetting of a transit candidate, in the new `timeseries/vet` package.** `vet.Events` fits each predicted transit as a box over a local line, `vet.Combine` combines the events with a cluster-robust error, and `vet.Vet` adds odd/even, secondary-eclipse and phase-control tests and flags. The exoplanet example is built on it. (#1338)
+- **Mission light curves, in the new `fits/kplr` and `fits/tess` packages.** `kplr.ReadBonusLightCurve` reads a Kepler Bonus Background (KBONUS-BKG) light curve, PSF and aperture photometry per quarter, and `tess.ReadLightCurve` reads a TESS SPOC light curve, each from a `fits.File` the caller has read, with times as `unit.Duration` offsets from the product's BJD_TDB origin. The exoplanet example reads through them. (#1339)
+- **Kepler target pixel and PRF files, in `fits/kplr`.** `kplr.ReadTargetPixels` reads a long-cadence target pixel file, each pixel's calibrated flux and error per exposure with the stamp's place on the CCD and its WCS, and `kplr.ReadPRF` reads a pixel response function file, its images on their shared grid and where on the CCD each was measured. The exoplanet example reads through them. (#1340)
+- **Pixel-level localization of a transit, in the new `timeseries/pixel` package.** `pixel.Difference` measures the transit's depth in each pixel of a stamp, combined over the events with a cluster-robust error, and `pixel.Centroid` measures the flux-weighted centroid test and scores a dip on each candidate source. The exoplanet example is built on it. (#1341)
+- **A pixel response function fit in `timeseries/pixel`, and Kepler's PRF for a stamp in `fits/kplr`.** `pixel.FitPRF` fits a PRF, given as the `pixel.PRF` interface, to a difference image: an offset correcting the sources' positions, each source's fit at its corrected position, and a fit with the position free. `kplr.PRF.ForStamp` blends a PRF file's images for one target pixel file's stamp as lightkurve does, into a `kplr.StampPRF` that `pixel.FitPRF` takes. The exoplanet example is built on both. (#1343)
+- **`timeseries.LightCurve` and `timeseries.Ephemeris`, shared by the timeseries packages.** `bls.Search` and `vet.Vet` take the same light curve, and the ephemeris that `vet` and `pixel` take is what each `bls.Trial` now holds; `timeseries.Ephemeris.Cycle` numbers the transit nearest a time and `timeseries.Ephemeris.Predicted` gives its midpoint. (#1344)
+- **`timeseries.Detrend` divides a light curve by the running median of its flux,** within each segment and up to the first gap longer than a given span, optionally leaving masked measurements, such as a known transit, out of every median. It returns the measurements it kept, in input order, with their indices, and `timeseries.ErrInvalidInput` reports a light curve or window it cannot use. `examples/26_exoplanet` detrends with it. (#1348)
+- **`bls.NewGrid`, `bls.Peaks` and `bls.Alias` build a search's period grid and read its results.** `bls.NewGrid` steps the periods so that over the light curve's span a transit drifts a quarter of the shortest box from one to the next. `bls.Peaks` ranks the local maxima of power, a run of equal power as one, and drops each peak a stronger one resolves. `bls.Alias` names the simplest ratio m/n, m·n up to 12, at which one peak's period matches another's. `timeseries.Ephemeris.Sampled` counts the transits that have a measurement in their window. `examples/26_exoplanet` uses all four. (#1349)
+- **`remote` registers MAST's Kepler archives and the NASA Exoplanet Archive**: `remote.KBONUSBKG` serves the Kepler Bonus Background light curves, `remote.KeplerTargetPixels` the target pixel files and `remote.KeplerPRF` the 2011 pixel response function files, each fetched once into the cache, and `remote.ExoplanetArchive` is the archive's TAP service. (#1350)
+- **A transit ephemeris fitted to measured midpoints.** `plan.FitTransitEphemeris` fits `plan.MeasuredTransit` midpoints (cycle, BJD_TDB instant, one-sigma error) with a weighted straight line. It returns a `plan.TransitEphemeris` whose `plan.TimingUncertainty` holds the fitted epoch–period covariance, plus the chi-square that says whether the period held. Input no line can be fitted to is `plan.ErrInvalidMeasuredTransits`. (#1352)
+- **The VOTable reader is checked against a Gaia DR4 epoch-astrometry product**, Barnard's star's as ESA's DataLink service serves it in BINARY2 and in TABLEDATA, element by element: per-CCD variable arrays of long, double, float, short and boolean, empty arrays, a NaN inside an array and null scalars. No API serves these products yet. (#1359)
+- **`gaia.FetchEpochAstrometry` reads a Gaia DR4 source's epoch astrometry** from ESA's DataLink service, the new `remote.GaiaDataLink` endpoint: every transit as a `gaia.Transit`, its per-CCD times as offsets from J2010.0 in TCB and its local plane coordinates as angles. A source with none is `resolve.ErrNotFound`, and a product that is not that source's DR4 one is `gaia.ErrInvalidProduct`. (#1360)
+
+### Changed — BREAKING
+- **`bls.Search` takes a `timeseries.LightCurve`, and `bls.Trial` embeds its best box as a `timeseries.Ephemeris`.** `bls.LightCurve` was removed: build a `timeseries.LightCurve` with the same fields. `bls.Trial.MidpointOffset` is now `bls.Trial.Midpoint`; `Period` and `Duration` are promoted from the embedded ephemeris, so they read as before, and `trial.Ephemeris` passes the box to `vet.Vet`. (#1344)
+
+### Changed
+- **`catalog.Resolver.Resolution` says what positional association does not weigh**: a compatible pair is joined however crowded its field, so a faint target with arcsecond errors in the Galactic bulge or a cluster core, where about a quarter of positions have an unrelated Gaia source within 1″, can be joined to the wrong record when one provider lacks its counterpart. (#1332)
+- The `examples` module requires v0.28.0, so it resolves against the current release for anyone who fetches it directly. (#1334)
+- **`dust.Open` reads an SFD hemisphere stored at an integer BITPIX**, with BSCALE, BZERO and BLANK applied, where it refused one. (#1337)
+- **The exoplanet example reads every input plain or gzipped**, its light curves as well as its target pixel and PRF files, through one FITS reader, and no longer touches Arrow types. (#1346)
+- **`bls.Search` sums the measurements that share both phase bins before it searches a period's boxes,** so each duration's sweep runs over those groups instead of every measurement, and it takes the sums outside a box from compensated prefix and suffix sums. A search of 65,536 exposures at Kepler's cadence takes 26% to 43% of the time it did, and its trials agree with the previous ones to rounding rather than bit for bit. (#1347)
+- **`bls.Search` spreads its periods over up to GOMAXPROCS goroutines, and boxes holding the same measurements fit identically at every period.** The result does not depend on the number of goroutines, and an error is the first failing period's, as before. Each period's best box is fitted again to its measurements summed in input order, so a box that catches one dip over a range of periods reports the same `Depth`, `DepthSigma` and `Power` there, bit for bit. (#1349)
+- **`examples/planethunt` is now `examples/26_exoplanet`, two programs that take no arguments**: `kepler-6b` finds Kepler-6 b without being told of it and sets its ephemeris beside the NASA Exoplanet Archive's, and `kic-5689121` walks a star the archive lists nothing for. Each fetches its Kepler files through `remote`, searches, holds out, vets and locates the transit, and prints a plain-text summary. The separate commands and JSON reports, the TESS search and the WASP-4 b timing fixture with its weekly validation run were removed. (#1350)
+
+### Removed
+- **`fits.ImageHDU.PhysicalValue` was removed.** Applied to the values `Tensor` and `Section` hold, as `Section`'s documentation said, it added an unsigned image's BZERO a second time, and it read a floating image's values as BLANK. Use `fits.ImageHDU.PhysicalValues`, which gives the physical values of any box. (#1337)
+
+### Fixed
+- **`catalog/horizons` reads a lookup table to its end, and `skybrightness/dataset/dust` keeps every usable cached intensity.** A Horizons table row over 64 KiB no longer ends the table without an error. In the dust cache, an over-long line no longer drops the lines after it, and a last line cut short is dropped rather than read as a wrong intensity. (#1333)
+- **An integer vector column whose row began with its `TNULLn` value read back undefined in every element of that row.** `fits.Read` now marks only that element undefined. (#1335)
+- **`epoch.Time.Sub`'s doc now matches what it does.** It said both epochs always go through TT. Two epochs in one uniform scale are in fact subtracted as they are: two TDB epochs give the TDB interval, not the TT one. Only a mixed pair, or two UTC or UT1 epochs, go through TT. The behavior is unchanged. (#1353)
+- **A cache write on Windows could fail with "Access is denied".** When a scanner, an indexer or another writer held the destination open for a moment, the rename that put a finished write in place failed, and so did the write. That rename now retries those two errors for up to 2 s, the bound Go's own toolchain uses. (#1357)
+
 ## [0.28.0] — 2026-12-08
 
 ### Added
@@ -3684,7 +3726,8 @@ First observatory-grade release. Validated against USNO, JPL Horizons, and NASA 
 - `VisibleIntervals` creates independent Contexts per grid step (correct; each step is a different epoch)
 - IERS EOP data fetched via `go:generate`, not at runtime
 
-[Unreleased]: https://github.com/TuSKan/astrogo/compare/v0.28.0...HEAD
+[Unreleased]: https://github.com/TuSKan/astrogo/compare/v0.29.0...HEAD
+[0.29.0]: https://github.com/TuSKan/astrogo/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/TuSKan/astrogo/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/TuSKan/astrogo/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/TuSKan/astrogo/compare/v0.25.0...v0.26.0
