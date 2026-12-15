@@ -85,9 +85,24 @@ func TestMinimizeRefuses(t *testing.T) {
 		t.Error("minimize accepted an f it cannot evaluate at the start")
 	}
 
-	notFinite := func([]float64) ([]float64, bool) { return []float64{math.Inf(1)}, true }
-	if _, _, ok := minimize(notFinite, []float64{0}, lo, hi); ok {
+	// A cost past float64's range at the start, though f is linear and its
+	// minimum at x = −1e200 within reach.
+	far := func(p []float64) ([]float64, bool) { return []float64{1e200 + p[0]}, true }
+	if _, _, ok := minimize(far, []float64{0}, lo, hi); ok {
 		t.Error("minimize accepted an infinite cost at the start")
+	}
+
+	// f answers at the start alone, so no difference can be taken there.
+	only := func(p []float64) ([]float64, bool) { return []float64{p[0] - 1}, p[0] == 0 }
+	if _, _, ok := minimize(only, []float64{0}, lo, hi); ok {
+		t.Error("minimize accepted a start it could take no difference at")
+	}
+
+	// A residual of one at the start whose slope, 1e300, squares past
+	// float64's range.
+	steep := func(p []float64) ([]float64, bool) { return []float64{1e300 * p[0]}, true }
+	if x, _, ok := minimize(steep, []float64{1e-300}, lo, hi); ok {
+		t.Errorf("minimize stopped at %v, where its normal equations overflow", x)
 	}
 
 	// A residual that falls with every call, whatever x, so every step
@@ -177,6 +192,11 @@ func TestDampedStep(t *testing.T) {
 	step, ok = dampedStep([]float64{1, 2}, [][]float64{{0, 1}, {1, 0}}, []bool{true, true}, 0)
 	if !ok || step[0] != -2 || step[1] != -1 {
 		t.Errorf("dampedStep needing a pivot = %v, %v; want (−2, −1)", step, ok)
+	}
+
+	// A step past float64's range.
+	if step, ok := dampedStep([]float64{1e300}, [][]float64{{1e-300}}, []bool{true}, 0); ok {
+		t.Errorf("dampedStep accepted the step %v", step)
 	}
 
 	// A zero diagonal is damped by λ itself.

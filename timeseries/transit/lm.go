@@ -12,8 +12,9 @@ import (
 // one that does not lower the cost, so f can refuse what lies outside a
 // region the box does not describe. It returns the point and its cost, and
 // stops where no step lowers the cost, which for a smooth f is the minimum to
-// the cost's rounding. It refuses an f it cannot evaluate at the start, or
-// 500 steps without stopping.
+// the cost's rounding. It refuses an f it cannot evaluate at the start, a
+// point where it cannot take a parameter's difference on either side or
+// where the normal equations overflow, or 500 steps without stopping.
 func minimize(f func([]float64) ([]float64, bool), x0, lo, hi []float64) ([]float64, float64, bool) {
 	const ftol = 0x1p-26 // √ε, MINPACK's default
 
@@ -64,34 +65,31 @@ func minimize(f func([]float64) ([]float64, bool), x0, lo, hi []float64) ([]floa
 
 		improved := false
 
+		// A system dampedStep cannot solve is damped more, like a trial
+		// that does not lower the cost.
 		for lambda < 1e20 {
-			step, ok := dampedStep(g, h, free, lambda)
-			if !ok {
-				lambda *= 10
-
-				continue
-			}
-
-			trial := make([]float64, n)
-			for k := range x {
-				trial[k] = x[k] + step[k]
-			}
-
-			trial = clamp(trial)
-			if equal(trial, x) {
-				break
-			}
-
-			if rt, ct, ok := cost(trial); ok && ct < c {
-				settled := c-ct <= ftol*c
-				x, r, c, improved = trial, rt, ct, true
-				lambda = max(lambda/10, 1e-12)
-
-				if settled {
-					return x, c, true
+			if step, ok := dampedStep(g, h, free, lambda); ok {
+				trial := make([]float64, n)
+				for k := range x {
+					trial[k] = x[k] + step[k]
 				}
 
-				break
+				trial = clamp(trial)
+				if equal(trial, x) {
+					break
+				}
+
+				if rt, ct, ok := cost(trial); ok && ct < c {
+					settled := c-ct <= ftol*c
+					x, r, c, improved = trial, rt, ct, true
+					lambda = max(lambda/10, 1e-12)
+
+					if settled {
+						return x, c, true
+					}
+
+					break
+				}
 			}
 
 			lambda *= 10
@@ -119,7 +117,10 @@ func equal(a, b []float64) bool {
 // where f is r, the Jacobian by central differences of 10⁻⁶ of each
 // parameter, or of 10⁻⁶ where it is smaller than 1, each column evaluated
 // concurrently, so f must be safe for concurrent use. A difference that would
-// leave the box, or that f refuses, is taken on the other side alone.
+// leave the box, or that f refuses, is taken on the other side alone. It
+// refuses a parameter it cannot difference on either side, and a JᵀJ that
+// overflows; the gradient is then finite too, since |gₖ| ≤ √(hₖₖ·|r|²) and
+// minimize holds only residuals of finite cost.
 func normalEquations(f func([]float64) ([]float64, bool), x, r, lo, hi []float64) (g []float64, h [][]float64, ok bool) {
 	n := len(x)
 	jac := make([][]float64, n)
@@ -156,6 +157,9 @@ func normalEquations(f func([]float64) ([]float64, bool), x, r, lo, hi []float64
 			}
 
 			h[l][k] = h[k][l]
+			if !finite(h[k][l]) {
+				return nil, nil, false
+			}
 		}
 	}
 
