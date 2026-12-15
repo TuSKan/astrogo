@@ -2,6 +2,7 @@ package votable_test
 
 import (
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 
@@ -251,6 +252,49 @@ func TestAWebPageIsNotACorruptVOTable(t *testing.T) {
 					"page must not read as a corrupt result set", tc.name, err)
 			}
 		})
+	}
+}
+
+// TestReadKeepsTheParamsBeforeTheRows reads the PARAMs a document states once
+// for every row: by name, by ID when one has no name, the first of two with
+// one name, wherever they sit before the first table's rows. A PARAM after the
+// result is not the result's: aipResult, a real Gaia@AIP answer, declares its
+// DataLink service's PARAMs in a RESOURCE after the table, and reads with
+// none.
+func TestReadKeepsTheParamsBeforeTheRows(t *testing.T) {
+	t.Parallel()
+
+	const doc = `<VOTABLE version="1.4"><RESOURCE type="results">
+<PARAM name="release" datatype="char" arraysize="*" value="Gaia DR4"/>
+<TABLE>
+<PARAM name="ra0" datatype="double" unit="deg" value="269.448167362794"><DESCRIPTION>Right ascension of reference point</DESCRIPTION></PARAM>
+<PARAM ID="origin" datatype="double" value="2455197.5"/>
+<PARAM name="ra0" datatype="double" unit="deg" value="0"/>
+<FIELD name="t" datatype="long"/>
+<DATA><TABLEDATA><TR><TD>1</TD></TR></TABLEDATA></DATA>
+</TABLE>
+<PARAM name="after" datatype="char" arraysize="*" value="the rows"/>
+</RESOURCE>
+<RESOURCE type="meta"><PARAM name="accessURL" datatype="char" arraysize="*" value="https://example.org/links"/></RESOURCE>
+</VOTABLE>`
+
+	table, err := votable.Read(strings.NewReader(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string]string{"release": "Gaia DR4", "ra0": "269.448167362794", "origin": "2455197.5"}
+	if !maps.Equal(table.Params, want) {
+		t.Errorf("Params %q, want %q", table.Params, want)
+	}
+
+	table, err = votable.Read(strings.NewReader(aipResult))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(table.Params) != 0 {
+		t.Errorf("Gaia@AIP's answer read with Params %q, its DataLink service's; want none", table.Params)
 	}
 }
 

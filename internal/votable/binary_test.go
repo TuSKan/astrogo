@@ -7,6 +7,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -221,6 +222,24 @@ func TestBinary2MatchesESAsEpochAstrometry(t *testing.T) {
 
 	if !some("zeta", func(v string) bool { return v == "" }) {
 		t.Error("the fixture holds no null zeta, which this test is for")
+	}
+
+	// The product states its source and the reference point once, as PARAMs,
+	// the same in both serializations.
+	if !maps.Equal(got.Params, want.Params) {
+		t.Errorf("BINARY2 Params %q, TABLEDATA %q", got.Params, want.Params)
+	}
+
+	for name, value := range map[string]string{
+		"release":     "Gaia DR4",
+		"source_id":   "4472832822427129472",
+		"solution_id": "2888461026632663040",
+		"ra0":         "269.448167362794",
+		"dec0":        "4.743738144628498",
+	} {
+		if got.Params[name] != value {
+			t.Errorf("PARAM %s is %q, want %q", name, got.Params[name], value)
+		}
 	}
 }
 

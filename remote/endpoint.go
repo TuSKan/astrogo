@@ -78,6 +78,11 @@ const (
 	// GaiaTAP is ESA's Gaia archive TAP service (catalog/gaia).
 	GaiaTAP EndpointID = "esa.gaia"
 
+	// GaiaDataLink is ESA's Gaia archive data service, which serves each
+	// source's DataLink products, its epoch astrometry among them
+	// (catalog/gaia).
+	GaiaDataLink EndpointID = "esa.gaia.datalink"
+
 	// ESOSkyCalc is ESO's Cerro Paranal Advanced Sky Model service
 	// (skybrightness/dataset/airglow).
 	//
@@ -627,6 +632,21 @@ func defaultEndpoints() map[EndpointID]Endpoint {
 			Enabled:        true,
 			Timeout:        30 * time.Second,
 			IdempotentPost: true,
+		},
+		GaiaDataLink: {
+			ID:  GaiaDataLink,
+			URL: "https://gea.esac.esa.int/data-server/data",
+			// No mirrors: ESA's TAP service has no epoch_astrometry table,
+			// and Gaia@AIP, which lists one, serves it through its own
+			// query interface rather than this request. On 2026-12-14 one
+			// product took 24 s to 97 s to arrive, so the timeout, which
+			// bounds a whole call and its retries, is minutes.
+			Kind:        KindAPI,
+			Subsystem:   "catalog/gaia",
+			Description: "ESA Gaia archive DataLink data service",
+			ApproxSize:  200_000,
+			Enabled:     true,
+			Timeout:     5 * time.Minute,
 		},
 		MAST: {
 			ID:             MAST,
