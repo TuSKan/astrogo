@@ -657,6 +657,9 @@ func defaultEndpoints() map[EndpointID]Endpoint {
 			Enabled:     true,
 			Timeout:     5 * time.Minute,
 		},
+		// A name answers in a second, but a CAOM cone search takes from
+		// seconds to minutes: a 6-degree cone of TESS light curves took 278 s
+		// on 2026-12-16.
 		MAST: {
 			ID:             MAST,
 			URL:            "https://mast.stsci.edu/api/v0/invoke",
@@ -665,7 +668,7 @@ func defaultEndpoints() map[EndpointID]Endpoint {
 			Description:    "STScI MAST invoke API",
 			ApproxSize:     100_000,
 			Enabled:        true,
-			Timeout:        30 * time.Second,
+			Timeout:        5 * time.Minute,
 			IdempotentPost: true,
 		},
 		CelesTrak: {

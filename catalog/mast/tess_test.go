@@ -11,12 +11,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/TuSKan/astrogo/angle"
+	"github.com/TuSKan/astrogo/coord"
 	"github.com/TuSKan/astrogo/remote"
 	"github.com/TuSKan/astrogo/unit"
 )
 
 // wasp4 is WASP-4's TESS Input Catalog number.
 const wasp4 = 402026209
+
+// wasp4Position is WASP-4's position in the TESS Input Catalog.
+var wasp4Position = coord.NewICRS(angle.Deg(353.562857592931), angle.Deg(-42.06140263014))
 
 // serveFixture answers every request with the testdata file name, and keeps
 // the last request's "request" form value in asked.
@@ -91,11 +96,30 @@ func TestTESSLightCurvesOfWASP4(t *testing.T) {
 		t.Errorf("sector 28's 20-second light curve is %+v", c)
 	}
 
+	// Every one is at WASP-4's TESS Input Catalog position.
+	for _, c := range curves {
+		if !c.Position.Equal(wasp4Position) {
+			t.Errorf("sector %d's light curve is at %v, want %v", c.Sector, c.Position, wasp4Position)
+		}
+	}
+
 	// The query asks the CAOM table for the star's SPOC time series.
+	checkRequest(t, asked, "Mast.Caom.Filtered", "", map[string]string{
+		"obs_collection": "TESS", "provenance_name": "SPOC", "dataproduct_type": "timeseries", "target_name": "402026209",
+	})
+}
+
+// checkRequest checks that asked is a CAOM request of the service, for the
+// light curves' columns, with the position, empty for none, and the filters.
+func checkRequest(t *testing.T, asked, service, position string, wantFilters map[string]string) {
+	t.Helper()
+
 	var request struct {
 		Service string `json:"service"`
 		Params  struct {
-			Filters []struct {
+			Columns  string `json:"columns"`
+			Position string `json:"position"`
+			Filters  []struct {
 				Name   string   `json:"paramName"`
 				Values []string `json:"values"`
 			} `json:"filters"`
@@ -111,18 +135,22 @@ func TestTESSLightCurvesOfWASP4(t *testing.T) {
 		filters[f.Name] = strings.Join(f.Values, ",")
 	}
 
-	wantFilters := map[string]string{
-		"obs_collection": "TESS", "provenance_name": "SPOC", "dataproduct_type": "timeseries", "target_name": "402026209",
-	}
-
-	if request.Service != "Mast.Caom.Filtered" || len(filters) != len(wantFilters) {
-		t.Errorf("asked %s with %v, want Mast.Caom.Filtered with %v", request.Service, filters, wantFilters)
+	if request.Service != service || len(filters) != len(wantFilters) {
+		t.Errorf("asked %s with %v, want %s with %v", request.Service, filters, service, wantFilters)
 	}
 
 	for k, v := range wantFilters {
 		if filters[k] != v {
 			t.Errorf("filter %s = %q, want %q", k, filters[k], v)
 		}
+	}
+
+	if c := request.Params.Columns; c != "target_name,sequence_number,t_exptime,dataURL,s_ra,s_dec" {
+		t.Errorf("asked for the columns %q", c)
+	}
+
+	if request.Params.Position != position {
+		t.Errorf("asked for the position %q, want %q", request.Params.Position, position)
 	}
 }
 
@@ -189,17 +217,7 @@ func TestTESSLightCurvesOffline(t *testing.T) {
 // whole list of the star's light curves is ErrAPIError.
 func TestParseTESSLightCurvesRefusesAnInvalidAnswer(t *testing.T) {
 	row := func(target string, sector int, exposure float64, uri string) string {
-		r, err := json.Marshal(map[string]any{"target_name": target, "sequence_number": sector, "t_exptime": exposure, "dataURL": uri})
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		return string(r)
-	}
-
-	answer := func(status string, filtered int, rows ...string) string {
-		return `{"status":"` + status + `","msg":"","data":[` + strings.Join(rows, ",") +
-			`],"paging":{"rowsFiltered":` + strconv.Itoa(filtered) + `}}`
+		return tessRowJSON(t, target, sector, exposure, uri, 353.562857592931, -42.06140263014)
 	}
 
 	sector2 := "mast:TESS/product/tess2018234235059-s0002-0000000402026209-0121-s_lc.fits"
@@ -223,6 +241,9 @@ func TestParseTESSLightCurvesRefusesAnInvalidAnswer(t *testing.T) {
 		"a parent directory":   answer("COMPLETE", 1, row("402026209", 2, 120, "mast:TESS/product/../tess-s0002-0000000402026209-_lc.fits")),
 		"a Windows separator":  answer("COMPLETE", 1, row("402026209", 2, 120, `mast:TESS/product/x\tess-s0002-0000000402026209-_lc.fits`)),
 		"another star's curve": answer("COMPLETE", 1, row("402026209", 2, 120, "mast:TESS/product/tess2018234235059-s0002-0000000402026210-0121-s_lc.fits")),
+		"no position":          answer("COMPLETE", 1, tessRowJSON(t, "402026209", 2, 120, sector2, nil, -42.06140263014)),
+		"no declination":       answer("COMPLETE", 1, tessRowJSON(t, "402026209", 2, 120, sector2, 353.562857592931, nil)),
+		"beyond the pole":      answer("COMPLETE", 1, tessRowJSON(t, "402026209", 2, 120, sector2, 353.562857592931, -92.5)),
 	}
 
 	for name, body := range cases {
@@ -230,6 +251,28 @@ func TestParseTESSLightCurvesRefusesAnInvalidAnswer(t *testing.T) {
 			t.Errorf("%s: %v, %v; want ErrAPIError", name, curves, err)
 		}
 	}
+}
+
+// tessRowJSON is a CAOM answer's row, with a nil right ascension or
+// declination left null.
+func tessRowJSON(t *testing.T, target string, sector int, exposure float64, uri string, ra, dec any) string {
+	t.Helper()
+
+	r, err := json.Marshal(map[string]any{
+		"target_name": target, "sequence_number": sector, "t_exptime": exposure, "dataURL": uri, "s_ra": ra, "s_dec": dec,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(r)
+}
+
+// answer is a CAOM answer of the status, which says it filtered the number
+// of rows, holding the rows.
+func answer(status string, filtered int, rows ...string) string {
+	return `{"status":"` + status + `","msg":"","data":[` + strings.Join(rows, ",") +
+		`],"paging":{"rowsFiltered":` + strconv.Itoa(filtered) + `}}`
 }
 
 func TestPlainFileName(t *testing.T) {
