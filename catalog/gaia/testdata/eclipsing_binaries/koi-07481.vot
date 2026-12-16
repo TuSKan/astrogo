@@ -1,0 +1,126 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<VOTABLE version="1.4" xmlns="http://www.ivoa.net/xml/VOTable/v1.3" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.ivoa.net/xml/VOTable/v1.3 http://www.ivoa.net/xml/VOTable/votable-1.4.xsd">
+<RESOURCE type="results">
+
+<INFO name="JOBID" value="e0d3d12c-f926-11f1-a306-bc97e148b76b-O" ucd="meta.id;meta.query"/>
+<INFO name="JOBNAME" value=""/>
+<INFO name="QUERY_STATUS" value="OK"/>
+<INFO name="QUERY" value="SELECT TOP 100 e.source_id AS source_id, g.ra AS ra, g.dec AS dec, g.phot_g_mean_mag AS phot_g_mean_mag, e.frequency AS frequency, e.frequency_error AS frequency_error, e.reference_time AS reference_time, e.global_ranking AS global_ranking, e.derived_primary_ecl_phase AS derived_primary_ecl_phase, e.derived_primary_ecl_phase_error AS derived_primary_ecl_phase_error, e.derived_primary_ecl_duration AS derived_primary_ecl_duration, e.derived_primary_ecl_duration_error AS derived_primary_ecl_duration_error, e.derived_primary_ecl_depth AS derived_primary_ecl_depth, e.derived_primary_ecl_depth_error AS derived_primary_ecl_depth_error, e.derived_secondary_ecl_phase AS derived_secondary_ecl_phase, e.derived_secondary_ecl_phase_error AS derived_secondary_ecl_phase_error, e.derived_secondary_ecl_duration AS derived_secondary_ecl_duration, e.derived_secondary_ecl_duration_error AS derived_secondary_ecl_duration_error, e.derived_secondary_ecl_depth AS derived_secondary_ecl_depth, e.derived_secondary_ecl_depth_error AS derived_secondary_ecl_depth_error, DISTANCE(POINT(&#039;ICRS&#039;, g.ra, g.dec), POINT(&#039;ICRS&#039;, 290.39725, 50.06508999999999)) AS dist FROM gaiadr3.vari_eclipsing_binary AS e JOIN gaiadr3.gaia_source AS g ON g.source_id = e.source_id WHERE 1=CONTAINS(POINT(&#039;ICRS&#039;, g.ra, g.dec), CIRCLE(&#039;ICRS&#039;, 290.39725, 50.06508999999999, 0.0008333333333333334)) ORDER BY dist ASC" ucd="meta.query"/>
+
+<PARAM name="CITATION" ucd="meta.bib" datatype="char" arraysize="*" value="https://www.cosmos.esa.int/web/gaia-users/credits">
+<DESCRIPTION>How to cite and acknowledge Gaia:</DESCRIPTION>
+</PARAM>
+<PARAM name="RELEASE" ucd="meta.version" datatype="char" arraysize="*" value="Gaia DR3">
+<DESCRIPTION>Gaia data release</DESCRIPTION>
+</PARAM>
+<PARAM name="HELP" ucd="meta.ref.url" datatype="char" arraysize="*" value="https://www.cosmos.esa.int/web/gaia-users/archive">
+<DESCRIPTION>Tutorials, documentation, and help:</DESCRIPTION>
+</PARAM>
+<PARAM name="ISSUES" ucd="meta.ref.url" datatype="char" arraysize="*" value="https://www.cosmos.esa.int/web/gaia-users/known-issues">
+<DESCRIPTION>Known issues in the data:</DESCRIPTION>
+</PARAM>
+<PARAM name="DATA" ucd="meta.ref.url" datatype="char" arraysize="*" value="https://www.cosmos.esa.int/web/gaia/data-access">
+<DESCRIPTION>Gaia data:</DESCRIPTION>
+</PARAM>
+<PARAM name="TERMS" ucd="meta.ref.url" datatype="char" arraysize="*" value="https://www.cosmos.esa.int/web/esdc/terms-and-conditions">
+<DESCRIPTION>Terms and conditions for use of Gaia data:</DESCRIPTION>
+</PARAM>
+<PARAM name="HOME" ucd="meta.ref.url" datatype="char" arraysize="*" value="https://www.cosmos.esa.int/web/gaia">
+<DESCRIPTION>Gaia mission home:</DESCRIPTION>
+</PARAM>
+<PARAM name="PUBLISHER" ucd="meta.id;meta.curation" datatype="char" arraysize="*" value="ESA/Gaia/DPAC">
+<DESCRIPTION>Dataset publisher</DESCRIPTION>
+</PARAM>
+<PARAM name="CREATOR" ucd="meta.ref" datatype="char" arraysize="*" value="Gaia Collaboration">
+<DESCRIPTION>Dataset creator</DESCRIPTION>
+</PARAM>
+
+<COOSYS ID="GAIADR3" epoch="J2016.0" system="ICRS" />
+
+<RESOURCE>
+  <COOSYS ID="t472805-coosys-1" epoch="J2016.0" system="ICRS"/>
+</RESOURCE>
+<TABLE>
+<FIELD ID="SOURCE_ID" datatype="long" name="source_id" ucd="meta.id;meta.main">
+<DESCRIPTION>Unique source identifier</DESCRIPTION>
+</FIELD>
+<FIELD datatype="double" name="ra" ref="t472805-coosys-1" ucd="pos.eq.ra;meta.main" unit="deg" utype="stc:AstroCoords.Position3D.Value3.C1">
+<DESCRIPTION>Right ascension</DESCRIPTION>
+</FIELD>
+<FIELD datatype="double" name="dec" ref="t472805-coosys-1" ucd="pos.eq.dec;meta.main" unit="deg" utype="stc:AstroCoords.Position3D.Value3.C2">
+<DESCRIPTION>Declination</DESCRIPTION>
+</FIELD>
+<FIELD datatype="float" name="phot_g_mean_mag" ucd="phot.mag;em.opt" unit="mag">
+<DESCRIPTION>G-band mean magnitude</DESCRIPTION>
+</FIELD>
+<FIELD datatype="double" name="frequency" ucd="src.orbital" unit="d**-1">
+<DESCRIPTION>Frequency of geometric model of the eclipsing binary light curve</DESCRIPTION>
+</FIELD>
+<FIELD datatype="float" name="frequency_error" ucd="stat.error" unit="d**-1">
+<DESCRIPTION>Uncertainty of \texttt{frequency}</DESCRIPTION>
+</FIELD>
+<FIELD datatype="double" name="reference_time" ucd="time.epoch" unit="d">
+<DESCRIPTION>Reference time used for the geometric model fit</DESCRIPTION>
+</FIELD>
+<FIELD datatype="float" name="global_ranking" ucd="stat.param">
+<DESCRIPTION>Number between 0 (worst) and 1 (best)</DESCRIPTION>
+</FIELD>
+<FIELD datatype="float" name="derived_primary_ecl_phase" ucd="time.phase">
+<DESCRIPTION>Primary eclipse: phase at geometrically deepest point</DESCRIPTION>
+</FIELD>
+<FIELD datatype="float" name="derived_primary_ecl_phase_error" ucd="stat.error;time.phase">
+<DESCRIPTION>Primary eclipse: uncertainty of \texttt{derivedPrimaryEclPhase}</DESCRIPTION>
+</FIELD>
+<FIELD datatype="float" name="derived_primary_ecl_duration" ucd="time.duration">
+<DESCRIPTION>Primary eclipse: duration [phase fraction]</DESCRIPTION>
+</FIELD>
+<FIELD datatype="float" name="derived_primary_ecl_duration_error" ucd="stat.error;time.duration">
+<DESCRIPTION>Primary eclipse: uncertainty of \texttt{derivedPrimaryEclDuration}</DESCRIPTION>
+</FIELD>
+<FIELD datatype="float" name="derived_primary_ecl_depth" ucd="src.var.amplitude" unit="mag">
+<DESCRIPTION>Primary eclipse: depth</DESCRIPTION>
+</FIELD>
+<FIELD datatype="float" name="derived_primary_ecl_depth_error" ucd="stat.error;src.var.amplitude" unit="mag">
+<DESCRIPTION>Primary eclipse: uncertainty of \texttt{derivedPrimaryEclDepth}</DESCRIPTION>
+</FIELD>
+<FIELD datatype="float" name="derived_secondary_ecl_phase" ucd="time.phase">
+<DESCRIPTION>Secondary eclipse: phase at geometrically second deepest point</DESCRIPTION>
+</FIELD>
+<FIELD datatype="float" name="derived_secondary_ecl_phase_error" ucd="stat.error;time.phase">
+<DESCRIPTION>Secondary eclipse: uncertainty of \texttt{derivedSecondaryEclPhase}</DESCRIPTION>
+</FIELD>
+<FIELD datatype="float" name="derived_secondary_ecl_duration" ucd="time.duration">
+<DESCRIPTION>Secondary eclipse: duration [phase fraction]</DESCRIPTION>
+</FIELD>
+<FIELD datatype="float" name="derived_secondary_ecl_duration_error" ucd="stat.error;time.duration">
+<DESCRIPTION>Secondary eclipse: uncertainty of \texttt{derivedSecondaryEclDuration}</DESCRIPTION>
+</FIELD>
+<FIELD datatype="float" name="derived_secondary_ecl_depth" ucd="src.var.amplitude" unit="mag">
+<DESCRIPTION>Secondary eclipse: depth</DESCRIPTION>
+</FIELD>
+<FIELD datatype="float" name="derived_secondary_ecl_depth_error" ucd="stat.error;src.var.amplitude" unit="mag">
+<DESCRIPTION>Secondary eclipse: uncertainty of \texttt{derivedSecondaryEclDepth}</DESCRIPTION>
+</FIELD>
+<FIELD datatype="double" name="dist"/>
+<DATA>
+<BINARY2>
+<STREAM encoding='base64'>
+AAAAHY9x8AAB0wBAciZbN4ZN0UBJCFUG3yKiQTRxLT/cIvw6G5wvNrmQskChXNF2
+fZj/Pw3goT9AHrQ6NHKYPcaonDtTdYU9/+JfOyFx2z6BWjQ8p6jiPaMS7T2Gh8s9
+IfxbQKQOED7scC6OLd2F
+</STREAM>
+</BINARY2>
+</DATA>
+</TABLE>
+</RESOURCE>
+<RESOURCE type="meta" utype="adhoc:service" name="ancillary">
+    <DESCRIPTION>Retrieve DataLink file containing ancillary data for source</DESCRIPTION>
+    <PARAM name="standardID" datatype="char" arraysize="*" value="ivo://ivoa.net/std/DataLink#links-1.0"/>
+    <PARAM name="accessURL" datatype="char" arraysize="*" value="https://gea.esac.esa.int/data-server/datalink/links"/>
+    <PARAM name="contentType" datatype="char" arraysize="*" value="application/x-votable+xml;content=datalink"/>
+    <GROUP name="inputParams">
+        <PARAM name="ID"  datatype="long"  value="" ref="SOURCE_ID"/>
+        <PARAM name="RELEASE" datatype="char" arraysize="*" value="Gaia DR3"/>
+    </GROUP>
+</RESOURCE>
+</VOTABLE>
