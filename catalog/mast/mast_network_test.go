@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TuSKan/astrogo/angle"
+	"github.com/TuSKan/astrogo/coord"
 	"github.com/TuSKan/astrogo/internal/testutil"
 	"github.com/TuSKan/astrogo/remote"
 
@@ -106,5 +108,44 @@ func TestTESSLightCurvesNetwork(t *testing.T) {
 	// The file measured 2,004,480 bytes on 2026-12-16.
 	if info.Size() < 1<<20 {
 		t.Errorf("%s is %d bytes, too few for a sector's light curve", sector2.Name, info.Size())
+	}
+}
+
+// TestTESSLightCurvesWithinNetwork lists the TESS light curves within 0.2°
+// of WASP-4 at MAST: WASP-4's among them, at its TESS Input Catalog
+// position, and every star within the cone.
+func TestTESSLightCurvesWithinNetwork(t *testing.T) {
+	requireMast(t)
+
+	// MAST takes up to minutes to search a cone, within the endpoint's
+	// timeout.
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	defer cancel()
+
+	curves, err := TESSLightCurvesWithin(ctx, wasp4Position, angle.Deg(.2))
+	if err != nil {
+		testutil.SkipOnUpstreamFailure(t, err)
+		t.Fatalf("TESSLightCurvesWithin: %v", err)
+	}
+
+	stars := map[int64]bool{}
+	sector2 := false
+
+	for _, c := range curves {
+		stars[c.TIC] = true
+
+		if sep := coord.Separation(wasp4Position, c.Position); !(sep.Degrees() <= .2) {
+			t.Errorf("TIC %d is %v from WASP-4", c.TIC, sep)
+		}
+
+		if c.TIC == wasp4 && c.Sector == 2 && c.Exposure.Seconds() == 120 {
+			sector2 = c.Position.Equal(wasp4Position) &&
+				c.Name == "s0002/0000/0004/0202/6209/tess2018234235059-s0002-0000000402026209-0121-s_lc.fits"
+		}
+	}
+
+	// Three stars on 2026-12-16: WASP-4, TIC 144276409 and TIC 360147535.
+	if !sector2 || len(stars) < 3 {
+		t.Errorf("%d light curves of %d stars, and WASP-4's of sector 2 found: %v", len(curves), len(stars), sector2)
 	}
 }

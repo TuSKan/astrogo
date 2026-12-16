@@ -476,7 +476,7 @@ be able to break an API until 1.0 says otherwise.
 | `fits` | FITS **reading and writing**, WCS (TAN projection), mmap, Arrow export. `fits.Write` produces images (every BITPIX, signed and unsigned), binary tables and ASCII tables from Arrow batches, with HIERARCH, CONTINUE long strings, TNULL, vector columns and CHECKSUM/DATASUM |
 | `fits/fitsplan` | FITS↔plan bridge (`SiteFromFITS`, `TargetFromFITS`) |
 | `fits/kplr` | Kepler Bonus Background (KBONUS-BKG) light curves, target pixel files and pixel response functions, blended for a stamp |
-| `fits/tess` | TESS SPOC light curves, which `catalog/mast.TESSLightCurves` lists for a star and `remote.TESSTargets` serves |
+| `fits/tess` | TESS SPOC light curves, which `catalog/mast.TESSLightCurves` lists for a star, `TESSLightCurvesWithin` for a cone, and `remote.TESSTargets` serves |
 | `plan` | Observability, constraints, events, scheduling, satellite passes |
 | `skybrightness` | Spectral all-sky radiance engine (`Scene`/`Component`/`Model`/`Estimate`, all-sky ops, uncertainty, provenance) — seven components, Phases 0–5, natural sky within 0.3 mag of GAMBONS in every altitude band |
 | `timeseries` | The light curve and transit ephemeris the timeseries packages share, and running-median detrending |
