@@ -286,6 +286,15 @@ const (
 	// "kplr13.4_2011265_prf.fits". fits/kplr reads the files.
 	KeplerPRF EndpointID = "stsci.kepler.prf"
 
+	// TESSTargets is MAST's archive of the TESS Science Processing Operations
+	// Center's products for its 2-minute and 20-second targets, under
+	// directories of the sector and of the TIC, zero-padded to 16 digits, in
+	// four groups of four,
+	// "s0002/0000/0004/0202/6209/tess2018234235059-s0002-0000000402026209-0121-s_lc.fits".
+	// catalog/mast lists a star's light curves, and fits/tess reads them. A
+	// file is reused on existence, as the processing first fetched.
+	TESSTargets EndpointID = "stsci.tess.tid"
+
 	// ExoplanetArchive is the NASA Exoplanet Archive's TAP service at IPAC,
 	// whose tables hold the Kepler objects of interest and the confirmed
 	// planets.
@@ -968,6 +977,22 @@ func defaultEndpoints() map[EndpointID]Endpoint {
 			DownloadTimeout: 5 * time.Minute,
 			Mutable:         false, // versioned in the filename
 			Downloadable:    true,
+		},
+		TESSTargets: {
+			ID:              TESSTargets,
+			URL:             "https://archive.stsci.edu/missions/tess/tid/",
+			Kind:            KindFile,
+			Subsystem:       "tess",
+			Description:     "MAST's TESS SPOC light curves and target pixel files",
+			ApproxSize:      SizeVaries, // 1.8 to 2.1 MB for WASP-4's eight 2-minute light curves
+			Enabled:         true,
+			DownloadTimeout: 5 * time.Minute,
+			// SPOC reprocesses a sector under the same file name, so a
+			// cached copy is the processing first fetched, which its
+			// DATA_REL and PROCVER name: WASP-4's sector 2 light curve,
+			// named for 2018, is data release 42, of 2020.
+			Mutable:      false,
+			Downloadable: true,
 		},
 		ExoplanetArchive: {
 			ID:             ExoplanetArchive,

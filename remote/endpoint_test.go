@@ -93,6 +93,7 @@ func TestDefaultEndpointsCacheDirsMatchOnDiskLayout(t *testing.T) {
 		KBONUSBKG:          "kepler/",
 		KeplerTargetPixels: "kepler/",
 		KeplerPRF:          "kepler/",
+		TESSTargets:        "tess/",
 	}
 
 	for id, prefix := range want {

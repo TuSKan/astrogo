@@ -1,0 +1,1 @@
+{"status" : "COMPLETE","msg" : "","data":[],"fields":[{"name":"sequence_number","type":"int"},{"name":"t_exptime","type":"float"},{"name":"dataURL","type":"string"},{"name":"target_name","type":"string"}],"paging":{"page":0,"pageSize":0,"pagesFiltered":0,"rows":0,"rowsFiltered":0,"rowsTotal":0}}

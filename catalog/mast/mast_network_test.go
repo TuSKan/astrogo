@@ -4,10 +4,12 @@ package mast
 
 import (
 	"context"
+	"io/fs"
 	"testing"
 	"time"
 
 	"github.com/TuSKan/astrogo/internal/testutil"
+	"github.com/TuSKan/astrogo/remote"
 
 	"github.com/TuSKan/astrogo/catalog/resolve"
 )
@@ -54,5 +56,55 @@ func TestMastNetworkResolve(t *testing.T) {
 
 	if !targets[0].HasCoord {
 		t.Fatalf("Expected ICRS coordinates mapped properly")
+	}
+}
+
+// TestTESSLightCurvesNetwork lists WASP-4's TESS light curves at MAST and
+// finds sector 2's under remote.TESSTargets, asking the archive for its size
+// without downloading it.
+func TestTESSLightCurvesNetwork(t *testing.T) {
+	requireMast(t)
+	testutil.RequireReachable(t, "archive.stsci.edu:443")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	curves, err := TESSLightCurves(ctx, wasp4)
+	if err != nil {
+		testutil.SkipOnUpstreamFailure(t, err)
+		t.Fatalf("TESSLightCurves: %v", err)
+	}
+
+	var sector2 *TESSLightCurve
+
+	for i, c := range curves {
+		if c.Sector == 2 && c.Exposure.Seconds() == 120 {
+			sector2 = &curves[i]
+		}
+	}
+
+	if sector2 == nil {
+		t.Fatalf("no 2-minute light curve of sector 2 among %d", len(curves))
+	}
+
+	u, err := remote.URL(remote.TESSTargets)
+	if err != nil {
+		t.Fatalf("URL: %v", err)
+	}
+
+	fsys, err := remote.OpenFS(ctx, u)
+	if err != nil {
+		t.Fatalf("OpenFS(%s): %v", u, err)
+	}
+
+	info, err := fs.Stat(fsys, sector2.Name)
+	if err != nil {
+		testutil.SkipOnUpstreamFailure(t, err)
+		t.Fatalf("Stat(%s): %v", sector2.Name, err)
+	}
+
+	// The file measured 2,004,480 bytes on 2026-12-16.
+	if info.Size() < 1<<20 {
+		t.Errorf("%s is %d bytes, too few for a sector's light curve", sector2.Name, info.Size())
 	}
 }

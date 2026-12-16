@@ -2,9 +2,12 @@ package mast
 
 import (
 	"context"
+	"fmt"
+	"io/fs"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -75,5 +78,76 @@ func FuzzResolveObject(f *testing.F) {
 
 				return true
 			})
+	})
+}
+
+// FuzzTESSLightCurves serves MAST's CAOM answer from fuzzed bytes and lists
+// WASP-4's TESS light curves from it, through the decoder, the status and
+// paging checks and the row checks.
+//
+// The property: it returns and never panics, gives no light curve alongside
+// an error, and every light curve it gives is WASP-4's, in a sector and at an
+// exposure, at a valid path under the sector's directory for the star, in
+// order. The path matters most: it becomes a cache key, which a name from
+// the answer must not lead out of.
+func FuzzTESSLightCurves(f *testing.F) {
+	f.Add(`{"status":"COMPLETE","msg":"","data":[{"sequence_number":2,"t_exptime":120,` +
+		`"dataURL":"mast:TESS/product/tess2018234235059-s0002-0000000402026209-0121-s_lc.fits",` +
+		`"target_name":"402026209"}],"paging":{"rowsFiltered":1}}`)
+	f.Add(`{"status":"COMPLETE","msg":"","data":[{"sequence_number":36,"t_exptime":120,` +
+		`"dataURL":"mast:TESS/product/tess2018206190142-s0001-s0036-0000000402026209-00471_dvt.fits",` +
+		`"target_name":"402026209"}],"paging":{"rowsFiltered":1}}`)
+	f.Add(`{"status":"COMPLETE","msg":"","data":[{"sequence_number":2,"t_exptime":120,` +
+		`"dataURL":"mast:TESS/product/../tess-s0002-0000000402026209-_lc.fits","target_name":"402026209"}]}`)
+	f.Add(`{"status" : "COMPLETE","msg" : "","data":[],"paging":{"rowsFiltered":0}}`)
+	f.Add(`{"status" : "ERROR","msg" : "Request failed."}`)
+	f.Add(`{"status":"EXECUTING"}`)
+	f.Add(`{`)
+	f.Add(``)
+
+	var answer atomic.Pointer[string]
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if a := answer.Load(); a != nil {
+			_, _ = w.Write([]byte(*a))
+		}
+	}))
+	f.Cleanup(server.Close)
+
+	scope := remote.Capture(remote.MAST)
+	f.Cleanup(scope.Restore)
+
+	if err := remote.SetURL(remote.MAST, server.URL); err != nil {
+		f.Fatal(err)
+	}
+
+	f.Fuzz(func(t *testing.T, body string) {
+		answer.Store(&body)
+
+		curves, err := TESSLightCurves(context.Background(), wasp4)
+		if err != nil {
+			if curves != nil {
+				t.Errorf("TESSLightCurves gave %d light curves alongside %v", len(curves), err)
+			}
+
+			return
+		}
+
+		for i, c := range curves {
+			dir := fmt.Sprintf("s%04d/0000/0004/0202/6209/", c.Sector)
+			file, inDir := strings.CutPrefix(c.Name, dir)
+
+			if c.TIC != wasp4 || c.Sector <= 0 || !(c.Exposure > 0) || math.IsInf(c.Exposure.Seconds(), 0) {
+				t.Errorf("light curve %+v is not one of WASP-4's, in a sector at an exposure", c)
+			}
+
+			if !inDir || !fs.ValidPath(c.Name) || strings.ContainsAny(file, "/\\") || file == "." || file == ".." {
+				t.Errorf("light curve %+v is not at a file in %s", c, dir)
+			}
+
+			if i > 0 && (curves[i-1].Sector > c.Sector || curves[i-1].Sector == c.Sector && curves[i-1].Exposure > c.Exposure) {
+				t.Errorf("light curves %+v and %+v are out of order", curves[i-1], c)
+			}
+		}
 	})
 }

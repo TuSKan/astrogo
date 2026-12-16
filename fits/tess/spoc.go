@@ -7,7 +7,8 @@
 // every row as the file stores it, a missing value as NaN, and leaves to the
 // caller which rows to use and how to detrend them, as timeseries.Detrend
 // does. The caller also releases the Arrow batches of the file's tables when
-// done with the file.
+// done with the file. catalog/mast lists a star's light curves, and
+// remote.GetFile fetches each from remote.TESSTargets.
 //
 // Times are [unit.Duration] offsets from the product's Origin, its BJD_TDB
 // reference, so a light curve goes straight into the timeseries packages.

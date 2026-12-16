@@ -55,7 +55,7 @@ These packages carry targets, and `TestEveryFuzzTargetIsDocumented` holds this t
 | `catalog/fink` | `FuzzResolve` | FINK's single-object JSON and its SSOFT Parquet table, through `internal/parquetcol`, served through `httptest` |
 | `internal/parquetcol` | `FuzzReadAll` | Parquet files: FINK's SSOFT table and Gaia@AIP's aggregation answers, opened and every column decoded |
 | `internal/votable` | `FuzzRead` | SIMBAD / VizieR / Gaia / MAST TAP responses in TABLEDATA, BINARY or BINARY2, and Gaia's DataLink products |
-| `catalog/mast` | `FuzzResolveObject` | MAST's name-resolution answers, JSON or XML, served through `httptest` |
+| `catalog/mast` | `FuzzResolveObject`, `FuzzTESSLightCurves` | MAST's name-resolution answers, JSON or XML, and its CAOM answers listing a star's TESS light curves, served through `httptest` |
 | `epoch/internal/iers` | `FuzzParseFinals2000A` | the IERS bulletin |
 | `catalog/mpcorb` | `FuzzRead` | the Minor Planet Center's orbit files, MPCORB and CometEls |
 | `catalog/simbad` | `FuzzParseCSV` | SIMBAD TAP CSV answers |
