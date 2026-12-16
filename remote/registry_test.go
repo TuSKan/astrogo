@@ -184,6 +184,7 @@ func TestDownloadableEndpointsAreExactlyTheExpectedSet(t *testing.T) {
 		KBONUSBKG:             true,
 		KeplerTargetPixels:    true,
 		KeplerPRF:             true,
+		TESSTargets:           true,
 	}
 
 	for _, ep := range Endpoints() {

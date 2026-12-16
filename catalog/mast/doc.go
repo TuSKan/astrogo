@@ -2,7 +2,8 @@
 // Telescopes' name lookup, the Mast.Name.Lookup service, which relays a query
 // to NED or SIMBAD and answers with the object's position.
 //
-// It resolves names and nothing more. MAST's archive searches (CAOM
-// observations, the mission catalogs) are not implemented, and the provider
-// does not claim a cone search.
+// Of MAST's archive searches it asks one, outside the provider:
+// [TESSLightCurves] lists a star's TESS light curves from the CAOM
+// observation table, by their paths under remote.TESSTargets. The mission
+// catalogs are not searched, and the provider does not claim a cone search.
 package mast
