@@ -184,7 +184,7 @@ func redirect(t *testing.T, url string) {
 	}
 }
 
-// TestParseVOTableReportsAWebPageAsDowntime is #300 on the VOTable side.
+// TestReadVOTableReportsAWebPageAsDowntime is #300 on the VOTable side.
 //
 // #301 made the message legible — "the service answered with a web page, not a
 // VOTable" instead of an XML syntax error pointing at a parser bug that does
@@ -195,7 +195,7 @@ func redirect(t *testing.T, url string) {
 // remote.ErrNotServingData is what it can branch on, and the two cases want
 // opposite handling: an archive serving its maintenance page should be retried
 // later, a malformed VOTable should not be retried at all.
-func TestParseVOTableReportsAWebPageAsDowntime(t *testing.T) {
+func TestReadVOTableReportsAWebPageAsDowntime(t *testing.T) {
 	t.Parallel()
 
 	const page = `<!DOCTYPE html>
@@ -203,7 +203,7 @@ func TestParseVOTableReportsAWebPageAsDowntime(t *testing.T) {
 <body><h1>The archive is undergoing maintenance</h1></body></html>
 `
 
-	_, _, err := parseVOTable(strings.NewReader(page), DR3)
+	_, err := readVOTable(strings.NewReader(page))
 	if err == nil {
 		t.Fatal("a web page parsed as a VOTable without error")
 	}
@@ -219,16 +219,16 @@ func TestParseVOTableReportsAWebPageAsDowntime(t *testing.T) {
 	}
 }
 
-// TestParseVOTableDoesNotBlameTheServiceForABadDocument keeps the distinction
+// TestReadVOTableDoesNotBlameTheServiceForABadDocument keeps the distinction
 // pointing both ways: a genuinely malformed VOTable must not claim the archive
 // is down, or a caller reads it as transient and retries forever.
-func TestParseVOTableDoesNotBlameTheServiceForABadDocument(t *testing.T) {
+func TestReadVOTableDoesNotBlameTheServiceForABadDocument(t *testing.T) {
 	t.Parallel()
 
 	// Well-formed XML, recognizably a VOTable, and truncated mid-table.
 	const broken = `<?xml version="1.0"?><VOTABLE><RESOURCE><TABLE><DATA><TABLEDATA><TR><TD>1`
 
-	_, _, err := parseVOTable(strings.NewReader(broken), DR3)
+	_, err := readVOTable(strings.NewReader(broken))
 	if err == nil {
 		t.Skip("this document parsed cleanly; it is not a useful negative case")
 	}

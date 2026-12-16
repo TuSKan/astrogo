@@ -30,6 +30,33 @@ func FuzzParseResult(f *testing.F) {
 	})
 }
 
+// FuzzEclipsingBinaries holds the eclipsing-binary reader to never panicking
+// on whatever an archive answers: rows shorter than the header, numbers that
+// do not parse or are not finite, a frequency of zero, phases without a
+// reference time.
+func FuzzEclipsingBinaries(f *testing.F) {
+	f.Add("source_id,ra,dec,frequency,reference_time,derived_primary_ecl_phase,derived_secondary_ecl_duration\n" +
+		"6535499147021417344,353.47,-42.05,2.59,2148.77,0.737,0.4\n" +
+		"1,10,20,0,,NaN,1e308\n" +
+		"2,10\n")
+	f.Add(`<?xml version="1.0"?><VOTABLE><RESOURCE><TABLE>` +
+		`<FIELD name="source_id"/><FIELD name="ra"/><FIELD name="dec"/><FIELD name="frequency"/>` +
+		`<DATA><TABLEDATA><TR><TD>1</TD><TD>10.5</TD><TD>-5</TD><TD>-Inf</TD></TR></TABLEDATA></DATA>` +
+		`</TABLE></RESOURCE></VOTABLE>`)
+	f.Add("")
+
+	f.Fuzz(func(_ *testing.T, s string) {
+		t, err := readTable(strings.NewReader(s))
+		if err != nil {
+			return
+		}
+
+		for _, r := range []Release{DR3, DR4} {
+			_ = binaries(t, r)
+		}
+	})
+}
+
 // FuzzParseEpochAstrometry holds the DR4 epoch-astrometry reader to never
 // panicking or hanging on whatever ESA's DataLink service answers: a product
 // whose rows are shorter than its fields, whose arrays differ in length from

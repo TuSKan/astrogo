@@ -139,35 +139,14 @@ func (p *Provider) Search(_ context.Context, _ string) ([]resolve.Target, error)
 // position lies inside the cone. The table's position-only solutions are
 // not read, nor is its row for α Cru B, which places B at A's position.
 func (p *Provider) ConeSearch(ctx context.Context, req resolve.ConeRequest) resolve.SeqIterator[resolve.Target] {
-	limit := req.Limit
-	if limit <= 0 {
-		limit = 100
-	}
-
-	// Gaia's positions are at the release's reference epoch, J2016.0 for DR3
-	// and J2017.5 for DR4, so a moving center is sought there. DR3's was
-	// once JD 2457388.5, midnight on 2016 January 1, half a day early (#611).
-	center, err := coord.PropagateEpoch(req.Center, p.release.refEpoch())
+	c, err := p.cone(req)
 	if err != nil {
 		return func(yield func(resolve.Target, error) bool) {
-			yield(resolve.Target{}, fmt.Errorf("gaia: cone center: %w", err))
+			yield(resolve.Target{}, err)
 		}
 	}
 
-	rad := req.Radius.Degrees()
-	if math.IsNaN(rad) || math.IsInf(rad, 0) || rad < 0 {
-		return func(yield func(resolve.Target, error) bool) {
-			yield(resolve.Target{}, fmt.Errorf("gaia: %w: %g deg", resolve.ErrInvalidRadius, rad))
-		}
-	}
-
-	// Every number goes out exactly, as the shortest decimal that reads back
-	// to the same float64. It was %f, six decimals of a degree, so a radius
-	// under 1.8 mas was sent as 0, an empty cone, and cones within 3.6 mas of
-	// one another shared a cache entry (#762).
-	ra := strconv.FormatFloat(center.RA().Degrees(), 'f', -1, 64)
-	dec := strconv.FormatFloat(center.Dec().Degrees(), 'f', -1, 64)
-	radius := strconv.FormatFloat(rad, 'f', -1, 64)
+	center, ra, dec, radius, limit := c.center, c.ra, c.dec, c.radius, c.limit
 
 	// Ordered by an alias rather than by the DISTANCE expression itself, which
 	// ADQL 2.0 does not allow in ORDER BY.
@@ -320,6 +299,47 @@ func isNumber(s string) bool {
 	return err == nil
 }
 
+// cone is a cone request as a query sends it: the center moved to the
+// release's reference epoch, its coordinates and the radius in degrees, and
+// the row limit, 100 when the request sets none.
+type cone struct {
+	center          coord.ICRS
+	ra, dec, radius string
+	limit           int
+}
+
+// cone checks req and writes its cone for a query.
+func (p *Provider) cone(req resolve.ConeRequest) (cone, error) {
+	c := cone{limit: req.Limit}
+	if c.limit <= 0 {
+		c.limit = 100
+	}
+
+	// Gaia's positions are at the release's reference epoch, J2016.0 for DR3
+	// and J2017.5 for DR4, so a moving center is sought there. DR3's was
+	// once JD 2457388.5, midnight on 2016 January 1, half a day early (#611).
+	center, err := coord.PropagateEpoch(req.Center, p.release.refEpoch())
+	if err != nil {
+		return cone{}, fmt.Errorf("gaia: cone center: %w", err)
+	}
+
+	rad := req.Radius.Degrees()
+	if math.IsNaN(rad) || math.IsInf(rad, 0) || rad < 0 {
+		return cone{}, fmt.Errorf("gaia: %w: %g deg", resolve.ErrInvalidRadius, rad)
+	}
+
+	// Every number goes out exactly, as the shortest decimal that reads back
+	// to the same float64. It was %f, six decimals of a degree, so a radius
+	// under 1.8 mas was sent as 0, an empty cone, and cones within 3.6 mas of
+	// one another shared a cache entry (#762).
+	c.center = center
+	c.ra = strconv.FormatFloat(center.RA().Degrees(), 'f', -1, 64)
+	c.dec = strconv.FormatFloat(center.Dec().Degrees(), 'f', -1, 64)
+	c.radius = strconv.FormatFloat(rad, 'f', -1, 64)
+
+	return c, nil
+}
+
 // query runs adql against the archive and yields its sources, keeping the
 // answer under cacheKey unless the archive cut it. A cut answer, short of
 // the limit rows asked for, ends with resolve.ErrTruncated.
@@ -401,37 +421,60 @@ const responseFormat = "votable"
 // CSV cannot say so, and is never reported truncated. Its rows are read as
 // release r's.
 func parseResult(body io.Reader, r Release) (targets []resolve.Target, truncated bool, err error) {
+	t, err := readTable(body)
+	if err != nil {
+		return nil, false, err
+	}
+
+	targets = make([]resolve.Target, 0, len(t.rows))
+
+	for _, row := range t.rows {
+		if target, ok := targetFromRow(row, t.col, r); ok {
+			targets = append(targets, target)
+		}
+	}
+
+	return mergeRows(targets), t.truncated, nil
+}
+
+// table is an archive's answer as text, whichever serialization it came
+// in: each column's index by name, the rows, and whether the archive cut
+// the answer.
+type table struct {
+	col       map[string]int
+	rows      [][]string
+	truncated bool
+}
+
+// readTable reads an answer as [parseResult] describes, VOTable or CSV.
+func readTable(body io.Reader) (table, error) {
 	buf := bufio.NewReader(body)
 
 	for {
 		b, err := buf.Peek(1)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				return nil, false, nil
+				return table{}, nil
 			}
 
-			return nil, false, fmt.Errorf("gaia: read result: %w", err)
+			return table{}, fmt.Errorf("gaia: read result: %w", err)
 		}
 
 		// Leading whitespace belongs to neither format, so it is skipped
 		// rather than allowed to decide the answer.
 		if b[0] == ' ' || b[0] == '\n' || b[0] == '\r' || b[0] == '\t' {
 			if _, err := buf.Discard(1); err != nil {
-				return nil, false, fmt.Errorf("gaia: read result: %w", err)
+				return table{}, fmt.Errorf("gaia: read result: %w", err)
 			}
 
 			continue
 		}
 
 		if b[0] == '<' {
-			targets, truncated, err := parseVOTable(buf, r)
-
-			return mergeRows(targets), truncated, err
+			return readVOTable(buf)
 		}
 
-		targets, err := parseCSV(buf, r)
-
-		return mergeRows(targets), false, err
+		return readCSV(buf)
 	}
 }
 
@@ -489,73 +532,58 @@ func unambiguous(aliases []string) []string {
 	})
 }
 
-// parseVOTable turns a VOTable result into release r's targets, and reports
-// whether the archive said it cut them.
-func parseVOTable(body io.Reader, r Release) (targets []resolve.Target, truncated bool, err error) {
-	table, err := votable.Read(body)
+// readVOTable reads a VOTable answer.
+func readVOTable(body io.Reader) (table, error) {
+	t, err := votable.Read(body)
 	if err != nil {
 		// A web page is the archive being down, not a malformed result, and
 		// a caller has to be able to tell those apart to know whether
 		// retrying is worth anything. votable spots it; remote names it.
 		if errors.Is(err, votable.ErrNotVOTable) {
-			return nil, false, fmt.Errorf("gaia: %w: %w", remote.ErrNotServingData, err)
+			return table{}, fmt.Errorf("gaia: %w: %w", remote.ErrNotServingData, err)
 		}
 
-		return nil, false, fmt.Errorf("gaia: %w", err)
+		return table{}, fmt.Errorf("gaia: %w", err)
 	}
 
-	col := make(map[string]int, len(table.Fields))
-	for i, f := range table.Fields {
+	col := make(map[string]int, len(t.Fields))
+	for i, f := range t.Fields {
 		col[f] = i
 	}
 
-	targets = make([]resolve.Target, 0, len(table.Rows))
-
-	for _, row := range table.Rows {
-		if t, ok := targetFromRow(row, col, r); ok {
-			targets = append(targets, t)
-		}
-	}
-
-	return targets, table.Truncated, nil
+	return table{col: col, rows: t.Rows, truncated: t.Truncated}, nil
 }
 
-// parseCSV turns a CSV result into release r's targets.
-func parseCSV(body io.Reader, r Release) ([]resolve.Target, error) {
+// readCSV reads a CSV answer, which cannot say the archive cut it.
+func readCSV(body io.Reader) (table, error) {
 	reader := csv.NewReader(body)
 
 	header, err := reader.Read()
 	if err != nil {
 		if errors.Is(err, io.EOF) {
-			return nil, nil
+			return table{}, nil
 		}
 
-		return nil, fmt.Errorf("gaia: failed to read CSV header: %w", err)
+		return table{}, fmt.Errorf("gaia: failed to read CSV header: %w", err)
 	}
 
-	col := make(map[string]int)
+	t := table{col: make(map[string]int, len(header))}
 	for i, h := range header {
-		col[h] = i
+		t.col[h] = i
 	}
-
-	var targets []resolve.Target
 
 	for {
 		row, err := reader.Read()
 		if errors.Is(err, io.EOF) {
-			break
+			return t, nil
 		}
 
 		if err != nil {
-			return nil, fmt.Errorf("gaia: read CSV: %w", err)
+			return table{}, fmt.Errorf("gaia: read CSV: %w", err)
 		}
 
-		if t, ok := targetFromRow(row, col, r); ok {
-			targets = append(targets, t)
-		}
+		t.rows = append(t.rows, row)
 	}
-
-	return targets, nil
 }
 
 // targetFromRow turns one result row into a target, reporting false for a row

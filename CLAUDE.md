@@ -66,7 +66,7 @@ These packages carry targets, and `TestEveryFuzzTargetIsDocumented` holds this t
 | `skybrightness/dataset/passband` | `FuzzParse` | SVO filter profiles |
 | `skybrightness/dataset/solar` | `FuzzParse` | the solar spectrum's FITS table |
 | `skybrightness/dataset/starlight` | `FuzzLoad`, `FuzzParseHipparcos`, `FuzzParseCache` | the star map, VizieR Hipparcos answers, and the on-disk build cache |
-| `catalog/gaia` | `FuzzParseResult`, `FuzzParseEpochAstrometry` | Gaia archive answers, CSV or VOTable, and ESA's DR4 epoch-astrometry DataLink products |
+| `catalog/gaia` | `FuzzParseResult`, `FuzzEclipsingBinaries`, `FuzzParseEpochAstrometry` | Gaia archive answers, CSV or VOTable, read as sources or as eclipsing binaries, and ESA's DR4 epoch-astrometry DataLink products |
 | `catalog/vizier` | `FuzzParseCSV` | VizieR TAP CSV answers |
 | `catalog/horizons` | `FuzzParseHorizons` | Horizons text tables, cut at column offsets |
 | `catalog/openngc` | `FuzzParseOpenNGC` | the OpenNGC repository's CSVs |
