@@ -87,9 +87,10 @@ func TESSLightCurves(ctx context.Context, tic int64) ([]TESSLightCurve, error) {
 // Catalog position is within radius of center, ordered by TIC number and
 // then as [TESSLightCurves] orders one star's. A center with proper motion
 // is moved to epoch J2000 first, the catalog's. A radius that is NaN,
-// infinite or negative is [resolve.ErrInvalidRadius], and a center that is
-// not a position is [coord.ErrNotFinite] or [coord.ErrLatitudeRange], each
-// sent nowhere.
+// infinite or negative is [resolve.ErrInvalidRadius], a center that is not
+// a position is [coord.ErrNotFinite] or [coord.ErrLatitudeRange], and one
+// that SOFA cannot move to J2000 is [coord.ErrPropagationFailed], each sent
+// nowhere.
 //
 // MAST takes from seconds to minutes to search a cone, and the time does not
 // follow the cone's size. The answer is never cached, so offline it is

@@ -230,7 +230,8 @@ func position(t *testing.T, asked string) string {
 }
 
 // TestTESSLightCurvesWithinRefusesACone: a radius or center that is no
-// number is refused before anything is sent.
+// number, or a center that cannot be moved to J2000, is refused before
+// anything is sent.
 func TestTESSLightCurvesWithinRefusesACone(t *testing.T) {
 	asked := false
 
@@ -240,6 +241,10 @@ func TestTESSLightCurvesWithinRefusesACone(t *testing.T) {
 	redirect(t, srv.URL)
 
 	nan := math.NaN()
+
+	// SOFA's Pmsafe cannot move a star with a parallax of 1e300″.
+	unmovable := coord.NewICRSWithKinematics(angle.Deg(150), angle.Deg(20),
+		angle.Arcsec(.1), angle.Arcsec(.1), angle.Arcsec(1e300), 0, epoch.FromJD(2457389, epoch.TDB))
 
 	cases := []struct {
 		name   string
@@ -254,6 +259,7 @@ func TestTESSLightCurvesWithinRefusesACone(t *testing.T) {
 		{"an infinite right ascension", coord.NewICRS(angle.Deg(math.Inf(-1)), angle.Deg(0)), angle.Deg(1), coord.ErrNotFinite},
 		{"a NaN declination", coord.NewICRS(angle.Deg(0), angle.Deg(nan)), angle.Deg(1), coord.ErrNotFinite},
 		{"a declination beyond the pole", coord.NewICRS(angle.Deg(0), angle.Deg(95)), angle.Deg(1), coord.ErrLatitudeRange},
+		{"a center that cannot be moved to J2000", unmovable, angle.Deg(1), coord.ErrPropagationFailed},
 	}
 
 	for _, c := range cases {
