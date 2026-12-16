@@ -33,6 +33,16 @@ type TESSLightCurve struct {
 // name.
 const tessProduct = "mast:TESS/product/"
 
+// tessRequest is the Mast.Caom.Filtered request for the SPOC time series of
+// one star, whose TIC, an integer, fills its one verb: the four columns read
+// here, of the rows of TESS's SPOC time series for that target.
+const tessRequest = `{"service":"Mast.Caom.Filtered","format":"json","params":{` +
+	`"columns":"target_name,sequence_number,t_exptime,dataURL","filters":[` +
+	`{"paramName":"obs_collection","values":["TESS"]},` +
+	`{"paramName":"provenance_name","values":["SPOC"]},` +
+	`{"paramName":"dataproduct_type","values":["timeseries"]},` +
+	`{"paramName":"target_name","values":["%d"]}]}}`
+
 // TESSLightCurves asks MAST's CAOM observation table, through [remote.MAST],
 // for the SPOC light curves of the TESS Input Catalog star tic, ordered by
 // sector and, within one, by exposure, the shortest first. A star that TESS
@@ -42,25 +52,8 @@ const tessProduct = "mast:TESS/product/"
 // answer that MAST reports as an error or as unfinished, one cut short, or
 // one with a light curve of another star or sector is [ErrAPIError].
 func TESSLightCurves(ctx context.Context, tic int64) ([]TESSLightCurve, error) {
-	request, err := json.Marshal(map[string]any{
-		"service": "Mast.Caom.Filtered",
-		"format":  "json",
-		"params": map[string]any{
-			"columns": "target_name,sequence_number,t_exptime,dataURL",
-			"filters": []map[string]any{
-				{"paramName": "obs_collection", "values": []string{"TESS"}},
-				{"paramName": "provenance_name", "values": []string{"SPOC"}},
-				{"paramName": "dataproduct_type", "values": []string{"timeseries"}},
-				{"paramName": "target_name", "values": []string{strconv.FormatInt(tic, 10)}},
-			},
-		},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("mast: TESS light curves of TIC %d: %w", tic, err)
-	}
-
 	form := url.Values{}
-	form.Set("request", string(request))
+	form.Set("request", fmt.Sprintf(tessRequest, tic))
 
 	body, err := remote.Default().PostForm(ctx, remote.MAST, "", form)
 	if err != nil {

@@ -3,6 +3,7 @@ package mast
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -148,6 +149,22 @@ func TestTESSLightCurvesReportsMASTsError(t *testing.T) {
 	_, err := TESSLightCurves(t.Context(), wasp4)
 	if !errors.Is(err, ErrAPIError) || !strings.Contains(err.Error(), "Request failed.") {
 		t.Errorf("TESSLightCurves = %v, want ErrAPIError with MAST's message", err)
+	}
+}
+
+// TestTESSLightCurvesReportsACutBody: an answer whose body ends before the
+// length its headers declare is the read's error.
+func TestTESSLightCurvesReportsACutBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "1000")
+		_, _ = w.Write([]byte(`{"status":"COMPLETE","data":[`))
+	}))
+	t.Cleanup(srv.Close)
+
+	redirect(t, srv.URL)
+
+	if _, err := TESSLightCurves(t.Context(), wasp4); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("TESSLightCurves = %v, want io.ErrUnexpectedEOF", err)
 	}
 }
 
