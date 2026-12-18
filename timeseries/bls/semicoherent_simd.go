@@ -12,7 +12,9 @@ const foldChunk = 256
 
 // fold adds each of s's measurements to its phase bin, of n, at frequency,
 // perPhase being n: the bins are computed as many at a time as a vector holds,
-// foldChunk measurements at a time, and the measurements added in order.
+// foldChunk measurements at a time, and the measurements added in order, the
+// vector registers' upper bits cleared between, as after strongest's vectors,
+// so the scalar code after each runs at its speed.
 func (b *bins) fold(s segment, frequency, perPhase float64, n int) {
 	weight, flux := b.weight[:n], b.flux[:n]
 
@@ -22,6 +24,7 @@ func (b *bins) fold(s segment, frequency, perPhase float64, n int) {
 		hi := min(lo+foldChunk, len(s.time))
 		index := chunk[:hi-lo]
 		binIndices(s.time[lo:hi], index, frequency, perPhase, n)
+		clearUpper()
 
 		w, f := s.weight[lo:hi], s.flux[lo:hi]
 		for j, k := range index {
@@ -87,6 +90,7 @@ func strongest(lo, mid, hi, flo, fmid, fhi []float64) (float64, float64) {
 
 	bestNum.Store(nums[:lanes])
 	bestDen.Store(dens[:lanes])
+	clearUpper()
 
 	num, den := 0.0, 1.0
 	for i := range lanes {
