@@ -254,6 +254,29 @@ func TestReadBonusLightCurveWithoutOptionalKeywords(t *testing.T) {
 	}
 }
 
+// TestReadBonusLightCurveOutsideTheKIC reads the header of a light curve
+// whose star is not in the Kepler Input Catalog, as KBONUS-BKG writes it for
+// Gaia DR3 2131992151938849536 in the pixels of KIC 11338492: a blank KEPLERID,
+// and the Gaia designation in GAIAID.
+func TestReadBonusLightCurveOutsideTheKIC(t *testing.T) {
+	p := slices.Clone(primary())
+	for i := range p {
+		switch p[i][0] {
+		case "KEPLERID":
+			p[i][1] = "''"
+		case "TPFORG":
+			p[i][1] = "11338492"
+		case "GAIAID":
+			p[i][1] = "'Gaia DR3 2131992151938849536'"
+		}
+	}
+
+	lc, err := read(t, encode(t, p, fixture()[1]))
+	if err != nil || lc.KeplerID != 0 || lc.GaiaID != "Gaia DR3 2131992151938849536" || lc.OriginTarget != 11338492 || len(lc.Quarters) != 1 {
+		t.Errorf("light curve %+v, err %v: want no KIC number, the Gaia designation and origin target, and one quarter", lc, err)
+	}
+}
+
 func TestReadBonusLightCurveRefuses(t *testing.T) {
 	q1 := fixture()[1]
 	edit := func(cards [][2]string, key, value string) [][2]string {
@@ -293,6 +316,9 @@ func TestReadBonusLightCurveRefuses(t *testing.T) {
 		{"another product", edit(primary(), "HLSPID", "'TESS-SPOC'"), []table{q1}},
 		{"UTC timestamps", edit(primary(), "TIMESYS", "'UTC'"), []table{q1}},
 		{"no Kepler ID", drop(primary(), "KEPLERID"), []table{q1}},
+		{"a Kepler ID that is not a number", edit(primary(), "KEPLERID", "'KIC 5689121'"), []table{q1}},
+		{"a blank Kepler ID and no Gaia designation", drop(edit(primary(), "KEPLERID", "''"), "GAIAID"), []table{q1}},
+		{"a blank Kepler ID and a blank Gaia designation", edit(edit(primary(), "KEPLERID", "''"), "GAIAID", "' '"), []table{q1}},
 		{"no exposure time", drop(primary(), "XPOSURE"), []table{q1}},
 		{"a zero exposure time", edit(primary(), "XPOSURE", "0"), []table{q1}},
 		{"an infinite exposure time", edit(primary(), "XPOSURE", "Inf"), []table{q1}},

@@ -26,9 +26,11 @@ const bkjd = 2454833
 // star, often in another target's pixels, measured in each quarter by fitting
 // its PSF and through an aperture.
 //
-// KeplerID is KEPLERID. OriginTarget, TPFORG, is the target whose pixels hold
-// the star, 0 when the file does not say. GaiaID, GAIAID, is the star's Gaia
-// designation, "" when the file does not say, and RA and Dec, RA_OBJ and
+// KeplerID is KEPLERID, 0 for a star outside the Kepler Input Catalog, whose
+// KEPLERID the file leaves blank and whose Gaia designation names it instead.
+// OriginTarget, TPFORG, is the target whose pixels hold the star, 0 when the
+// file does not say. GaiaID, GAIAID, is the star's Gaia designation, "" when
+// the file does not say, and RA and Dec, RA_OBJ and
 // DEC_OBJ, its catalog position, nil when the file does not give it. Version,
 // ProcessingVersion and SoftwareVersion are HLSPVER, PROCVER and VERSION.
 // Exposure, XPOSURE, is each exposure's length. Origin is BJD_TDB 2454833,
@@ -77,8 +79,9 @@ type Photometry struct {
 // light curve and the aperture images, are skipped.
 //
 // It refuses with [ErrInvalidProduct] a file whose primary header does not
-// name Kepler, KBONUS-BKG and the TDB time scale, lacks KEPLERID, HLSPVER,
-// PROCVER or VERSION, or gives no positive XPOSURE, and a file with no
+// name Kepler, KBONUS-BKG and the TDB time scale, lacks KEPLERID, leaves it
+// blank without naming the star in GAIAID, lacks HLSPVER, PROCVER or VERSION,
+// or gives no positive XPOSURE, and a file with no
 // LIGHTCURVE_Qn table. It refuses a table whose QUARTER disagrees with its
 // name or repeats another's, that lacks a keyword or column read here, whose
 // TIME is not in BJD − 2454833 or whose fluxes are not in e-/s, or whose
@@ -123,6 +126,16 @@ func ReadBonusLightCurve(f *fits.File) (*BonusLightCurve, error) {
 	return lc, nil
 }
 
+// outsideKIC reports whether h is the primary header of a star outside the
+// Kepler Input Catalog: KBONUS-BKG leaves its KEPLERID blank and names it by
+// its Gaia designation in GAIAID.
+func outsideKIC(h *fits.Header) bool {
+	id, idErr := h.GetString("KEPLERID")
+	gaia, gaiaErr := h.GetString("GAIAID")
+
+	return idErr == nil && strings.TrimSpace(id) == "" && gaiaErr == nil && strings.TrimSpace(gaia) != ""
+}
+
 func (lc *BonusLightCurve) readPrimary(h *fits.Header) error {
 	for _, kv := range [][2]string{{"TELESCOP", "Kepler"}, {"HLSPID", "KBONUS-BKG"}, {"TIMESYS", "TDB"}} {
 		value, err := h.GetString(kv[0])
@@ -132,7 +145,7 @@ func (lc *BonusLightCurve) readPrimary(h *fits.Header) error {
 	}
 
 	var err error
-	if lc.KeplerID, err = h.GetInt("KEPLERID"); err != nil {
+	if lc.KeplerID, err = h.GetInt("KEPLERID"); err != nil && !outsideKIC(h) {
 		return fmt.Errorf("%w: KEPLERID: %w", ErrInvalidProduct, err)
 	}
 
