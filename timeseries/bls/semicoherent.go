@@ -46,7 +46,9 @@ const maxPhaseBins = 1 << 24
 // Semicoherent spreads the periods over up to GOMAXPROCS goroutines, and its
 // result does not depend on how many; each works in memory proportional to the
 // longest period's bins. Concurrent searches can share inputs. Semicoherent
-// neither mutates nor retains them.
+// neither mutates nor retains them. Built with GOEXPERIMENT=simd, it bins the
+// measurements and scores the boxes with the simd package's vectors, in the
+// same bins, to the same powers but for rounding.
 func Semicoherent(curve timeseries.LightCurve, grid Grid) ([][]float64, error) {
 	step, err := phaseStep(grid, 3)
 	if err != nil {
@@ -95,6 +97,7 @@ func Semicoherent(curve timeseries.LightCurve, grid Grid) ([][]float64, error) {
 // alone, so a light curve's power is the sum of its segments' searched apart.
 type segment struct {
 	time, weight, flux []float64
+	total              float64
 }
 
 // segmented splits a light curve that observations accepts into its segments,
@@ -150,7 +153,11 @@ func segmented(curve timeseries.LightCurve) ([]segment, error) {
 			return nil, fmt.Errorf("%w: unrepresentable weighted mean flux of segment %d", ErrNumericRange, label(order[lo]))
 		}
 
+		// Weights summing to one keep a box's sums, and the products scan
+		// compares, near one whatever the flux errors' scale.
+		s.total = total.weight
 		for j, i := range order[lo:hi] {
+			s.weight[j] /= s.total
 			s.flux[j] = (curve.Flux[i] - mean) * s.weight[j]
 		}
 
@@ -165,7 +172,10 @@ func segmented(curve timeseries.LightCurve) ([]segment, error) {
 // flux, and their prefix sums over two folded cycles, so that a box wrapping
 // across phase zero, and the bins outside it, are each one difference. Bins
 // holding no measurement add exactly zero, so a box or its complement holding
-// none has a weight of exactly zero.
+// none has a weight of exactly zero. The second cycle's sums are the first's
+// plus the segment's total weight and flux. The fold and the scan for the
+// strongest box are built with the simd package's vectors when the toolchain
+// has it, GOEXPERIMENT=simd, and scalar otherwise.
 type bins struct {
 	weight, flux   []float64
 	cWeight, cFlux []float64
@@ -190,20 +200,23 @@ func (b *bins) scan(segs []segment, period unit.Duration, durations []unit.Durat
 		b.widths = append(b.widths, int(math.Round(d.Days()/p*perPhase)))
 	}
 
-	for _, s := range segs {
-		clear(b.weight[:n])
-		clear(b.flux[:n])
+	// Local slices keep their bounds in registers through the loops.
+	weight, flux, cWeight, cFlux := b.weight[:n], b.flux[:n], b.cWeight[:2*n+1], b.cFlux[:2*n+1]
 
-		for j, t := range s.time {
-			phase := t * frequency
-			k := min(int((phase-math.Floor(phase))*perPhase), n-1)
-			b.weight[k] += s.weight[j]
-			b.flux[k] += s.flux[j]
+	for _, s := range segs {
+		clear(weight)
+		clear(flux)
+
+		b.fold(s, frequency, perPhase, n)
+
+		for k := range n {
+			cWeight[k+1] = cWeight[k] + weight[k]
+			cFlux[k+1] = cFlux[k] + flux[k]
 		}
 
-		for k := range 2 * n {
-			b.cWeight[k+1] = b.cWeight[k] + b.weight[k%n]
-			b.cFlux[k+1] = b.cFlux[k] + b.flux[k%n]
+		for k := range n {
+			cWeight[n+k+1] = cWeight[k+1] + cWeight[n]
+			cFlux[n+k+1] = cFlux[k+1] + cFlux[n]
 		}
 
 		for d, w := range b.widths {
@@ -211,23 +224,21 @@ func (b *bins) scan(segs []segment, period unit.Duration, durations []unit.Durat
 				continue
 			}
 
-			best := 0.0
+			// The box starting at bin k spans cWeight[k:k+w+1] and its
+			// complement cWeight[k+w:k+n+1], so the three bounds of the
+			// boxes are the prefix sums from 0, w and n, n of each. With W
+			// and F a box's weight and weighted flux, and W' and F' those of
+			// the bins outside it, the depth F'/W' − F/W is (F'W − FW')/(WW'),
+			// positive with F'W − FW', and the power ½·W·depth² is
+			// (F'W − FW')²/(2WW'²), the weights scaled back by the segment's
+			// total. strongest returns the strongest dip's (F'W − FW')² and
+			// WW'², 0 and 1 if there is none, comparing boxes by cross
+			// products with no division. A box or a complement holding no
+			// measurement has a weight and a flux of exactly zero, so
+			// F'W − FW' is zero and it is passed over.
+			num, den := strongest(cWeight[:n], cWeight[w:w+n], cWeight[n:2*n], cFlux[:n], cFlux[w:w+n], cFlux[n:2*n])
 
-			for k := range n {
-				inner := sums{b.cWeight[k+w] - b.cWeight[k], b.cFlux[k+w] - b.cFlux[k]}
-				outer := sums{b.cWeight[k+n] - b.cWeight[k+w], b.cFlux[k+n] - b.cFlux[k+w]}
-
-				if inner.weight == 0 || outer.weight == 0 {
-					continue
-				}
-
-				depth := outer.flux/outer.weight - inner.flux/inner.weight
-
-				if depth > 0 {
-					best = max(best, inner.weight*depth*depth/2)
-				}
-			}
-
+			best := s.total * (num / den) / 2
 			if !finite(best) {
 				return fmt.Errorf("%w: unrepresentable power at period %v", ErrNumericRange, period)
 			}

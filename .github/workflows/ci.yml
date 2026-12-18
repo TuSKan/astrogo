@@ -79,6 +79,18 @@ jobs:
         if: matrix.os != 'ubuntu-latest'
         run: go test -v ./...
 
+      # timeseries/bls builds its semicoherent kernel with the simd package's
+      # vectors when the toolchain has GOEXPERIMENT=simd, and scalar
+      # otherwise. The steps above build the scalar kernel alone, so these
+      # build, vet and test the vector one: AVX on the Linux and Windows
+      # runners, NEON on the macOS one.
+      - name: Vet and test the simd build
+        env:
+          GOEXPERIMENT: simd
+        run: |
+          go vet ./timeseries/...
+          go test -count=1 ./timeseries/...
+
       # The default `go test ./...` never compiles a file behind a build
       # tag, and neither does golangci-lint below, which runs untagged. On a
       # pull request the integration-tagged files run only in the
@@ -116,6 +128,15 @@ jobs:
           # iter.Seq2[T, error], which `for range` silently discards.
           version: v2.15
           args: --timeout=5m
+
+      - name: Run golangci-lint on the simd build
+        if: matrix.os == 'ubuntu-latest'
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        env:
+          GOEXPERIMENT: simd
+        with:
+          version: v2.15
+          args: --timeout=5m ./timeseries/...
 
       # examples/ is its own module (#124), so nothing above compiles it:
       # `go build ./...`, `go vet ./...` and golangci-lint all stop at the
