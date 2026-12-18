@@ -95,6 +95,7 @@ func Semicoherent(curve timeseries.LightCurve, grid Grid) ([][]float64, error) {
 // alone, so a light curve's power is the sum of its segments' searched apart.
 type segment struct {
 	time, weight, flux []float64
+	total              float64
 }
 
 // segmented splits a light curve that observations accepts into its segments,
@@ -150,7 +151,11 @@ func segmented(curve timeseries.LightCurve) ([]segment, error) {
 			return nil, fmt.Errorf("%w: unrepresentable weighted mean flux of segment %d", ErrNumericRange, label(order[lo]))
 		}
 
+		// Weights summing to one keep a box's sums, and the products scan
+		// compares, near one whatever the flux errors' scale.
+		s.total = total.weight
 		for j, i := range order[lo:hi] {
+			s.weight[j] /= s.total
 			s.flux[j] = (curve.Flux[i] - mean) * s.weight[j]
 		}
 
@@ -190,20 +195,28 @@ func (b *bins) scan(segs []segment, period unit.Duration, durations []unit.Durat
 		b.widths = append(b.widths, int(math.Round(d.Days()/p*perPhase)))
 	}
 
+	// Local slices keep their bounds in registers through the loops.
+	weight, flux, cWeight, cFlux := b.weight[:n], b.flux[:n], b.cWeight[:2*n+1], b.cFlux[:2*n+1]
+
 	for _, s := range segs {
-		clear(b.weight[:n])
-		clear(b.flux[:n])
+		clear(weight)
+		clear(flux)
 
 		for j, t := range s.time {
 			phase := t * frequency
 			k := min(int((phase-math.Floor(phase))*perPhase), n-1)
-			b.weight[k] += s.weight[j]
-			b.flux[k] += s.flux[j]
+			weight[k] += s.weight[j]
+			flux[k] += s.flux[j]
 		}
 
-		for k := range 2 * n {
-			b.cWeight[k+1] = b.cWeight[k] + b.weight[k%n]
-			b.cFlux[k+1] = b.cFlux[k] + b.flux[k%n]
+		for k := range n {
+			cWeight[k+1] = cWeight[k] + weight[k]
+			cFlux[k+1] = cFlux[k] + flux[k]
+		}
+
+		for k := range n {
+			cWeight[n+k+1] = cWeight[n+k] + weight[k]
+			cFlux[n+k+1] = cFlux[n+k] + flux[k]
 		}
 
 		for d, w := range b.widths {
@@ -211,23 +224,25 @@ func (b *bins) scan(segs []segment, period unit.Duration, durations []unit.Durat
 				continue
 			}
 
-			best := 0.0
+			// With W and F a box's weight and weighted flux, and W' and F'
+			// those of the bins outside it, the depth F'/W' − F/W is
+			// (F'W − FW')/(WW'), positive with F'W − FW', and the power
+			// ½·W·depth² is (F'W − FW')²/(2WW'²). The strongest box is
+			// found by comparing those ratios' cross products, with no
+			// division, and the weights scaled back by the segment's total.
+			// A box or a complement holding no measurement has a weight and
+			// a flux of exactly zero, so F'W − FW' is zero and it is passed
+			// over.
+			num, den := 0.0, 1.0
 
 			for k := range n {
-				inner := sums{b.cWeight[k+w] - b.cWeight[k], b.cFlux[k+w] - b.cFlux[k]}
-				outer := sums{b.cWeight[k+n] - b.cWeight[k+w], b.cFlux[k+n] - b.cFlux[k+w]}
-
-				if inner.weight == 0 || outer.weight == 0 {
-					continue
-				}
-
-				depth := outer.flux/outer.weight - inner.flux/inner.weight
-
-				if depth > 0 {
-					best = max(best, inner.weight*depth*depth/2)
+				win, wout := cWeight[k+w]-cWeight[k], cWeight[k+n]-cWeight[k+w]
+				if dip := (cFlux[k+n]-cFlux[k+w])*win - (cFlux[k+w]-cFlux[k])*wout; dip > 0 && dip*dip*den > num*(win*wout*wout) {
+					num, den = dip*dip, win*wout*wout
 				}
 			}
 
+			best := s.total * (num / den) / 2
 			if !finite(best) {
 				return fmt.Errorf("%w: unrepresentable power at period %v", ErrNumericRange, period)
 			}
