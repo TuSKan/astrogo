@@ -7,7 +7,10 @@
 // trends, as [timeseries.Detrend] does, and chooses the trial grid, which
 // [NewGrid] can build. [Peaks] ranks the trials of a search, and [Alias]
 // tells whether one peak's period is a simple ratio of another's; the caller
-// judges which candidate periods are real.
+// judges which candidate periods are real. [Semicoherent] sums the strongest
+// boxes of a light curve's segments, each folded by itself, a first pass over
+// a long light curve on a grid set by its longest segment rather than by its
+// whole span.
 //
 // The power of a box is half the χ² it removes from a constant light curve
 // when the level outside it is taken as known, ½·W·δ², with W the summed
@@ -114,7 +117,9 @@ func observations(curve timeseries.LightCurve) ([]observation, float64, error) {
 	return data, origin, nil
 }
 
-func phaseStep(grid Grid) (float64, error) {
+// phaseStep checks grid and returns the phase bin spacing of a search with
+// perShortest bins in the shortest duration.
+func phaseStep(grid Grid, perShortest float64) (float64, error) {
 	if len(grid.Periods) == 0 || len(grid.Durations) == 0 {
 		return 0, fmt.Errorf("%w: empty period or duration grid", ErrInvalidInput)
 	}
@@ -131,7 +136,7 @@ func phaseStep(grid Grid) (float64, error) {
 		return 0, fmt.Errorf("%w: every duration must be shorter than every period", ErrInvalidInput)
 	}
 
-	step := slices.Min(grid.Durations).Days() / 10
+	step := slices.Min(grid.Durations).Days() / perShortest
 	// We index two folded cycles. Each bin and its successor must be
 	// distinguishable in a float64 even on the second cycle.
 	if step == 0 || slices.Max(grid.Periods).Days()/step >= 1<<51 {
@@ -162,7 +167,7 @@ func phaseStep(grid Grid) (float64, error) {
 // measurements. Concurrent searches can share inputs. Search neither mutates
 // nor retains them.
 func Search(curve timeseries.LightCurve, grid Grid) ([]Trial, error) {
-	step, err := phaseStep(grid)
+	step, err := phaseStep(grid, 10)
 	if err != nil {
 		return nil, err
 	}
@@ -179,6 +184,29 @@ func Search(curve timeseries.LightCurve, grid Grid) ([]Trial, error) {
 
 	trials := make([]Trial, len(grid.Periods))
 
+	err = eachPeriod(len(trials), func() func(int) error {
+		o := newOrder(len(data))
+
+		return func(i int) error {
+			trial, err := o.search(data, grid.Periods[i], grid.Durations, step, origin, total, totalC)
+			trials[i] = trial
+
+			return err
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return trials, nil
+}
+
+// eachPeriod runs the n periods of a search over up to GOMAXPROCS goroutines,
+// each calling worker once for the function that searches period i in that
+// goroutine's own memory. It returns the error of the first period in index
+// order that fails: periods are handed out in index order and each one taken
+// runs to its end, so when one fails every earlier one has been searched.
+func eachPeriod(n int, worker func() func(i int) error) error {
 	var (
 		next   atomic.Int64
 		failed atomic.Bool
@@ -186,23 +214,19 @@ func Search(curve timeseries.LightCurve, grid Grid) ([]Trial, error) {
 		wg     sync.WaitGroup
 	)
 
-	first, firstErr := len(trials), error(nil)
+	first, firstErr := n, error(nil)
 
-	for range min(runtime.GOMAXPROCS(0), len(trials)) {
+	for range min(runtime.GOMAXPROCS(0), n) {
 		wg.Go(func() {
-			o := newOrder(len(data))
+			search := worker()
 
-			// Periods are handed out in index order and each one taken runs
-			// to its end, so when one fails every earlier one is searched:
-			// the error kept is the one a search in order would return.
 			for !failed.Load() {
 				i := int(next.Add(1) - 1)
-				if i >= len(trials) {
+				if i >= n {
 					return
 				}
 
-				trial, err := o.search(data, grid.Periods[i], grid.Durations, step, origin, total, totalC)
-				if err != nil {
+				if err := search(i); err != nil {
 					mu.Lock()
 					if i < first {
 						first, firstErr = i, err
@@ -212,19 +236,13 @@ func Search(curve timeseries.LightCurve, grid Grid) ([]Trial, error) {
 
 					return
 				}
-
-				trials[i] = trial
 			}
 		})
 	}
 
 	wg.Wait()
 
-	if firstErr != nil {
-		return nil, firstErr
-	}
-
-	return trials, nil
+	return firstErr
 }
 
 // box is a window on the phase grid: width bins from bin start, on either
