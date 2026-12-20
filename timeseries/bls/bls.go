@@ -303,6 +303,25 @@ func (o *order) refit(best Trial, b box, data []observation, total, totalC sums)
 	return best, nil
 }
 
+// fitPower returns the depth and power of a box holding inner below a baseline
+// of outer without computing DepthSigma (which searchWidth only needs for a
+// winning box, and refit recomputes).
+func fitPower(inner, outer sums, period unit.Duration) (depth, power float64, err error) {
+	depth = outer.flux/outer.weight - inner.flux/inner.weight
+	if !(depth > 0) {
+		return depth, 0, nil
+	}
+
+	score := (depth * math.Sqrt(inner.weight)) / math.Sqrt2
+	power = score * score
+
+	if !finite(power) {
+		return 0, 0, fmt.Errorf("%w: unrepresentable fit at period %v", ErrNumericRange, period)
+	}
+
+	return depth, power, nil
+}
+
 // fit returns the depth of a box holding inner below a baseline of outer and,
 // if the box is a dip, the depth's error and the box's power. An
 // unrepresentable error or power is an error.
@@ -631,24 +650,28 @@ func searchWidth(best *Trial, chosen *box, o *order, step, origin, requested flo
 				inner, outer = sumRange(tree, lo, hi), o.prefix[lo].plus(o.suffix[hi])
 			}
 
-			depth, sigma, power, err := fit(inner, outer, best.Period)
+			depth, power, err := fitPower(inner, outer, best.Period)
 			if err != nil {
 				return err
 			}
 
 			if depth > 0 {
-				mid := unit.Days(wrap(float64(start)*step+mid0, period))
-				if mid >= best.Period {
-					mid = 0
-				}
-
 				d := unit.Days(duration)
-				if !best.Valid || power > best.Power || (power == best.Power && (d < best.Duration || (d == best.Duration && mid < best.Midpoint))) {
-					*best = Trial{
-						Period: best.Period, Midpoint: mid, Duration: d,
-						Valid: true, Depth: depth, DepthSigma: sigma, Power: power,
+				if !best.Valid || power > best.Power || (power == best.Power && d <= best.Duration) {
+					mid := unit.Days(wrap(float64(start)*step+mid0, period))
+					if mid >= best.Period {
+						mid = 0
 					}
-					*chosen = box{start, width}
+
+					if !best.Valid || power > best.Power || (power == best.Power && (d < best.Duration || (d == best.Duration && mid < best.Midpoint))) {
+						*best = Trial{
+							Period: best.Period, Midpoint: mid, Duration: d,
+							Valid: true, Depth: depth,
+							DepthSigma: math.Hypot(1/math.Sqrt(inner.weight), 1/math.Sqrt(outer.weight)),
+							Power:      power,
+						}
+						*chosen = box{start, width}
+					}
 				}
 			}
 		}

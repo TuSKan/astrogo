@@ -436,3 +436,54 @@ func TestRefusals(t *testing.T) {
 		}
 	}
 }
+
+func TestCombineLeaveOneOutCancellationAndNaN(t *testing.T) {
+	cases := []struct {
+		name   string
+		events []Event
+	}{
+		{
+			name: "two events",
+			events: []Event{
+				{Depth: 2e-3, DepthSigma: 1e-4},
+				{Depth: 1e-3, DepthSigma: 2e-4},
+			},
+		},
+		{
+			name: "with NaN depth",
+			events: []Event{
+				{Depth: 1.0e-3, DepthSigma: 1e-4},
+				{Depth: math.NaN(), DepthSigma: 1e-4},
+				{Depth: 1.2e-3, DepthSigma: 1e-4},
+				{Depth: 0.9e-3, DepthSigma: 1e-4},
+			},
+		},
+		{
+			name: "extreme outlier cancellation fallback",
+			events: []Event{
+				{Depth: 1.0, DepthSigma: 1e-3},
+				{Depth: 1.000e-3, DepthSigma: 1e-3},
+				{Depth: 1.001e-3, DepthSigma: 1e-3},
+				{Depth: 0.999e-3, DepthSigma: 1e-3},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		got := Combine(tc.events)
+		if got == nil || got.MinLeaveOneOutSNR == nil {
+			t.Fatalf("%s: MinLeaveOneOutSNR is nil", tc.name)
+		}
+
+		want := math.Inf(1)
+
+		for j := range tc.events {
+			d, white, cluster := weightedDepth(slices.Delete(slices.Clone(tc.events), j, j+1))
+			want = min(want, d/max(white, cluster))
+		}
+
+		if math.Abs(*got.MinLeaveOneOutSNR-want) > 1e-13*math.Abs(want) {
+			t.Errorf("%s: MinLeaveOneOutSNR = %.16g, want %.16g", tc.name, *got.MinLeaveOneOutSNR, want)
+		}
+	}
+}

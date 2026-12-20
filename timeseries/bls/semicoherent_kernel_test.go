@@ -36,8 +36,8 @@ func TestFoldBinsEachMeasurementByItsPhase(t *testing.T) {
 			}
 
 			for k := range n {
-				if b.weight[k] != weight[k] || b.flux[k] != flux[k] {
-					t.Fatalf("%d rows, period %v: bin %d holds %v and %v, want %v and %v", rows, p, k, b.weight[k], b.flux[k], weight[k], flux[k])
+				if b.wf[k].weight != weight[k] || b.wf[k].flux != flux[k] {
+					t.Fatalf("%d rows, period %v: bin %d holds %v and %v, want %v and %v", rows, p, k, b.wf[k].weight, b.wf[k].flux, weight[k], flux[k])
 				}
 			}
 		}
@@ -85,7 +85,7 @@ func TestStrongestIsTheMostPowerfulDip(t *testing.T) {
 				}
 			}
 
-			num, den := strongest(cWeight[:n], cWeight[w:w+n], cWeight[n:2*n], cFlux[:n], cFlux[w:w+n], cFlux[n:2*n])
+			num, den := strongest(cWeight[:n+1], cFlux[:n+1], w)
 			if got := num / den; math.Abs(got-want) > 1e-12*want {
 				t.Fatalf("%d bins, boxes of %d: W·depth² %v, want %v", n, w, got, want)
 			}

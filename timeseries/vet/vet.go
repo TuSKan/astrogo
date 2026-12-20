@@ -162,17 +162,125 @@ func Combine(events []Event) *Combined {
 	}
 
 	if len(events) > 1 {
-		lowest := math.Inf(1)
-
-		for j := range events {
-			d, white, cluster := weightedDepth(slices.Delete(slices.Clone(events), j, j+1))
-			lowest = min(lowest, d/max(white, cluster))
-		}
-
+		lowest := minLeaveOneOutSNR(events)
 		c.MinLeaveOneOutSNR = &lowest
 	}
 
 	return &c
+}
+
+// minLeaveOneOutSNR computes the lowest combined SNR when any single event is
+// omitted, in O(n) time without per-event slice cloning. Prefix and suffix sums
+// avoid weight cancellation; the rare event whose omission removes more than
+// half of the anchored spread falls back to a direct zero-allocation pass.
+func minLeaveOneOutSNR(events []Event) float64 {
+	n := len(events)
+	if n == 2 {
+		return min(events[1].Depth/events[1].DepthSigma, events[0].Depth/events[0].DepthSigma)
+	}
+
+	w := make([]float64, n)
+	prefW := make([]float64, n+1)
+	prefWD := make([]float64, n+1)
+	heaviest := 0
+
+	for i, e := range events {
+		if !math.IsNaN(e.Depth) && !math.IsNaN(e.DepthSigma) {
+			wi := 1 / (e.DepthSigma * e.DepthSigma)
+			w[i] = wi
+			prefW[i+1] = prefW[i] + wi
+			prefWD[i+1] = prefWD[i] + wi*e.Depth
+
+			if wi > w[heaviest] {
+				heaviest = i
+			}
+		} else {
+			prefW[i+1] = prefW[i]
+			prefWD[i+1] = prefWD[i]
+		}
+	}
+
+	suffW := make([]float64, n+1)
+	suffWD := make([]float64, n+1)
+
+	for i := n - 1; i >= 0; i-- {
+		suffW[i] = suffW[i+1] + w[i]
+		if w[i] > 0 {
+			suffWD[i] = suffWD[i+1] + w[i]*events[i].Depth
+		} else {
+			suffWD[i] = suffWD[i+1]
+		}
+	}
+
+	anchorSW := prefW[heaviest] + suffW[heaviest+1]
+	anchor := (prefWD[heaviest] + suffWD[heaviest+1]) / anchorSW
+
+	prefC := make([]float64, n+1)
+	prefB := make([]float64, n+1)
+	prefA := make([]float64, n+1)
+
+	for i, e := range events {
+		wi := w[i]
+		if wi > 0 {
+			w2 := wi * wi
+			delta := e.Depth - anchor
+			prefC[i+1] = prefC[i] + w2
+			prefB[i+1] = prefB[i] + w2*delta
+			prefA[i+1] = prefA[i] + w2*delta*delta
+		} else {
+			prefC[i+1], prefB[i+1], prefA[i+1] = prefC[i], prefB[i], prefA[i]
+		}
+	}
+
+	suffC := make([]float64, n+1)
+	suffB := make([]float64, n+1)
+	suffA := make([]float64, n+1)
+
+	for i := n - 1; i >= 0; i-- {
+		wi := w[i]
+		if wi > 0 {
+			w2 := wi * wi
+			delta := events[i].Depth - anchor
+			suffC[i] = suffC[i+1] + w2
+			suffB[i] = suffB[i+1] + w2*delta
+			suffA[i] = suffA[i+1] + w2*delta*delta
+		} else {
+			suffC[i], suffB[i], suffA[i] = suffC[i+1], suffB[i+1], suffA[i+1]
+		}
+	}
+
+	scale := float64(n-1) / float64(n-2)
+	lowest := math.Inf(1)
+
+	for j := range n {
+		swJ := prefW[j] + suffW[j+1]
+		meanJ := (prefWD[j] + suffWD[j+1]) / swJ
+		white := math.Sqrt(1 / swJ)
+
+		aJ := prefA[j] + suffA[j+1]
+		bJ := prefB[j] + suffB[j+1]
+		cJ := prefC[j] + suffC[j+1]
+		shift := meanJ - anchor
+		numJ := aJ - 2*shift*bJ + shift*shift*cJ
+
+		var spread float64
+
+		if numJ < .5*aJ {
+			for i, e := range events {
+				if i != j && w[i] > 0 {
+					a := (e.Depth - meanJ) * w[i] / swJ
+					spread += a * a
+				}
+			}
+		} else {
+			spread = max(0, numJ) / (swJ * swJ)
+		}
+
+		cluster := math.Sqrt(spread * scale)
+		lowest = min(lowest, meanJ/max(white, cluster))
+	}
+
+	return lowest
 }
 
 // Vet measures the light curve at the ephemeris: the events [Events] fits,
@@ -268,12 +376,10 @@ func events(lc timeseries.LightCurve, exposure unit.Duration, e timeseries.Ephem
 	var cycles []int
 
 	for _, t := range times {
-		if n := e.Cycle(t); !slices.Contains(cycles, n) {
+		if n := e.Cycle(t); len(cycles) == 0 || cycles[len(cycles)-1] != n {
 			cycles = append(cycles, n)
 		}
 	}
-
-	slices.Sort(cycles)
 
 	var out []Event
 
