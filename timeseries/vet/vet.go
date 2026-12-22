@@ -134,14 +134,20 @@ func Events(lc timeseries.LightCurve, exposure unit.Duration, e timeseries.Ephem
 
 // Combine combines the events by inverse variance, as [Combined] describes.
 // It returns nil for no events, and its result is undefined for an event
-// whose DepthSigma is not positive and finite, which [Events] never returns.
+// whose DepthSigma is not positive and finite, which [Events] never returns,
+// and for depths whose differences are too large to square.
 func Combine(events []Event) *Combined {
 	if len(events) == 0 {
 		return nil
 	}
 
+	depths, sigmas := make([]float64, len(events)), make([]float64, len(events))
+	for i, e := range events {
+		depths[i], sigmas[i] = e.Depth, e.DepthSigma
+	}
+
 	c := Combined{Events: len(events)}
-	c.Depth, c.WhiteSigma, c.ClusterSigma = weightedDepth(events)
+	c.Depth, c.WhiteSigma, c.ClusterSigma = boxfit.Combine(depths, sigmas, len(events))
 	c.Sigma = max(c.WhiteSigma, c.ClusterSigma)
 	c.SNR = c.Depth / c.Sigma
 
@@ -162,13 +168,7 @@ func Combine(events []Event) *Combined {
 	}
 
 	if len(events) > 1 {
-		lowest := math.Inf(1)
-
-		for j := range events {
-			d, white, cluster := weightedDepth(slices.Delete(slices.Clone(events), j, j+1))
-			lowest = min(lowest, d/max(white, cluster))
-		}
-
+		lowest := slices.Min(boxfit.WithoutOne(depths, sigmas))
 		c.MinLeaveOneOutSNR = &lowest
 	}
 
@@ -268,12 +268,10 @@ func events(lc timeseries.LightCurve, exposure unit.Duration, e timeseries.Ephem
 	var cycles []int
 
 	for _, t := range times {
-		if n := e.Cycle(t); !slices.Contains(cycles, n) {
+		if n := e.Cycle(t); len(cycles) == 0 || cycles[len(cycles)-1] != n {
 			cycles = append(cycles, n)
 		}
 	}
-
-	slices.Sort(cycles)
 
 	var out []Event
 
@@ -388,17 +386,6 @@ func fit(lc timeseries.LightCurve, rows []int, exposure, center, duration, windo
 	ev.Depth, ev.DepthSigma, ev.Inflation, ok = boxfit.Depth(x, box, flux, sigma, ev.NoiseFloor, float64(window))
 
 	return ev, ok
-}
-
-// weightedDepth is the inverse-variance mean of the events' depths, its formal
-// error and its cluster-robust error, which for one event is the formal one.
-func weightedDepth(events []Event) (depth, white, cluster float64) {
-	depths, sigmas := make([]float64, len(events)), make([]float64, len(events))
-	for i, e := range events {
-		depths[i], sigmas[i] = e.Depth, e.DepthSigma
-	}
-
-	return boxfit.Combine(depths, sigmas, len(events))
 }
 
 // cycleParity keeps the events of odd cycles for parity 1 and even ones for 0.

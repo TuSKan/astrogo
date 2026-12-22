@@ -14,6 +14,10 @@ import (
 // which each of its goroutines holds in memory.
 const maxPhaseBins = 1 << 24
 
+// maxPhase bounds the size of a phase in cycles. From there on a float64 holds
+// one to no better than half a cycle, which says nothing of its bin.
+const maxPhase = 1 << 51
+
 // Semicoherent returns, for each period of grid in input order, a power at each
 // of its durations in order: the sum over the light curve's segments of the
 // power of the strongest box of that duration in the segment alone, each
@@ -34,21 +38,25 @@ const maxPhaseBins = 1 << 24
 // depth δ > 0 holding inverse variance W, against the weighted mean of the
 // segment's measurements outside it. A segment adds the power of its strongest
 // such box, or none if no box holds a dip: a box holding none or all of its
-// measurements has no depth.
+// measurements, or of their weight to float64's precision, has no depth.
 //
 // The light curve's times, fluxes and errors are as Search requires, and
 // Segments nil or one label per measurement; the measurements may come in any
 // order, and each segment's are summed in time order, those at the same time in
 // input order. The grid is as Search requires, and its longest period must need
-// at most 2²⁴ bins. Otherwise the error wraps [ErrInvalidInput]; a segment's
-// mean flux or a power that float64 cannot represent wraps [ErrNumericRange],
-// and a power's error is the first failing period's, in grid order.
+// at most 2²⁴ bins. Otherwise the error is Search's, or wraps [ErrInvalidInput]
+// for the labels and the bins. A segment's mean flux or a power that float64
+// cannot represent, or a time 2⁵¹ or more of the shortest period away, wraps
+// [ErrNumericRange], and a power's error is the first failing period's, in grid
+// order.
 // Semicoherent spreads the periods over up to GOMAXPROCS goroutines, and its
 // result does not depend on how many; each works in memory proportional to the
 // longest period's bins. Concurrent searches can share inputs. Semicoherent
 // neither mutates nor retains them. Built with GOEXPERIMENT=simd, it bins the
-// measurements and scores the boxes with the simd package's vectors, in the
-// same bins, to the same powers but for rounding.
+// measurements and scores the boxes with vectors, in the same bins, to the same
+// powers but for rounding: on amd64 those of AVX-512 or AVX2, if the processor
+// has them and whatever GODEBUG's simd setting, and elsewhere the simd
+// package's, unless it only emulates them.
 func Semicoherent(curve timeseries.LightCurve, grid Grid) ([][]float64, error) {
 	step, err := phaseStep(grid, 3)
 	if err != nil {
@@ -69,6 +77,16 @@ func Semicoherent(curve timeseries.LightCurve, grid Grid) ([][]float64, error) {
 		return nil, err
 	}
 
+	shortest := slices.Min(grid.Periods)
+
+	for _, s := range segs {
+		for _, t := range []float64{s.time[0], s.time[len(s.time)-1]} {
+			if !(math.Abs(t*(1/shortest.Days())) < maxPhase) {
+				return nil, fmt.Errorf("%w: a time is too many cycles away to have a phase at period %v", ErrNumericRange, shortest)
+			}
+		}
+	}
+
 	nd := len(grid.Durations)
 	flat := make([]float64, len(grid.Periods)*nd)
 
@@ -78,7 +96,7 @@ func Semicoherent(curve timeseries.LightCurve, grid Grid) ([][]float64, error) {
 	}
 
 	err = eachPeriod(len(power), func() func(int) error {
-		b := newBins(longest)
+		b := newBins(kernels()[0], longest)
 
 		return func(i int) error {
 			return b.scan(segs, grid.Periods[i], grid.Durations, step, power[i])
@@ -168,24 +186,25 @@ func segmented(curve timeseries.LightCurve) ([]segment, error) {
 	return segs, nil
 }
 
-// bins holds one period's phase bins: each bin's summed weight and weighted
-// flux, and their prefix sums over two folded cycles, so that a box wrapping
-// across phase zero, and the bins outside it, are each one difference. Bins
-// holding no measurement add exactly zero, so a box or its complement holding
-// none has a weight of exactly zero. The second cycle's sums are the first's
-// plus the segment's total weight and flux. The fold and the scan for the
-// strongest box are built with the simd package's vectors when the toolchain
-// has it, GOEXPERIMENT=simd, and scalar otherwise.
+// bins holds one period's phase bins: each bin's interleaved summed weight and
+// weighted flux, and their single-cycle prefix sums. Non-wrapping boxes
+// subtract prefix sums directly; wrapping boxes subtract their contiguous
+// complement, so a box or its complement holding no measurement has a weight
+// of exactly zero. index is for kernel's fold, of its chunk.
 type bins struct {
-	weight, flux   []float64
+	kernel         kernel
+	index          []int32
+	wf             []sums
 	cWeight, cFlux []float64
 	widths         []int
 }
 
-func newBins(n int) bins {
-	return bins{
-		weight: make([]float64, n), flux: make([]float64, n),
-		cWeight: make([]float64, 2*n+1), cFlux: make([]float64, 2*n+1),
+func newBins(k kernel, n int) *bins {
+	return &bins{
+		kernel:  k,
+		index:   make([]int32, k.chunk),
+		wf:      make([]sums, n),
+		cWeight: make([]float64, n+1), cFlux: make([]float64, n+1),
 	}
 }
 
@@ -201,22 +220,16 @@ func (b *bins) scan(segs []segment, period unit.Duration, durations []unit.Durat
 	}
 
 	// Local slices keep their bounds in registers through the loops.
-	weight, flux, cWeight, cFlux := b.weight[:n], b.flux[:n], b.cWeight[:2*n+1], b.cFlux[:2*n+1]
+	wf, cWeight, cFlux := b.wf[:n], b.cWeight[:n+1], b.cFlux[:n+1]
 
 	for _, s := range segs {
-		clear(weight)
-		clear(flux)
+		clear(wf)
 
-		b.fold(s, frequency, perPhase, n)
-
-		for k := range n {
-			cWeight[k+1] = cWeight[k] + weight[k]
-			cFlux[k+1] = cFlux[k] + flux[k]
-		}
+		b.kernel.fold(b, s, frequency, n)
 
 		for k := range n {
-			cWeight[n+k+1] = cWeight[k+1] + cWeight[n]
-			cFlux[n+k+1] = cFlux[k+1] + cFlux[n]
+			cWeight[k+1] = cWeight[k] + wf[k].weight
+			cFlux[k+1] = cFlux[k] + wf[k].flux
 		}
 
 		for d, w := range b.widths {
@@ -224,19 +237,16 @@ func (b *bins) scan(segs []segment, period unit.Duration, durations []unit.Durat
 				continue
 			}
 
-			// The box starting at bin k spans cWeight[k:k+w+1] and its
-			// complement cWeight[k+w:k+n+1], so the three bounds of the
-			// boxes are the prefix sums from 0, w and n, n of each. With W
-			// and F a box's weight and weighted flux, and W' and F' those of
-			// the bins outside it, the depth F'/W' − F/W is (F'W − FW')/(WW'),
-			// positive with F'W − FW', and the power ½·W·depth² is
-			// (F'W − FW')²/(2WW'²), the weights scaled back by the segment's
-			// total. strongest returns the strongest dip's (F'W − FW')² and
-			// WW'², 0 and 1 if there is none, comparing boxes by cross
-			// products with no division. A box or a complement holding no
-			// measurement has a weight and a flux of exactly zero, so
-			// F'W − FW' is zero and it is passed over.
-			num, den := strongest(cWeight[:n], cWeight[w:w+n], cWeight[n:2*n], cFlux[:n], cFlux[w:w+n], cFlux[n:2*n])
+			// With W and F a box's weight and weighted flux, and W' and F'
+			// those of the bins outside it, the depth F'/W' − F/W is
+			// (F'W − FW')/(WW'), positive with F'W − FW', and the power
+			// ½·W·depth² is (F'W − FW')²/(2WW'²), the weights scaled back by
+			// the segment's total. strongest returns the strongest dip's
+			// (F'W − FW')² and WW'², 0 and 1 if there is none, comparing boxes
+			// by cross products with no division. A box or a complement
+			// holding no measurement has a weight of zero, so WW'² is zero and
+			// it is passed over.
+			num, den := b.kernel.strongest(cWeight, cFlux, w)
 
 			best := s.total * (num / den) / 2
 			if !finite(best) {
