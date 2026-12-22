@@ -93,6 +93,12 @@ const goldenTol = 1e-12
 // moonlight by 0.81, and the totals by at most 1.3e-4 relative. The Rayleigh
 // optical depth is Bodhaine et al.'s (1999) now, 0.7 per cent below the
 // power law it replaced at 550 nm and 4 per cent above it at 330 nm.
+//
+// The Sun's selenographic longitude with its own sign, positive before full
+// Moon, moved Observatory's moonlight rows by 0.41 per cent, and its totals
+// with them; no other row moved. The Moon here is just past full, where the
+// phase angle's sign had made it too bright, by the little that sign is worth
+// 3 degrees from full.
 func presetGoldenScene(tb testing.TB, p skybrightness.Preset) *skybrightness.Scene {
 	tb.Helper()
 
@@ -374,36 +380,36 @@ var observatoryGolden = []goldenRow{
 	{90, skybrightness.Extragalactic, 1.2565010926711747e-11},
 	{90, skybrightness.Zodiacal, 1.6932351524220631e-09},
 	{90, skybrightness.AirglowContinuum, 2.6468258597986148e-09},
-	{90, skybrightness.Moonlight, 1.1774095176857304e-07},
+	{90, skybrightness.Moonlight, 1.1726276942381449e-07},
 	{90, skybrightness.Artificial, 8.4719605297296167e-08},
-	{90, totalSurfaceBrightness, 17.192459379727179},
+	{90, totalSurfaceBrightness, 17.195240241779029},
 
 	{60, skybrightness.Starlight, 1.0062414465784372e-09},
 	{60, skybrightness.DiffuseGalactic, 4.3465884916811611e-11},
 	{60, skybrightness.Extragalactic, 1.2560383201151721e-11},
 	{60, skybrightness.Zodiacal, 1.7408272725450291e-09},
 	{60, skybrightness.AirglowContinuum, 3.0331446089703345e-09},
-	{60, skybrightness.Moonlight, 1.0267252168022948e-07},
+	{60, skybrightness.Moonlight, 1.022555597893429e-07},
 	{60, skybrightness.Artificial, 1.1758632803258909e-07},
-	{60, totalSurfaceBrightness, 17.10011396952072},
+	{60, totalSurfaceBrightness, 17.102349976144499},
 
 	{30, skybrightness.Starlight, 1.0023751568576856e-09},
 	{30, skybrightness.DiffuseGalactic, 4.3298875592529957e-11},
 	{30, skybrightness.Extragalactic, 1.2512122338289786e-11},
 	{30, skybrightness.Zodiacal, 1.0932488498874441e-09},
 	{30, skybrightness.AirglowContinuum, 4.924201610094471e-09},
-	{30, skybrightness.Moonlight, 8.6076641501968366e-08},
+	{30, skybrightness.Moonlight, 8.572712082694733e-08},
 	{30, skybrightness.Artificial, 2.6080072391243097e-07},
-	{30, totalSurfaceBrightness, 16.61466013600166},
+	{30, totalSurfaceBrightness, 16.615867994196662},
 
 	{10, skybrightness.Starlight, 9.671998615786218e-10},
 	{10, skybrightness.DiffuseGalactic, 4.1779433770973605e-11},
 	{10, skybrightness.Extragalactic, 1.2073047611820291e-11},
 	{10, skybrightness.Zodiacal, 9.1719147377536496e-10},
 	{10, skybrightness.AirglowContinuum, 9.2301364630354105e-09},
-	{10, skybrightness.Moonlight, 1.5073066027961369e-07},
+	{10, skybrightness.Moonlight, 1.5011856904951029e-07},
 	{10, skybrightness.Artificial, 7.8275133537989355e-07},
-	{10, totalSurfaceBrightness, 15.553576770237289},
+	{10, totalSurfaceBrightness, 15.554362987472},
 }
 
 // checkPresetGolden compares one preset against its own locked table.

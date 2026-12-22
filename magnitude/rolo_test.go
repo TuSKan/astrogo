@@ -67,7 +67,7 @@ func TestROLOReflectanceEquation10(t *testing.T) {
 
 	const (
 		gDeg = 30.0
-		pDeg = -25.0 // solar longitude, waxing
+		pDeg = -25.0 // solar longitude, waning
 		tDeg = 1.2   // libration latitude
 		lDeg = -3.4  // libration longitude
 	)
@@ -256,25 +256,46 @@ func TestROLOReflectanceMatchesKnownGeometricAlbedo(t *testing.T) {
 // The whole reason the model carries a solar longitude separate from the
 // phase angle is that the two hemispheres differ; a model symmetric in phase
 // would return identical values here.
+//
+// Which one is brighter fixes the longitude's sign. The measurements are Kieffer
+// & Stone's own at 555 nm, read off Figure 6, where the phase angle is written
+// negative before full Moon. The figure joins each measurement to the authors'
+// fit by a vertical line without saying which end is which; the measurements
+// are taken as the end that scatters more, and the other end decides the same
+// way. Each value is the local fit to the measurements within 4 degrees of the
+// phase angle, which scatter about it by 0.7 to 1.8 per cent. Eq. 10 follows
+// them to 1.5 per cent with the Sun's longitude positive before full Moon. With
+// the opposite sign it misses by 4 to 14.
 func TestROLOReflectanceWaxingWaningAsymmetry(t *testing.T) {
 	t.Parallel()
 
-	const band = 12
+	const (
+		band      = 11 // 553.8 nm
+		tolerance = 0.025
+	)
 
-	waxing := reflectanceAt(t, magnitude.ROLOGeometry{
-		PhaseAngle: angle.Deg(45), SolarLongitude: angle.Deg(-45),
-	})[band]
+	for _, c := range []struct{ phase, waxing, waning float64 }{
+		{30, 0.05529, 0.05252},
+		{45, 0.03879, 0.03627},
+		{60, 0.02659, 0.02422},
+		{75, 0.01788, 0.01579},
+		{90, 0.01108, 0.00966},
+	} {
+		waxing := reflectanceAt(t, magnitude.ROLOGeometry{
+			PhaseAngle: angle.Deg(c.phase), SolarLongitude: angle.Deg(c.phase),
+		})[band]
 
-	waning := reflectanceAt(t, magnitude.ROLOGeometry{
-		PhaseAngle: angle.Deg(45), SolarLongitude: angle.Deg(45),
-	})[band]
+		waning := reflectanceAt(t, magnitude.ROLOGeometry{
+			PhaseAngle: angle.Deg(c.phase), SolarLongitude: angle.Deg(-c.phase),
+		})[band]
 
-	if waxing == waning {
-		t.Fatal("waxing and waning give identical reflectance: the solar-longitude terms are inert")
-	}
+		if rel := waxing/c.waxing - 1; math.Abs(rel) > tolerance {
+			t.Errorf("phase %v before full Moon: A = %.5f, measured %.5f (%+.1f%%)", c.phase, waxing, c.waxing, 100*rel)
+		}
 
-	if rel := math.Abs(waxing-waning) / waning; rel < 0.01 || rel > 0.5 {
-		t.Errorf("waxing/waning difference is %.1f%%, expected a few per cent to tens of per cent", rel*100)
+		if rel := waning/c.waning - 1; math.Abs(rel) > tolerance {
+			t.Errorf("phase %v after full Moon: A = %.5f, measured %.5f (%+.1f%%)", c.phase, waning, c.waning, 100*rel)
+		}
 	}
 }
 

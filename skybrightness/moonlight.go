@@ -297,8 +297,9 @@ const (
 // 603 nm. Jones et al. (2013), A&A 560, A91, the moonlight model in ESO's
 // sky model, divide the albedo at every wavelength by 0.87, "since there is
 // no information about the wavelength dependence for this correction", and
-// so does this (#938). Against Krisciunas & Schaefer (1991)'s measured
-// moonlit sky it is worth 0.15 mag, half of what the component read faint.
+// so does this (#938). It is worth 0.15 mag: against Krisciunas & Schaefer
+// (1991)'s measured moonlit sky the component reads 0.19 mag faint with it and
+// would read 0.34 without.
 const roloVelikodskyScale = 0.87
 
 // moonlightRelativeUncertainty combines the two terms in quadrature at one
@@ -347,8 +348,10 @@ func (m *ScatteredMoonlight) Provenance() Provenance {
 				"a radiative-transfer solution.",
 			"Selenographic libration angles are not supplied, costing at most " +
 				"0.03 in ln A by Kieffer & Stone Table 5's own accounting.",
-			"The selenographic longitude of the Sun is taken as the signed phase " +
-				"angle, exact to the Sun's excursion from the lunar equator.",
+			"The selenographic longitude of the Sun is taken as the phase angle " +
+				"from the Earth's center, positive before full Moon. That leaves out " +
+				"the libration and the Sun's latitude on the Moon: under 0.01 in ln A " +
+				"at 554 nm, and up to 0.035 in the near infrared.",
 			"ROLO is defined at 32 discrete bands; values between them are a " +
 				"linear interpolation and are not reliable across the telluric " +
 				"water bands near 943 and 1400 nm.",
@@ -363,7 +366,7 @@ func (m *ScatteredMoonlight) Provenance() Provenance {
 			"wavelength, as Jones et al. (2013) do. The solar spectrum the caller " +
 			"supplies carries its own uncertainty, which is not included. Measured " +
 			"against Krisciunas & Schaefer (1991) Table 1, ten moonlit-sky V " +
-			"measurements at Mauna Kea, the component reads 0.13 mag faint on " +
+			"measurements at Mauna Kea, the component reads 0.19 mag faint on " +
 			"average in V with the CALSPEC solar spectrum, within that budget " +
 			"(#938).",
 	}
@@ -522,28 +525,34 @@ func phaseAngleAt(moon, sun, observer vector.Vec3) angle.Angle {
 }
 
 // solarSelenographicLongitude returns the selenographic longitude of the
-// Sun, signed negative before full Moon after Kieffer & Stone (2005).
+// Sun, east positive: positive before full Moon, when the Sun lights the
+// Moon's eastern half, and negative after.
 //
-// This is a geometric identity rather than an approximation of one. The
-// Moon's prime meridian is defined by the mean sub-Earth point, so the
-// selenographic longitude of the Sun is the angle at the Moon between the
-// directions to the Earth and to the Sun — which is the phase angle. The
-// only departures are the Sun's small excursion from the lunar equator,
-// under 1.5 degrees, and libration in longitude, which Eq. 10 already
-// carries as its own separate c2 and c4 terms.
+// Its size is taken as phase, the phase angle from the Earth's center. The
+// Moon's prime meridian is the mean sub-Earth point, so the two differ by the
+// libration in longitude, up to 8 degrees, and near full Moon by the latitudes
+// too, the libration's and the Sun's. That is worth under 0.01 in ln A at
+// 554 nm, and up to 0.035 in the near infrared at the crescent end of ROLO's
+// range.
 //
-// The sign says which limb is lit: negative while waxing, when the Moon
-// leads the Sun. That is read from the sense of the Sun-to-Moon rotation
-// about the celestial pole, which agrees with the ecliptic pole except
-// where the two bodies are nearly aligned — near full Moon, where the
-// longitude is near zero and the sign does not matter, and near new Moon,
-// which is far outside ROLO's validity range.
+// The sign is the longitude's own. Kieffer & Stone (2005) write the phase
+// angle negative before full Moon, and the longitude was once given that sign
+// here, which made the waxing Moon fainter than the waning one at the same
+// phase angle. Their measurements have it brighter (Figure 6), as Eq. 10 does
+// with this sign. Figure 7 is no guide: its curves are Eq. 10 with the
+// longitude negative before full Moon, against the measurements in Figure 6.
+//
+// Waxing is read from the sense of the Sun-to-Moon rotation about the
+// celestial pole, which agrees with the ecliptic pole except where the two
+// bodies are nearly aligned: near full Moon, where the longitude is near zero
+// and its sign matters little, and near new Moon, which is far outside ROLO's
+// validity range.
 func solarSelenographicLongitude(moon, sun vector.Vec3, phase angle.Angle) angle.Angle {
 	if sun.Cross(moon).Z > 0 {
-		return -phase // Moon east of the Sun: waxing
+		return phase // Moon east of the Sun: waxing
 	}
 
-	return phase
+	return -phase
 }
 
 // clamp confines v to [lo, hi].

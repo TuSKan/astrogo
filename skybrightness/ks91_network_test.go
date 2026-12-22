@@ -42,10 +42,16 @@ const ks91Scatter = 0.23
 //
 // # What it measured
 //
-// Before #938 the mean was 0.30 mag faint, outside the budget. Two terms
-// carried half of it: ROLO's albedo, which Velikodsky et al. (2011) find 13
-// per cent faint and which the component now corrects as Jones et al. (2013)
-// do, and reading one 554 nm sample in place of the V band, worth 0.02 mag.
+// The mean is 0.19 mag faint. Without the correction to ROLO's albedo, which
+// Velikodsky et al. (2011) find 13 per cent faint and which the component
+// corrects as Jones et al. (2013) do, it would be 0.34, outside the budget
+// (#938). Reading one 554 nm sample in place of the V band is worth 0.03.
+//
+// The mean read 0.13 while the component gave the Sun's selenographic longitude
+// the phase angle's sign. These rows cannot test that sign: nine of the ten are
+// after full Moon, eight of them from one night, so the wrong sign brightened
+// nearly all of them together and hid part of the offset.
+// TestMoonlightKnowsWhichHalfOfTheMoonIsLit tests it.
 //
 // What remains follows the Moon's altitude in a way single scattering cannot.
 // At 68-69 degrees from the Moon, the measured sky brightens 1.6 times as the
