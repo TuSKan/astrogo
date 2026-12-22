@@ -2,21 +2,22 @@
 
 *   **Author:** TuSKan
 *   **Status:** Approved
-*   **Date:** 2026-12-09 (Revised 2026-12-16)
+*   **Date:** 2026-12-09 (Revised 2026-12-16 and 2026-12-21)
+*   **Revision of 2026-12-21:** Eight PRs instead of six, so that `plan.Result` can report missing data (PR 2) before discovery relies on it (PR 3), and planetary aspect (PR 6) ships apart from weather (PR 5). Staging no longer names the releases before `v1.0.0`: `v0.29.0`, the planned burn-in release, shipped before any of this work landed.
 
 --------------------------------------------------------------------------------
 
 ## Overview
 
-`github.com/TuSKan/astrogo` (`v0.28.0`) already supplies the astrometry, ephemeris, coordinate-transform, horizon-profile, spectral sky-brightness, and local solar-eclipse engines needed for precision observatory planning. This design specifies the remaining reusable scientific primitives requested in [issue #698](https://github.com/TuSKan/astrogo/issues/698) so a Model Context Protocol (MCP)-backed proactive astronomy companion — as well as any Go observatory scheduler — can discover observing windows outside astronomical darkness, predict dark-sky visual detectability for point sources, evaluate offline weather forecasts and planetary ring aspect, compute local lunar eclipse circumstances, and report missing data explicitly over JSON.
+`github.com/TuSKan/astrogo` (`v0.29.0`) already supplies the astrometry, ephemeris, coordinate-transform, horizon-profile, spectral sky-brightness, and local solar-eclipse engines needed for precision observatory planning. This design specifies the remaining reusable scientific primitives requested in [issue #698](https://github.com/TuSKan/astrogo/issues/698) so a Model Context Protocol (MCP)-backed proactive astronomy companion — as well as any Go observatory scheduler — can discover observing windows outside astronomical darkness, predict dark-sky visual detectability for point sources, evaluate offline weather forecasts and planetary ring aspect, compute local lunar eclipse circumstances, and report missing data explicitly over JSON.
 
 *   **Impact:** Separates verified astronomical physics and operational constraints inside `astrogo` from product judgment (user preferences, notification timing, cultural stick figures, conversation text) in the companion application. Every new capability fits `astrogo`'s existing unidirectional package layering (`plan`/`catalog`/`fits/fitsplan`/`skybrightness/dataset` -> `ephemeris`/`coord`/`atmosphere`/`fits`/`skybrightness`/`timeseries` -> primitives), `remote` download-policy gate, zero-I/O `skybrightness` evaluation rule, and no-`go:embed` policy.
 *   **Resource and Dependency Cost:** Zero new external dependencies in `go.mod` and zero telemetry SDKs (all diagnostics flow through [`logging`](../../logging/logging.go) and structured return values). Compute and network costs stay bounded by decoupling external catalog queries from offline window evaluation via file-descriptor-free cached candidates, value-copying a pre-warmed seed `coord.Context` per worker alongside a frozen pre-warmed `runSky` table, short-circuiting geometric and weather constraints ahead of radiometric `SkyDepth` evaluation, caching `*skybrightness.Scene` per instant in per-instance LRU caches inside `skybrightness/skyplan`, and propagating `context.Context` cancellation into multi-day loops.
-*   **Rollout Timeline:** Delivered as six scoped, sequentially validated PRs landing in `v0.29.0` for burn-in against the MCP companion application, with `v0.30.0` available for any API or JSON serialization adjustments before tagging `v1.0.0` simultaneously with the companion's public release.
+*   **Rollout Timeline:** Delivered as eight scoped, sequentially validated PRs, each shipping in the next weekly release after it merges ([`docs/RELEASING.md`](../RELEASING.md)). Burn-in against the MCP companion application starts with the first release that contains all eight. Any API or JSON serialization adjustments go into the minor releases after it, before tagging `v1.0.0` simultaneously with the companion's public release.
 
 ## The Problem
 
-Five gaps in `astrogo` `v0.28.0` prevent a companion application or observatory planner from answering [issue #698](https://github.com/TuSKan/astrogo/issues/698)'s target scenarios without re-implementing physics or accepting silent errors:
+Five gaps in `astrogo` `v0.29.0` prevent a companion application or observatory planner from answering [issue #698](https://github.com/TuSKan/astrogo/issues/698)'s target scenarios without re-implementing physics or accepting silent errors:
 
 1.  **Astronomical-night lock-in, single-window peaks, and one-sided bounds:** [`plan.VisibleTonight`](../../plan/visible_tonight.go#L292-L401) is fixed to astronomical dusk-to-dawn via `NightOf(..., AstronomicalTwilight)`: at mid-latitudes it excludes civil and nautical twilight windows even when astronomical darkness occurs later that night, and when astronomical darkness never occurs for the entire date (for example, high-latitude summers) it returns `ErrNoTwilight`. Its single-midpoint prefilter for solar-system bodies and comets works only for a single night and does not generalize to multi-day spans where moving targets change brightness over days. It reports peak circumstances only within `Windows[0]`, fuses external SIMBAD/SBDB/Horizons network fetches with local window evaluation, and provides no upper bounds on altitude/horizon or target-own-phase filtering ([`plan.MoonIllum`](../../plan/constraint.go#L279-L313) automatically passes for the Moon itself).
 2.  **Missing visual-observer detection model and unguarded sky-brightness domain limits:** [`skybrightness/skyplan.Imaging`](../../skybrightness/skyplan/imaging.go#L92-L252) implements [`plan.SkyDepth`](../../plan/skybrightness.go#L36-L44) for cameras (Merline & Howell 1995), but no visual-observer `SkyDepth` exists over the spectral radiance engine even though [`magnitude.Luminance`](../../magnitude/luminance.go#L44-L80) and [`skybrightness/dataset/luminosity`](../../skybrightness/dataset/luminosity/luminosity.go#L116-L147) already ship CIE photopic and scotopic curves. That leaves naked-eye, binocular, and eyepiece point-source thresholds unmodeled and blocks realistic meteor hourly rates via [`plan.MeteorShower.ObservedRate`](../../plan/meteor.go#L388-L422). In addition, `skyplan.Imaging` rebuilds `*skybrightness.Scene` on every call — defeating `skybrightness`'s pointer-keyed component caches (internal per-component caches keyed by `*skybrightness.Scene` pointer identity) — and neither `skyplan` nor [`plan.LimitingMagnitudeConstraint`](../../plan/skybrightness.go#L65-L169) refuses unmodeled twilight (`Sun > -18°`) or cloudy skies ([`docs/ROADMAP.md`](../ROADMAP.md#L469-L478) Limitation B), while returning a raw error from `SkyDepth` aborts `IsObservable`, `ObservableWindows`, and `Scheduler` with a non-nil error.
@@ -27,11 +28,13 @@ Five gaps in `astrogo` `v0.28.0` prevent a companion application or observatory 
 ## Goals
 
 *   **PR 1 — Documentation and Roadmap Sync:** Reconcile stale checkboxes and prose in [`docs/ROADMAP.md`](../ROADMAP.md) (item 29 ASCII/CSV horizon parsing and `plan.Horizon` constraint, Limitation C CIE luminosity availability) and [`docs/skybrightness.md`](../skybrightness.md) (§16), passing `internal/docsguard` (the repository's documentation-consistency test suite) with zero unresolved symbol or file citations.
-*   **PR 2 — Arbitrary-Interval Discovery and Bounds:** Ship `VisibleDuring` (`plan`, keeping `plan.VisibleTonight` as its astronomical-night wrapper) with unified `VisibleOption`, normalized per-window `VisibleWindow` peak circumstances and `Unverified` status, file-descriptor-free `GatherVisibleCandidates` / `WithCandidates` with `ErrCandidateEnvelope` validation (covering catalog targets, small bodies, and planetary moons via [`plan/moons.go`](../../plan/moons.go#L152-L231)), goroutine-local value-copied seed `coord.Context` + frozen pre-warmed `runSky` (`plan/runsky.go`) and `moonPlaces` (`plan/plan.go`) concurrency, `observableWindowsCtx` returning per-window `([]Window, []bool, error)` with `ctx.Err()` cancellation and geometric-before-`SkyDepth` short-circuiting (`plan/plan.go`), daily multi-day `SearchBright` + moving-body pre-screening, explicit upper bounds on `Altitude` and `Horizon` (preserving `0°` as a valid bound), validated `TargetIllumination` across all `MovingBody` types, and a runnable offline São Paulo 2026-09-26 twilight low-Moon example (`27_low_moon_twilight`).
-*   **PR 3 — Geocentric and Local Lunar Eclipses:** Factor site-free geocentric lunar eclipse contact solving (`P1`, `U1–U4`, `P4` under Danjon's `1.01` shadow rule, non-pointer `P1`/`P4` and optional `U1–U4`) validated within seconds against NASA's Five Millennium Canon of Lunar Eclipses, and ship `LocalLunarEclipses` (`plan`) projecting contacts and `[P1, P4]` overlap visibility onto `site` (including eclipses where topocentric airless `GeometricAltitude + lunarSemiDiameter >= site.RiseSetThreshold()` during `[P1, P4] ∩ w` matching `MoonEvents`, reporting both airless `GeometricAltitude` and refracted clearance against `Site.HorizonAt(az)`, validated against USNO topocentric Alt/Az while documenting USNO's Chauvenet `1.02` 1-minute contact difference).
-*   **PR 4 — Offline Weather, JSON-Safe `Unknown`, Wired `Scorer` Hook, and Planetary Aspect:** Ship JSON-safe `Unknown` reporting on `plan.Result` (`Value: 0`, fixing all three `±Inf` paths in `plan/skybrightness.go` so `encoding/json` never fails on non-finite floats, plus updated `Result.String()`), a typed `MissingDataPolicy` enum (`String()` + fail-closed defaults for safety gates, pass-unverified defaults for quality gates), `Unverified` and `CauseUnknown` propagation across [`plan.Schedule`](../../plan/schedule.go#L105-L110) and [`plan/strategy.go`](../../plan/strategy.go), an immutable cadence-agnostic offline `Forecast` (`atmosphere`) using idiomatic `(T, bool)` getters on `Conditions` with explicit JSON schema, `Coverage()`, `(*Builder).Clone()`, `BuilderAt`, and `AtmosphereAt`, five weather constraints (`Wind`, `Precipitation`, `DewMargin`, `CloudCover`, `Seeing`), `LimitingMagnitudeConstraint`'s `Merit` method (preserving `ScoreMultiplier == 1` on unmeasured targets and error propagation on `ErrSkyDomainLimit`), end-to-end custom `Merit` wiring through `plan.Scorer`, `plan.Planner`, `(*Scorer).Rank`, and `plan.Scheduler` (removing `Scorer.Score`'s silent `moonMerit = 1.0` fallback), and unified light-time-corrected `(*Instant).Aspect(target, obs)` (`ephemeris`) dispatching on `target.Body()` for the seven non-Earth major planets (`Mercury`, `Venus`, `Mars`, `Jupiter`, `Saturn`, `Uranus`, `Neptune`) validated against JPL Horizons `ObsSub-LAT`/`SunSub-LAT`/`NP.ang` plus `SaturnRings` (`plan`).
-*   **PR 5 — Point-Source Crumey (2014) Visual `SkyDepth` and Meteor Example:** Ship exact Crumey (2014, *MNRAS* 442, 2600, [arXiv:1405.4209](https://arxiv.org/abs/1405.4209)) point-source visual threshold calculations in `optics` (binocular `NakedEye`/`Binoculars` vs. monocular `VisualTelescope` with `F_T = √2`, Blackwell `2850 K` `ρ_2850 = 1.408` S/P calibration, smooth Blackwell Table 8 hyperbola with `10⁻⁵ cd m⁻²` cut-off, explicit `fieldFactor` with named Crumey reference constants, and four worked validation fixtures from pp. 12, 14–17, and Table 1), `(*skybrightness.Estimate).Luminance`, a zero-I/O `Visual` (`skybrightness/skyplan`) implementation accepting `Photopic, Scotopic magnitude.Passband` loaded via existing `luminosity.Open` (applying SI `683`/`1700 lm/W` internally, computing above-atmosphere sightline extinction, lazily caching grid-keyed CIE weights, and keeping `skyplan.Sky` unchanged), a per-instance 64-entry TT-keyed LRU `*skybrightness.Scene` cache with `AirAt` and uniform twilight (`Sun > -18°`) and cloudy (`Fraction > 0`) refusals across both `Visual` and `Imaging` (mapped to `Unknown: true` inside `LimitingMagnitudeConstraint`), defensive `air.Clone()` in `dataset.Sky.Scene`, and the `28_meteor_shower_forecast` network example.
-*   **PR 6 — WCS Pixel-to-Candidates Example:** Ship runnable network example `29_wcs_pixel_candidates` demonstrating 1-based `CTYPE`-aware [`fits.WCS.PixelToWorld`](../../fits/wcs.go#L445), `RADESYS`/`DATE-OBS` validation, `catalog/gaia` (`remote.GaiaAIP`) `ConeSearch` with proper motion propagated to `DATE-OBS`, topocentric astrometric solar-system matching (`Instant.Astrometric(id, eph.Site(ctx))` using planetary barycenter IDs), and explicit `resolve.ErrIncomplete` handling, registered in `README.md` and `examples/network_examples_test.go` (reusing existing `controls[remote.GaiaAIP]`).
+*   **PR 2 — JSON-Safe `Unknown` Results:** Ship JSON-safe `Unknown` reporting on `plan.Result` (`Value: 0`, fixing all three `±Inf` paths in `plan/skybrightness.go` so `encoding/json` never fails on non-finite floats, plus updated `Result.String()`), a typed `MissingDataPolicy` enum (`String()` + fail-closed defaults for safety gates, pass-unverified defaults for quality gates), and the `ErrSkyDomainLimit` sentinel (`plan`), which `LimitingMagnitudeConstraint` maps to `Unknown`.
+*   **PR 3 — Arbitrary-Interval Discovery and Bounds:** Ship `VisibleDuring` (`plan`, keeping `plan.VisibleTonight` as its astronomical-night wrapper) with unified `VisibleOption`, normalized per-window `VisibleWindow` peak circumstances and `Unverified` status, file-descriptor-free `GatherVisibleCandidates` / `WithCandidates` with `ErrCandidateEnvelope` validation (covering catalog targets, small bodies, and planetary moons via [`plan/moons.go`](../../plan/moons.go#L152-L231)), goroutine-local value-copied seed `coord.Context` + frozen pre-warmed `runSky` (`plan/runsky.go`) and `moonPlaces` (`plan/plan.go`) concurrency, `observableWindowsCtx` returning per-window `([]Window, []bool, error)` with `ctx.Err()` cancellation and geometric-before-`SkyDepth` short-circuiting (`plan/plan.go`), daily multi-day `SearchBright` + moving-body pre-screening, explicit upper bounds on `Altitude` and `Horizon` (preserving `0°` as a valid bound), validated `TargetIllumination` across all `MovingBody` types, and a runnable offline São Paulo 2026-09-26 twilight low-Moon example (`27_low_moon_twilight`).
+*   **PR 4 — Geocentric and Local Lunar Eclipses:** Factor site-free geocentric lunar eclipse contact solving (`P1`, `U1–U4`, `P4` under Danjon's `1.01` shadow rule, non-pointer `P1`/`P4` and optional `U1–U4`) validated within seconds against NASA's Five Millennium Canon of Lunar Eclipses, and ship `LocalLunarEclipses` (`plan`) projecting contacts and `[P1, P4]` overlap visibility onto `site` (including eclipses where topocentric airless `GeometricAltitude + lunarSemiDiameter >= site.RiseSetThreshold()` during `[P1, P4] ∩ w` matching `MoonEvents`, reporting both airless `GeometricAltitude` and refracted clearance against `Site.HorizonAt(az)`, validated against USNO topocentric Alt/Az while documenting USNO's Chauvenet `1.02` 1-minute contact difference).
+*   **PR 5 — Offline Weather and Wired `Scorer` Hook:** Ship `Unverified` and `CauseUnknown` propagation across [`plan.Schedule`](../../plan/schedule.go#L105-L110) and [`plan/strategy.go`](../../plan/strategy.go), an immutable cadence-agnostic offline `Forecast` (`atmosphere`) using idiomatic `(T, bool)` getters on `Conditions` with explicit JSON schema, `Coverage()`, `(*Builder).Clone()`, `BuilderAt`, and `AtmosphereAt`, five weather constraints (`Wind`, `Precipitation`, `DewMargin`, `CloudCover`, `Seeing`), `LimitingMagnitudeConstraint`'s `Merit` method (preserving `ScoreMultiplier == 1` on unmeasured targets and error propagation on `ErrSkyDomainLimit`), and end-to-end custom `Merit` wiring through `plan.Scorer`, `plan.Planner`, `(*Scorer).Rank`, and `plan.Scheduler` (removing `Scorer.Score`'s silent `moonMerit = 1.0` fallback).
+*   **PR 6 — Planetary Aspect and Saturn's Rings:** Ship unified light-time-corrected `(*Instant).Aspect(target, obs)` (`ephemeris`) dispatching on `target.Body()` for the seven non-Earth major planets (`Mercury`, `Venus`, `Mars`, `Jupiter`, `Saturn`, `Uranus`, `Neptune`) validated against JPL Horizons `ObsSub-LAT`/`SunSub-LAT`/`NP.ang` plus `SaturnRings` (`plan`).
+*   **PR 7 — Point-Source Crumey (2014) Visual `SkyDepth` and Meteor Example:** Ship exact Crumey (2014, *MNRAS* 442, 2600, [arXiv:1405.4209](https://arxiv.org/abs/1405.4209)) point-source visual threshold calculations in `optics` (binocular `NakedEye`/`Binoculars` vs. monocular `VisualTelescope` with `F_T = √2`, Blackwell `2850 K` `ρ_2850 = 1.408` S/P calibration, smooth Blackwell Table 8 hyperbola with `10⁻⁵ cd m⁻²` cut-off, explicit `fieldFactor` with named Crumey reference constants, and four worked validation fixtures from pp. 12, 14–17, and Table 1), `(*skybrightness.Estimate).Luminance`, a zero-I/O `Visual` (`skybrightness/skyplan`) implementation accepting `Photopic, Scotopic magnitude.Passband` loaded via existing `luminosity.Open` (applying SI `683`/`1700 lm/W` internally, computing above-atmosphere sightline extinction, lazily caching grid-keyed CIE weights, and keeping `skyplan.Sky` unchanged), a per-instance 64-entry TT-keyed LRU `*skybrightness.Scene` cache with `AirAt` and uniform twilight (`Sun > -18°`) and cloudy (`Fraction > 0`) refusals across both `Visual` and `Imaging` (mapped to `Unknown: true` inside `LimitingMagnitudeConstraint`), defensive `air.Clone()` in `dataset.Sky.Scene`, and the `28_meteor_shower_forecast` network example.
+*   **PR 8 — WCS Pixel-to-Candidates Example:** Ship runnable network example `29_wcs_pixel_candidates` demonstrating 1-based `CTYPE`-aware [`fits.WCS.PixelToWorld`](../../fits/wcs.go#L445), `RADESYS`/`DATE-OBS` validation, `catalog/gaia` (`remote.GaiaAIP`) `ConeSearch` with proper motion propagated to `DATE-OBS`, topocentric astrometric solar-system matching (`Instant.Astrometric(id, eph.Site(ctx))` using planetary barycenter IDs), and explicit `resolve.ErrIncomplete` handling, registered in `README.md` and `examples/network_examples_test.go` (reusing existing `controls[remote.GaiaAIP]`).
 *   **Verification Gate:** Every PR passes root and `examples/` module verification (`go test -tags="integration,network,validation" ./...`, `go -C examples test ./...`, `go -C examples test -tags=network ./...`, `go mod tidy`, `go -C examples mod tidy`, `gofmt -l .`, and `golangci-lint run`) with zero violations across Linux, macOS (ARM64), and Windows, preserving existing allocation contracts (`coord`, `epoch`, `atmosphere`).
 
 ## Non-Goals
@@ -127,7 +130,7 @@ flowchart TD
 
 #### Normalized Multi-Window Result Schema
 
-In `v0.29.0` (before `v1.0.0` freezes structs), [`plan.VisibleObject`](../../plan/visible_tonight.go#L26-L99) is normalized so per-window circumstances have a single source of truth (superseding the duplicated top-level `Peak*` fields sketched in the earlier [brainstorm RFC](./proactive-companion-primitives.md)):
+Before `v1.0.0` freezes structs, [`plan.VisibleObject`](../../plan/visible_tonight.go#L26-L99) is normalized so per-window circumstances have a single source of truth (superseding the duplicated top-level `Peak*` fields sketched in the earlier [brainstorm RFC](./proactive-companion-primitives.md)):
 
 ```text
 type VisibleWindow struct {
@@ -167,7 +170,7 @@ type VisibleObject struct {
     *   `WithCandidates(candidates VisibleCandidates)` feeds a gathered value into `VisibleDuring`: `VisibleDuring` ignores its `brightSources` slice (skipping catalog queries), validates `candidates.valid && !w.Start.Before(gathered.Start) && !w.End.After(gathered.End) && magLimit <= gatheredMagLimit` (returning sentinel `ErrCandidateEnvelope` if violated), binds solar-system bodies to `VisibleDuring`'s `planetProvider` (defaulting to `eph.Default()`), transiently reopens only the required small-body (`eph.WithTimeInterval(gathered.Start - 24h, gathered.End + 24h)`) and planetary-moon SPKs via `eph.NewProvider` — hitting `remote`'s warm disk cache without network calls (re-fetching under `remote`'s download policy only if the local cache was purged externally, or recording an `ErrIncomplete` skip when `remote.SetOffline(true)` is set) — closes all transient SPK providers before returning, and merges gather-time and eval-time `resolve.ErrIncomplete` skips.
 *   **Constraint and atmosphere options:**
     *   `WithConstraints(cs ...Constraint)`: appends caller constraints to window evaluation. Precedence: if `cs` includes an `Altitude` or `Horizon` constraint, those explicit constraints override both `WithMinAltitude` and the default `-HorizonDip` geometric horizon-dip floor (computed from observer elevation in [`plan/visible_tonight.go`](../../plan/visible_tonight.go)); otherwise `WithMinAltitude` (when set) overrides `-HorizonDip`.
-    *   `WithAtmosphereAt(fn func(epoch.Time) (*atmosphere.Atmosphere, error))` (added in PR 4): supplies time-varying atmospheric extinction across long windows, overriding static `WithAtmosphere` (which itself overrides the clean-night default). Callers pass `func(t epoch.Time) (*atmosphere.Atmosphere, error) { return forecast.AtmosphereAt(t, base) }` directly rather than maintaining a separate `WithForecast` wrapper in `plan`.
+    *   `WithAtmosphereAt(fn func(epoch.Time) (*atmosphere.Atmosphere, error))` (added in PR 5): supplies time-varying atmospheric extinction across long windows, overriding static `WithAtmosphere` (which itself overrides the clean-night default). Callers pass `func(t epoch.Time) (*atmosphere.Atmosphere, error) { return forecast.AtmosphereAt(t, base) }` directly rather than maintaining a separate `WithForecast` wrapper in `plan`.
 *   **Multi-day scaling, concurrency-safe context reuse, short-circuiting, and cancellation:**
     *   Pre-screening adapts to `w.Duration()`: single midpoint `mid` for spans `<= 24h`, and daily `SearchBright`, solar-system, and planetary-moon magnitude sampling across `[w.Start, w.End]` with pre-screen limit `magLimit + 1.0` for spans `> 24h`, deduplicating records via `catalog.Consolidate` so waxing Moon, inner planets, moons, and comets faint at `mid` are not dropped.
     *   Because `siteContexts` / `movingContext` in [`plan/movingcontext.go`](../../plan/movingcontext.go#L31-L76) mutates a single `*coord.Context` in place and is not safe to share across goroutines, `VisibleDuring` builds one seed `*coord.Context` via `siteContext(w.Start, site)` and pre-warms its 2-node Earth-orientation bracket at `w.End` (`seedCtx.SetTime(w.End); seedCtx.SetTime(w.Start)`, matching [`plan/plan.go`](../../plan/plan.go#L632-L633)) before `parallel.Map` ([`internal/parallel`](../../internal/parallel)). Each `parallel.Map` worker makes its own goroutine-local value copy `c := *seedCtx` wrapped in `func(t epoch.Time) *coord.Context { c.SetTime(t); return &c }` (zero data races under `-race`, `O(workers)` memory, zero repeated ~91 µs `Apco13` builds). Paired with a frozen, pre-warmed [`runSky`](../../plan/runsky.go) coarse-grid table (chunked on long spans to cap memory) and read-only `moonPlaces` lookup in [`plan/plan.go`](../../plan/plan.go), worker goroutines read coarse-grid Sun/Moon hits lock-free and compute off-grid `refineBisect` misses without mutating shared maps.
@@ -212,9 +215,9 @@ type VisibleObject struct {
 #### Weather Constraints and End-to-End Custom `Scorer` Wiring (`plan`)
 
 *   **Weather constraints (`plan`):** Five deterministic constraints implementing `ConstraintCtx` and validating non-nil `Forecast` (`ErrNilForecast`), embedding `Forecast.Provenance().Source`, `IssueAt`, and the violated/missing field in `Result.Reason`:
-    *   `Wind{Forecast *atmosphere.Forecast, Max unit.Velocity, CheckGusts bool, Missing MissingDataPolicy}` (default `MissingFailClosed`; requires `WindSpeed`, applying `Missing` if absent even when `WindGust` is present; when `CheckGusts == false`, passes on `WindSpeed <= Max` with `Value = WindSpeed.MPS()`; when `CheckGusts == true`, requires `WindGust` as well, applying `Missing` if absent, passes on `WindSpeed <= Max && WindGust <= Max`, and reports `Value = max(WindSpeed.MPS(), WindGust.MPS())`).
+    *   `Wind{Forecast *atmosphere.Forecast, Max unit.Velocity, CheckGusts bool, Missing MissingDataPolicy}` (default `MissingFailClosed`; requires `WindSpeed`, applying `Missing` if absent even when `WindGust` is present; when `CheckGusts == false`, passes on `WindSpeed <= Max` with `Value = WindSpeed.MetersPerSec()`; when `CheckGusts == true`, requires `WindGust` as well, applying `Missing` if absent, passes on `WindSpeed <= Max && WindGust <= Max`, and reports `Value = max(WindSpeed.MetersPerSec(), WindGust.MetersPerSec())`).
     *   `Precipitation{Forecast *atmosphere.Forecast, Missing MissingDataPolicy}` (default `MissingFailClosed`; passes when `Precipitation == false`; `Value` `0` dry, `1` precipitating).
-    *   `DewMargin{Forecast *atmosphere.Forecast, MinDeltaK float64, Missing MissingDataPolicy}` (default `MissingFailClosed`; passes when `(Temperature - DewPoint).Kelvin() >= MinDeltaK`, requiring both `Temperature` and `DewPoint` without fabricating dew point from humidity; `Value` in K).
+    *   `DewMargin{Forecast *atmosphere.Forecast, MinDeltaK float64, Missing MissingDataPolicy}` (default `MissingFailClosed`; passes when `float64(Temperature - DewPoint) >= MinDeltaK`, requiring both `Temperature` and `DewPoint` without fabricating dew point from humidity; `Value` in K).
     *   `CloudCover{Forecast *atmosphere.Forecast, Max unit.CloudFraction, Missing MissingDataPolicy}` (default `MissingPassUnverified`; passes when `CloudFraction <= Max`; `Value` in `[0, 1]`).
     *   `Seeing{Forecast *atmosphere.Forecast, Max angle.Angle, Missing MissingDataPolicy}` (default `MissingPassUnverified`; passes when `Seeing <= Max`; `Value` in arcseconds).
 *   **End-to-end custom `Merit` wiring (no separate heuristic merit library in `plan`):**
@@ -279,15 +282,15 @@ type VisibleObject struct {
 
 ### Alternative 1: Freezing All New Companion Primitives Directly on the `v1.0.0` Tag
 
-*   **Pros:** Avoids intermediate `v0.29.0` / `v0.30.0` tags and ships a single milestone release.
+*   **Pros:** Avoids a burn-in period across minor releases and ships a single milestone release.
 *   **Cons:** Locks 25–40 new symbols under Go's `v1.x` compatibility contract before MCP companion integration tests JSON serialization, error mapping, and multi-day performance; any post-1.0 deprecation must survive the entire `v1.x` major cycle ([`CLAUDE.md`](../../CLAUDE.md#L218)).
-*   **Reason for Rejection:** Burning in during `v0.29.0` (with `v0.30.0` available for fixes) preserves the simultaneous companion + `v1.0.0` launch without locking un-field-tested structs permanently.
+*   **Reason for Rejection:** Burning in on a pre-1.0 minor release (with later minor releases available for fixes) preserves the simultaneous companion + `v1.0.0` launch without locking un-field-tested structs permanently.
 
 ### Alternative 2: Additive `Occurrences []VisibleWindow` on `VisibleObject`, or a Separate `[]VisibleCandidate` Type for `VisibleDuring`
 
 *   **Pros:** Avoids pre-1.0 compile-time field updates on existing `VisibleTonight` callers and examples.
 *   **Cons:** Keeping legacy top-level `Peak*`/`ApparentMag`/`RiseTime`/`SetTime` alongside `Occurrences` (as sketched in the earlier [brainstorm RFC](./proactive-companion-primitives.md)) freezes denormalized duplicate fields across `v1.x` and enlarges MCP JSON responses; returning a separate `[]VisibleCandidate` type adds a duplicate discovery struct to `plan` ([#115](https://github.com/TuSKan/astrogo/issues/115)) and prevents shared handling of `VisibleTonight` and `VisibleDuring` results.
-*   **Reason for Rejection:** Because `v0.29.0` is pre-1.0, replacing `VisibleObject.Windows` with a normalized `[]VisibleWindow` (`BestWindow()`) eliminates duplicate fields permanently before `v1.0.0` (intentionally superseding the brainstorm brief's duplicated top-level `Peak*` fields).
+*   **Reason for Rejection:** Because `astrogo` is still pre-1.0, replacing `VisibleObject.Windows` with a normalized `[]VisibleWindow` (`BestWindow()`) eliminates duplicate fields permanently before `v1.0.0` (intentionally superseding the brainstorm brief's duplicated top-level `Peak*` fields).
 
 ### Alternative 3: Adding `WithWindow(w)` to `plan.VisibleTonight`, or Publishing a Composition Recipe Only
 
@@ -400,7 +403,7 @@ type VisibleObject struct {
     *   `plan.Result`'s strict finite-only `Value` invariant (`0` when `Unknown == true` or non-numeric) prevents `encoding/json` non-finite float errors when marshaling `Result` and `Evaluation`.
     *   `ScheduledBlock`'s `Unverified` flag and `UnscheduledCause`'s `CauseUnknown` keep fail-closed missing weather sensors distinguishable from confirmed rain/wind closures during unattended operation.
 *   **Rollout, Backward Compatibility, and Rollback:**
-    *   Six scoped PRs land in `v0.29.0` for burn-in with the companion app, with `v0.30.0` available for any breaking adjustments prior to freezing `v1.0.0`, and are sequentially revertible in reverse dependency order (`PR 6` -> `PR 1`) with each PR updating `docs/ROADMAP.md`, `README.md`, and `examples/*_test.go` so `internal/docsguard` passes on every commit.
+    *   Eight scoped PRs each ship in the next weekly release after they merge. Burn-in with the companion app starts with the first release that contains all eight, and later minor releases take any breaking adjustments prior to freezing `v1.0.0`. The PRs are sequentially revertible in reverse dependency order (`PR 8` -> `PR 1`) with each PR updating `docs/ROADMAP.md`, `README.md`, and `examples/*_test.go` so `internal/docsguard` passes on every commit.
     *   `type VisibleTonightOption = VisibleOption` preserves existing option signatures; `LimitingMagnitudeConstraint.ScoreMultiplier` keeps returning `(1, nil)` on unmeasured targets alongside the new `Merit` method; `skyplan.Sky` stays backward-compatible; and solar [`EclipseContact`](../../plan/local_eclipse.go#L48-L67) remains untouched beside `LunarEclipseContact`.
 
 --------------------------------------------------------------------------------
@@ -432,149 +435,166 @@ type VisibleObject struct {
 
 ## Detailed Implementation Plan
 
-All changes are split across six incremental, buildable PRs targeting `v0.29.0` burn-in ahead of `v1.0.0`.
+All changes are split across eight incremental, buildable PRs, all merged before burn-in starts.
+
+*   **PR 1** and **PR 2** need no other PR.
+*   **PR 3** needs PR 2: `VisibleWindow` reports `Unverified` from the `Unknown` field of `Result`.
+*   **PR 5** needs PR 1 (it ticks the item 30 boxes PR 1 adds to `docs/ROADMAP.md`, and `internal/docsguard` fails if PR 1 lands after it), PR 2 (`Unknown`, `MissingDataPolicy`, `ErrSkyDomainLimit`), and PR 3 (`VisibleOption`, for `WithAtmosphereAt`).
+*   **PR 7** needs PR 2 (`ErrSkyDomainLimit`) and PR 5 (`(*Builder).Clone`).
+*   **PR 4**, **PR 6**, and **PR 8** need no other PR's code and can land in any order.
+
+Each PR also adds its own fragment to [`docs/changelog.d`](../changelog.d/README.md), which CI requires and the weekly release is cut from. The file counts below leave the fragments out.
 
 > **Path convention note (`internal/docsguard`):** Existing `(Modify)` files below use repository-relative paths (`plan/visible_tonight.go`), whereas not-yet-created `(Create)` files carry the `github.com/TuSKan/astrogo/` prefix (`github.com/TuSKan/astrogo/atmosphere/forecast.go`) because [`internal/docsguard/repopath_test.go`](../../internal/docsguard/repopath_test.go) (`TestNamedRepositoryFilesExist`) calls `os.Stat` on every bare repo-relative path under `docs/` and skips module-prefixed paths; strip the `github.com/TuSKan/astrogo/` prefix to obtain the target repository path.
 
-### PR Phase Manifest (PR 1 – PR 6)
+### PR Phase Manifest (PR 1 – PR 8)
 
 *   **PR 1 — Docs & Roadmap Sync (2 files):**
     *   *Files:* `docs/ROADMAP.md`, `docs/skybrightness.md`.
     *   *Checkpoint:* `go test ./internal/docsguard/...` and `golangci-lint run`.
-*   **PR 2 — Arbitrary-Interval Discovery, Bounds, `TargetIllumination`, and Example 27 (19 files):**
-    *   *Files:* `plan/errors.go`, `plan/constraint.go`, `plan/constraint_more.go`, `plan/visible_tonight.go`, `plan/moons.go`, `plan/runsky.go`, `plan/plan.go`, `plan/observing_groups.go`, `plan/observing_groups_test.go`, `plan/visible_tonight_test.go`, `plan/visible_tonight_extinction_test.go`, `plan/visible_tonight_groups_test.go`, `plan/visible_tonight_internal_test.go`, `plan/visible_tonight_network_test.go`, `github.com/TuSKan/astrogo/plan/visible_during_test.go`, `examples/20_whats_visible_tonight/main.go`, `github.com/TuSKan/astrogo/examples/27_low_moon_twilight/main.go`, `plan/doc.go`, `README.md`.
-    *   *Sentinels & key symbols added in PR 2:* `ErrInvalidAltitudeBand`, `ErrInvalidHorizonBand`, `ErrInvalidIlluminationRange`, `ErrCandidateEnvelope` (`plan/errors.go`); `AltitudeBand`, `HorizonBand`, `TargetIllumination`, `NewTargetIllumination`, `IlluminationOption`, `WithIlluminationProvider`, `VisibleWindow`, `VisibleOption`, `VisibleTonightOption` alias, `VisibleCandidates`, `GatherVisibleCandidates`, `WithCandidates`, `WithConstraints`, `VisibleDuring`, `BestWindow`.
+*   **PR 2 — JSON-Safe `Unknown` Results (6 files):**
+    *   *Files:* `plan/errors.go`, `plan/constraint.go`, `plan/skybrightness.go`, `plan/skybrightness_test.go`, `plan/satellite_shadow_test.go`, `plan/doc.go`.
+    *   *Sentinels & key symbols added in PR 2:* `ErrSkyDomainLimit` (`plan/errors.go`); `MissingDataPolicy`, `MissingDefault`, `MissingFailClosed`, `MissingPassUnverified`, and the `Unknown` field of `Result` (`plan/constraint.go`); the `Missing` field of `LimitingMagnitudeConstraint` (`plan/skybrightness.go`).
+    *   *Checkpoint:* `go test -race ./plan/...`, full verification gate.
+*   **PR 3 — Arbitrary-Interval Discovery, Bounds, `TargetIllumination`, and Example 27 (22 files):**
+    *   *Files:* `plan/errors.go`, `plan/constraint.go`, `plan/constraint_more.go`, `plan/visible_tonight.go`, `plan/moons.go`, `plan/runsky.go`, `plan/plan.go`, `plan/observing_groups.go`, `plan/observing_groups_test.go`, `plan/visible_tonight_test.go`, `plan/visible_tonight_extinction_test.go`, `plan/visible_tonight_groups_test.go`, `plan/visible_tonight_internal_test.go`, `plan/visible_tonight_solar_system_test.go`, `plan/predicate_errors_test.go`, `plan/unwired_exports_test.go`, `plan/visible_tonight_network_test.go`, `github.com/TuSKan/astrogo/plan/visible_during_test.go`, `examples/20_whats_visible_tonight/main.go`, `github.com/TuSKan/astrogo/examples/27_low_moon_twilight/main.go`, `plan/doc.go`, `README.md`.
+    *   *Sentinels & key symbols added in PR 3:* `ErrInvalidAltitudeBand`, `ErrInvalidHorizonBand`, `ErrInvalidIlluminationRange`, `ErrCandidateEnvelope` (`plan/errors.go`); `AltitudeBand`, `HorizonBand`, `TargetIllumination`, `NewTargetIllumination`, `IlluminationOption`, `WithIlluminationProvider`, `VisibleWindow`, `VisibleOption`, `VisibleTonightOption` alias, `VisibleCandidates`, `GatherVisibleCandidates`, `WithCandidates`, `WithConstraints`, `VisibleDuring`, `BestWindow`.
     *   *Checkpoint:* `go test -race ./plan/...`, `go -C examples test ./...`, full verification gate.
-*   **PR 3 — Geocentric & Local Lunar Eclipses (4 files):**
+*   **PR 4 — Geocentric & Local Lunar Eclipses (4 files):**
     *   *Files:* `github.com/TuSKan/astrogo/plan/local_lunar_eclipse.go`, `plan/phases.go`, `github.com/TuSKan/astrogo/plan/local_lunar_eclipse_test.go`, `plan/doc.go`.
-    *   *Key symbols added in PR 3:* `LunarEclipseCircumstances`, `LunarEclipseContacts`, `LunarEclipseContact`, `LocalLunarEclipse`, `LocalLunarEclipses`.
+    *   *Key symbols added in PR 4:* `LunarEclipseCircumstances`, `LunarEclipseContacts`, `LunarEclipseContact`, `LocalLunarEclipse`, `LocalLunarEclipses`.
     *   *Checkpoint:* `go test -tags="integration" ./plan/...`, full verification gate.
-*   **PR 4 — Offline `Forecast`, JSON-Safe `Unknown`, Weather Constraints, Wired `Scorer` Hook, and Planetary Aspect (23 files):**
-    *   *Files:* `docs/ROADMAP.md`, `plan/errors.go`, `plan/constraint.go`, `plan/visible_tonight.go`, `plan/plan.go`, `plan/skybrightness.go`, `plan/skybrightness_test.go`, `plan/satellite_shadow_test.go`, `plan/schedule.go`, `plan/strategy.go`, `plan/unscheduled_reason_test.go`, `plan/doc.go`, `github.com/TuSKan/astrogo/plan/weather.go`, `github.com/TuSKan/astrogo/plan/weather_test.go`, `github.com/TuSKan/astrogo/plan/saturn_rings.go`, `github.com/TuSKan/astrogo/plan/saturn_rings_test.go`, `atmosphere/atmosphere.go`, `atmosphere/doc.go`, `github.com/TuSKan/astrogo/atmosphere/forecast.go`, `github.com/TuSKan/astrogo/atmosphere/forecast_test.go`, `github.com/TuSKan/astrogo/ephemeris/aspect.go`, `ephemeris/doc.go`, `github.com/TuSKan/astrogo/ephemeris/aspect_test.go`.
-    *   *Sentinels & key symbols added in PR 4:* `ErrNilForecast`, `ErrSkyDomainLimit`, `ErrInvalidMeritScore` (`plan/errors.go`); `ErrEmptyForecast`, `ErrInvalidForecastMaxGap`, `ErrInvalidConditions`, `ErrForecastNoCoverage` (`atmosphere/atmosphere.go`); `ErrUnsupportedAspectBody` (`github.com/TuSKan/astrogo/ephemeris/aspect.go`); `(*Builder).Clone`, `Conditions`, `ConditionOption`, `NewConditions`, `Forecast`, `ForecastLookup`, `NewForecast`, `MissingDataPolicy`, `Wind`, `Precipitation`, `DewMargin`, `CloudCover`, `Seeing`, `WithAtmosphereAt`, `(*Scorer).Rank`, `BodyAspect`, `(*Instant).Aspect`, `RingAspect`, `SaturnRings`.
-    *   *Checkpoint:* `go test -race -tags="validation" ./atmosphere/... ./ephemeris/... ./plan/...`, full verification gate.
-*   **PR 5 — Point-Source Crumey (2014) Visual `SkyDepth`, Scene Cache, Domain Guards, and Example 28 (21 files):**
+*   **PR 5 — Offline `Forecast`, Weather Constraints, and Wired `Scorer` Hook (20 files):**
+    *   *Files:* `docs/ROADMAP.md`, `plan/errors.go`, `plan/visible_tonight.go`, `plan/plan.go`, `plan/skybrightness.go`, `plan/skybrightness_test.go`, `plan/satellite_shadow_test.go`, `plan/schedule.go`, `plan/strategy.go`, `plan/strategy_test.go`, `plan/predicate_errors_test.go`, `plan/unscheduled_reason_test.go`, `plan/doc.go`, `github.com/TuSKan/astrogo/plan/weather.go`, `github.com/TuSKan/astrogo/plan/weather_test.go`, `atmosphere/atmosphere.go`, `atmosphere/doc.go`, `github.com/TuSKan/astrogo/atmosphere/forecast.go`, `github.com/TuSKan/astrogo/atmosphere/forecast_test.go`, `github.com/TuSKan/astrogo/atmosphere/main_test.go`.
+    *   *Sentinels & key symbols added in PR 5:* `ErrNilForecast`, `ErrInvalidMeritScore` (`plan/errors.go`); `ErrEmptyForecast`, `ErrInvalidForecastMaxGap`, `ErrInvalidConditions`, `ErrForecastNoCoverage` (`atmosphere/atmosphere.go`); `(*Builder).Clone`, `Conditions`, `ConditionOption`, `NewConditions`, `Forecast`, `ForecastLookup`, `NewForecast`, `Wind`, `Precipitation`, `DewMargin`, `CloudCover`, `Seeing`, `WithAtmosphereAt`, `(*Scorer).Rank`.
+    *   *Checkpoint:* `go test -race -tags="validation" ./atmosphere/... ./plan/...`, full verification gate.
+*   **PR 6 — Planetary Aspect and Saturn's Rings (6 files):**
+    *   *Files:* `github.com/TuSKan/astrogo/ephemeris/aspect.go`, `ephemeris/doc.go`, `github.com/TuSKan/astrogo/ephemeris/aspect_test.go`, `github.com/TuSKan/astrogo/plan/saturn_rings.go`, `github.com/TuSKan/astrogo/plan/saturn_rings_test.go`, `plan/doc.go`.
+    *   *Sentinels & key symbols added in PR 6:* `ErrUnsupportedAspectBody` (`github.com/TuSKan/astrogo/ephemeris/aspect.go`); `BodyAspect`, `(*Instant).Aspect`, `RingAspect`, `SaturnRings`.
+    *   *Checkpoint:* `go test -race -tags="validation" ./ephemeris/... ./plan/...`, full verification gate.
+*   **PR 7 — Point-Source Crumey (2014) Visual `SkyDepth`, Scene Cache, Domain Guards, and Example 28 (21 files):**
     *   *Files:* `docs/ROADMAP.md`, `docs/skybrightness.md`, `github.com/TuSKan/astrogo/optics/visual.go`, `optics/optics.go`, `optics/errors.go`, `optics/doc.go`, `github.com/TuSKan/astrogo/optics/visual_test.go`, `skybrightness/estimate.go`, `github.com/TuSKan/astrogo/skybrightness/estimate_test.go`, `skybrightness/dataset/sky.go`, `github.com/TuSKan/astrogo/skybrightness/skyplan/scene_cache.go`, `skybrightness/skyplan/imaging.go`, `skybrightness/skyplan/imaging_test.go`, `github.com/TuSKan/astrogo/skybrightness/skyplan/visual.go`, `skybrightness/skyplan/doc.go`, `github.com/TuSKan/astrogo/skybrightness/skyplan/visual_test.go`, `github.com/TuSKan/astrogo/skybrightness/skyplan/visual_network_test.go`, `github.com/TuSKan/astrogo/examples/28_meteor_shower_forecast/main.go`, `plan/doc.go`, `README.md`, `examples/network_examples_test.go`.
-    *   *Sentinels & key symbols added in PR 5:* `ErrInvalidVisualSetup`, `ErrInvalidFieldFactor`, `ErrInvalidLuminance` (`optics/errors.go`); `ErrTwilightDomain`, `ErrCloudyDomain` (`github.com/TuSKan/astrogo/skybrightness/skyplan/scene_cache.go`); `VisionRegime`, `FieldFactorLabThreshold`, `FieldFactorExperienced`, `FieldFactorTypical`, `FieldFactorCommonSense`, `VisualSetup`, `NakedEye`, `Binoculars`, `VisualTelescope`, `VisualThreshold`, `PointSourceLimitingMagnitude`, `(*Estimate).Luminance`, `VisualSpec`, `VisualEstimate`, `Visual`, `NewVisual`.
+    *   *Sentinels & key symbols added in PR 7:* `ErrInvalidVisualSetup`, `ErrInvalidFieldFactor`, `ErrInvalidLuminance` (`optics/errors.go`); `ErrTwilightDomain`, `ErrCloudyDomain` (`github.com/TuSKan/astrogo/skybrightness/skyplan/scene_cache.go`); `VisionRegime`, `FieldFactorLabThreshold`, `FieldFactorExperienced`, `FieldFactorTypical`, `FieldFactorCommonSense`, `VisualSetup`, `NakedEye`, `Binoculars`, `VisualTelescope`, `VisualThreshold`, `PointSourceLimitingMagnitude`, `(*Estimate).Luminance`, `VisualSpec`, `VisualEstimate`, `Visual`, `NewVisual`.
     *   *Checkpoint:* `go test -race ./optics/... ./skybrightness/...`, `go -C examples test ./...`, full verification gate.
-*   **PR 6 — WCS Pixel-to-Candidates Example 29 (3 files):**
+*   **PR 8 — WCS Pixel-to-Candidates Example 29 (3 files):**
     *   *Files:* `github.com/TuSKan/astrogo/examples/29_wcs_pixel_candidates/main.go`, `README.md`, `examples/network_examples_test.go`.
     *   *Checkpoint:* `go -C examples test -tags=network -run TestNetworkExamplesRun ./...`, full verification gate.
 
 ### Target Files to Create/Modify
 
-#### 1. `docs/ROADMAP.md` (Modify — PR 1, PR 4 & PR 5)
+#### 1. `docs/ROADMAP.md` (Modify — PR 1, PR 5 & PR 7)
 *   **Type / Scope:** Repository Documentation (checked by `internal/docsguard`)
-*   **Rationale:** Align roadmap checkboxes with already-shipped horizon and CIE luminosity code in PR 1, then keep package-qualified symbol checkboxes synchronized with `internal/docsguard` as PR 4 and PR 5 land.
-*   **Proposed Changes:** In PR 1, tick `plan.ParseHorizonProfile` (reworded to ASCII/CSV tables, removing JSON) and `plan.Horizon` under item 29, update item 30 unticked checkboxes to list each PR 4 symbol (`Forecast` and `Conditions` in `atmosphere`; `Wind`, `Precipitation`, `DewMargin`, `CloudCover`, and `Seeing` in `plan`) using its package-qualified symbol name matching PR 4's exported declarations for `internal/docsguard/roadmap_test.go`, and update Limitation C to note that `magnitude.Luminance` and `skybrightness/dataset/luminosity` already ship. Tick item 30 symbols in PR 4 and close Limitation C (for point-source visual limiting magnitude, noting extended-object contrast in `v1.x`) in PR 5.
+*   **Rationale:** Align roadmap checkboxes with already-shipped horizon and CIE luminosity code in PR 1, then keep package-qualified symbol checkboxes synchronized with `internal/docsguard` as PR 5 and PR 7 land.
+*   **Proposed Changes:** In PR 1, tick `plan.ParseHorizonProfile` (reworded to ASCII/CSV tables, removing JSON) and `plan.Horizon` under item 29, update item 30 unticked checkboxes to list each PR 5 symbol (`Forecast` and `Conditions` in `atmosphere`; `Wind`, `Precipitation`, `DewMargin`, `CloudCover`, and `Seeing` in `plan`) using its package-qualified symbol name matching PR 5's exported declarations for `internal/docsguard/roadmap_test.go`, and update Limitation C to note that `magnitude.Luminance` and `skybrightness/dataset/luminosity` already ship. Tick item 30 symbols in PR 5 and close Limitation C (for point-source visual limiting magnitude, noting extended-object contrast in `v1.x`) in PR 7.
 
-#### 2. `docs/skybrightness.md` (Modify — PR 1 & PR 5)
+#### 2. `docs/skybrightness.md` (Modify — PR 1 & PR 7)
 *   **Type / Scope:** Architecture Documentation
-*   **Rationale:** Remove stale statements claiming CIE `V(λ)`/`V′(λ)` and `unit.LuminanceCdM2` producers do not exist, and record Crumey (2014) point-source completion when PR 5 lands.
-*   **Proposed Changes:** In PR 1, update §16's "Visual limiting magnitude" row to reflect shipped `remote.CIELuminosity`, `skybrightness/dataset/luminosity`, and `magnitude.Luminance`. In PR 5, mark point-source Crumey (2014) resolved via `PointSourceLimitingMagnitude` (`optics`) and `Visual` (`skybrightness/skyplan`), keeping extended-object contrast listed as `v1.x` work.
+*   **Rationale:** Remove stale statements claiming CIE `V(λ)`/`V′(λ)` and `unit.LuminanceCdM2` producers do not exist, and record Crumey (2014) point-source completion when PR 7 lands.
+*   **Proposed Changes:** In PR 1, update §16's "Visual limiting magnitude" row to reflect shipped `remote.CIELuminosity`, `skybrightness/dataset/luminosity`, and `magnitude.Luminance`. In PR 7, mark point-source Crumey (2014) resolved via `PointSourceLimitingMagnitude` (`optics`) and `Visual` (`skybrightness/skyplan`), keeping extended-object contrast listed as `v1.x` work.
 
-#### 3. `plan/errors.go` (Modify — PR 2 & PR 4)
+#### 3. `plan/errors.go` (Modify — PR 2, PR 3 & PR 5)
 *   **Type / Scope:** Go Library (`plan`)
 *   **Rationale:** Provide static sentinel errors wrapped with `%w` for invalid constraint bands/ranges, candidate reuse envelope mismatches, nil forecasts, sky-brightness domain refusals, and non-finite custom merit scores.
 *   **Proposed Changes:**
-    *   In PR 2: Add exported sentinels `ErrInvalidAltitudeBand`, `ErrInvalidHorizonBand`, `ErrInvalidIlluminationRange`, and `ErrCandidateEnvelope`.
-    *   In PR 4: Add exported sentinels `ErrNilForecast`, `ErrSkyDomainLimit`, and `ErrInvalidMeritScore`.
+    *   In PR 2: Add exported sentinel `ErrSkyDomainLimit`.
+    *   In PR 3: Add exported sentinels `ErrInvalidAltitudeBand`, `ErrInvalidHorizonBand`, `ErrInvalidIlluminationRange`, and `ErrCandidateEnvelope`.
+    *   In PR 5: Add exported sentinels `ErrNilForecast` and `ErrInvalidMeritScore`.
 
-#### 4. `plan/constraint.go` (Modify — PR 2 & PR 4)
+#### 4. `plan/constraint.go` (Modify — PR 2 & PR 3)
 *   **Type / Scope:** Go Library (`plan`)
-*   **Rationale:** Add upper-bound altitude bands without `Not`, add JSON-safe `Unknown` reporting on `Result`, and define one uniform `MissingDataPolicy` enum across data-backed constraints.
+*   **Rationale:** Add JSON-safe `Unknown` reporting on `Result`, define one uniform `MissingDataPolicy` enum across data-backed constraints, and add upper-bound altitude bands without `Not`.
 *   **Proposed Changes:**
-    *   In PR 2: Add unexported `max angle.Angle` and `hasMax bool` fields to `Altitude`; add `AltitudeBand(min, max angle.Angle) (Altitude, error)` rejecting non-finite angles or `min > max` with `ErrInvalidAltitudeBand` while preserving `0°` as a valid upper bound and preserving existing `Altitude{Threshold}` struct literals; enforce `alt <= max` in `Altitude.CheckCtx` when `hasMax` is true.
-    *   In PR 4: Add `Unknown bool` to `Result` and enforce finite-only `Result.Value` (`Value == 0` when `Unknown == true`); update `Result.String()` to render `PASS (unverified): <reason>` and `FAIL (unknown): <reason>` without `(value=...)` when `Unknown == true`; add `MissingDataPolicy` (`MissingDefault = 0`, `MissingFailClosed`, `MissingPassUnverified`) with `String() string` (`"default"`, `"fail-closed"`, `"pass-unverified"`, treating unknown values like `MissingDefault`).
+    *   In PR 2: Add `Unknown bool` to `Result` and enforce finite-only `Result.Value` (`Value == 0` when `Unknown == true`); update `Result.String()` to render `PASS (unverified): <reason>` and `FAIL (unknown): <reason>` without `(value=...)` when `Unknown == true`; add `MissingDataPolicy` (`MissingDefault = 0`, `MissingFailClosed`, `MissingPassUnverified`) with `String() string` (`"default"`, `"fail-closed"`, `"pass-unverified"`, treating unknown values like `MissingDefault`).
+    *   In PR 3: Add unexported `max angle.Angle` and `hasMax bool` fields to `Altitude`; add `AltitudeBand(min, max angle.Angle) (Altitude, error)` rejecting non-finite angles or `min > max` with `ErrInvalidAltitudeBand` while preserving `0°` as a valid upper bound and preserving existing `Altitude{Threshold}` struct literals; enforce `alt <= max` in `Altitude.CheckCtx` when `hasMax` is true.
 
-#### 5. `plan/constraint_more.go` (Modify — PR 2)
+#### 5. `plan/constraint_more.go` (Modify — PR 3)
 *   **Type / Scope:** Go Library (`plan`)
 *   **Rationale:** Support bounded horizon bands (`0°–10°` above local skyline) and target-own-phase filtering without misusing `MoonIllum`.
 *   **Proposed Changes:**
     *   Add unexported `maxMargin angle.Angle` and `hasMax bool` fields to `Horizon` and `HorizonBand(minMargin, maxMargin angle.Angle) (Horizon, error)` rejecting `minMargin > maxMargin` or non-finite values with `ErrInvalidHorizonBand`; enforce `minMargin <= alt - site.HorizonAt(az) <= maxMargin` in `Horizon.CheckCtx` while preserving `Result.Value = (alt - (site.HorizonAt(az) + Margin)).Degrees()` so `TestHorizonMarginRaisesTheBar` passes unmodified.
     *   Add `TargetIllumination`, `IlluminationOption`, `WithIlluminationProvider(eph.Provider)`, and `NewTargetIllumination(min, max float64, opts ...IlluminationOption) (TargetIllumination, error)` validating `0 <= min <= max <= 1` and non-NaN (`ErrInvalidIlluminationRange`, zero-value `TargetIllumination{}` representing `[0, 0]`); implement `Check` and `CheckCtx` (with `var _ ConstraintCtx = TargetIllumination{}`) computing `k = (1 + cos i)/2` (Meeus ch. 48, `Result.Value` in `[0, 1]`), reading every `MovingBody`'s target state from `mb.Provider()` (fallback `c.provider`/`eph.Default()`) and Sun/Earth states from `c.provider` (`eph.Default()`), returning `0` illumination when `satelliteEclipsed`, and returning `Result{Pass: false, Value: 0, Reason: "target has no reflected phase"}` for `Sun` and non-`MovingBody` fixed targets (`*Star`, `*DeepSkyObject`, `*Constellation`, custom fixed `Observable`s).
 
-#### 6. `plan/visible_tonight.go` (Modify — PR 2 & PR 4)
+#### 6. `plan/visible_tonight.go` (Modify — PR 3 & PR 5)
 *   **Type / Scope:** Go Library (`plan`)
 *   **Rationale:** Generalize single-night discovery to arbitrary caller windows with normalized per-window peaks, FD-free candidate gathering, concurrency-safe value-copied seed `coord.Context` + frozen `runSky` caching, `ctx` cancellation, and dynamic atmospheres.
 *   **Proposed Changes:**
-    *   In PR 2: Define `VisibleWindow` (embedding `Window` plus `PeakTime`, `PeakAltitude`, `PeakAzimuth`, `Direction`, `ApparentMag`, `Constellation`, `ConstellationAbbr`, `RiseTime`, `TransitTime`, `SetTime`, `SkyNote`, `Unverified bool`) and normalize `VisibleObject{Target resolve.Target, Windows []VisibleWindow, Members []VisibleObject}` with `BestWindow() (VisibleWindow, bool)` returning `(VisibleWindow{}, false)` on empty `Windows` and otherwise selecting lowest `ApparentMag`, highest `PeakAltitude`, then earliest `PeakTime`.
-    *   In PR 2: Rename `VisibleTonightOption` to `VisibleOption` (retaining undeprecated `type VisibleTonightOption = VisibleOption`) and rename internal `visibleTonightConfig` to `visibleConfig`; add FD-free `VisibleCandidates` (`valid bool`, gathered `(Window, magLimit)`, consolidated `[]resolve.Target`, handle-free solar-system and planetary-moon descriptors, gather-time `ErrIncomplete` skips), `GatherVisibleCandidates(ctx, w, brightSources, planetProvider, magLimit, opts...) (VisibleCandidates, error)` (honoring `WithPlanetaryMoons` and `WithSmallBodyKernels`, staging SPKs into `remote` cache under `[w.Start - 24h, w.End + 24h]`, closing all handles immediately), `WithCandidates(VisibleCandidates)` (ignoring `brightSources`, enforcing `ErrCandidateEnvelope` including on zero-value `VisibleCandidates{}`, binding `planetProvider`, transiently reopening cached SPKs via `eph.NewProvider`, closing on return, and merging skips), and `WithConstraints(cs ...Constraint)` (overriding `WithMinAltitude` and `-HorizonDip` when `cs` contains `Altitude` or `Horizon`).
-    *   In PR 2: Implement `VisibleDuring(ctx, site, w, brightSources, planetProvider, magLimit, opts...) ([]VisibleObject, error)`: sample `SearchBright`, solar-system bodies, and planetary moons daily across `[w.Start, w.End]` with pre-screen limit `magLimit + 1.0` for `w.Duration() > 24h` (deduplicating via `catalog.Consolidate`); build and pre-warm one seed `*coord.Context` (`siteContext(w.Start, site)`, `SetTime(w.End)`, `SetTime(w.Start)`) before `parallel.Map` and give each worker its own value copy `c := *seedCtx` alongside a frozen pre-warmed `runSky` (chunked over long spans); call `observableWindowsCtx` returning `([]Window, []bool, error)` to populate per-window `Unverified`, `VisibilityEvents(obj, site, w)` partitioned at `EventSet` for per-window `RiseTime`/`TransitTime`/`SetTime`, and per-window peaks/magnitudes (dropping windows with missing photometry or `ApparentMag >= magLimit`); sort `[]VisibleObject` by `BestWindow()`'s `ApparentMag` ascending, `PeakAltitude` descending, `PeakTime` ascending, `Target.Name` ascending; emit one bounded `logging.InfoContext`/`WarnContext` summary; and rewrite `VisibleTonight` to call `NightOf(..., AstronomicalTwilight)` and delegate to `VisibleDuring`.
-    *   In PR 4: Add `WithAtmosphereAt(func(epoch.Time) (*atmosphere.Atmosphere, error))` overriding static `WithAtmosphere`.
+    *   In PR 3: Define `VisibleWindow` (embedding `Window` plus `PeakTime`, `PeakAltitude`, `PeakAzimuth`, `Direction`, `ApparentMag`, `Constellation`, `ConstellationAbbr`, `RiseTime`, `TransitTime`, `SetTime`, `SkyNote`, `Unverified bool`) and normalize `VisibleObject{Target resolve.Target, Windows []VisibleWindow, Members []VisibleObject}` with `BestWindow() (VisibleWindow, bool)` returning `(VisibleWindow{}, false)` on empty `Windows` and otherwise selecting lowest `ApparentMag`, highest `PeakAltitude`, then earliest `PeakTime`.
+    *   In PR 3: Rename `VisibleTonightOption` to `VisibleOption` (retaining undeprecated `type VisibleTonightOption = VisibleOption`) and rename internal `visibleTonightConfig` to `visibleConfig`; add FD-free `VisibleCandidates` (`valid bool`, gathered `(Window, magLimit)`, consolidated `[]resolve.Target`, handle-free solar-system and planetary-moon descriptors, gather-time `ErrIncomplete` skips), `GatherVisibleCandidates(ctx, w, brightSources, planetProvider, magLimit, opts...) (VisibleCandidates, error)` (honoring `WithPlanetaryMoons` and `WithSmallBodyKernels`, staging SPKs into `remote` cache under `[w.Start - 24h, w.End + 24h]`, closing all handles immediately), `WithCandidates(VisibleCandidates)` (ignoring `brightSources`, enforcing `ErrCandidateEnvelope` including on zero-value `VisibleCandidates{}`, binding `planetProvider`, transiently reopening cached SPKs via `eph.NewProvider`, closing on return, and merging skips), and `WithConstraints(cs ...Constraint)` (overriding `WithMinAltitude` and `-HorizonDip` when `cs` contains `Altitude` or `Horizon`).
+    *   In PR 3: Implement `VisibleDuring(ctx, site, w, brightSources, planetProvider, magLimit, opts...) ([]VisibleObject, error)`: sample `SearchBright`, solar-system bodies, and planetary moons daily across `[w.Start, w.End]` with pre-screen limit `magLimit + 1.0` for `w.Duration() > 24h` (deduplicating via `catalog.Consolidate`); build and pre-warm one seed `*coord.Context` (`siteContext(w.Start, site)`, `SetTime(w.End)`, `SetTime(w.Start)`) before `parallel.Map` and give each worker its own value copy `c := *seedCtx` alongside a frozen pre-warmed `runSky` (chunked over long spans); call `observableWindowsCtx` returning `([]Window, []bool, error)` to populate per-window `Unverified`, `VisibilityEvents(obj, site, w)` partitioned at `EventSet` for per-window `RiseTime`/`TransitTime`/`SetTime`, and per-window peaks/magnitudes (dropping windows with missing photometry or `ApparentMag >= magLimit`); sort `[]VisibleObject` by `BestWindow()`'s `ApparentMag` ascending, `PeakAltitude` descending, `PeakTime` ascending, `Target.Name` ascending; emit one bounded `logging.InfoContext`/`WarnContext` summary; and rewrite `VisibleTonight` to call `NightOf(..., AstronomicalTwilight)` and delegate to `VisibleDuring`.
+    *   In PR 5: Add `WithAtmosphereAt(func(epoch.Time) (*atmosphere.Atmosphere, error))` overriding static `WithAtmosphere`.
 
-#### 7. `plan/moons.go` (Modify — PR 2)
+#### 7. `plan/moons.go` (Modify — PR 3)
 *   **Type / Scope:** Go Library (`plan`)
 *   **Rationale:** Support multi-day pre-screening and FD-free SPK staging/transient reopening for planetary-moon candidates inside `GatherVisibleCandidates` and `VisibleDuring`.
 *   **Proposed Changes:** Refactor `gatherPlanetaryMoons` and `moonCandidates` ([`plan/moons.go`](../../plan/moons.go#L152-L231)) to evaluate moon magnitudes across the multi-day pre-screen instants (single midpoint for `<= 24h`, daily samples with `magLimit + 1.0` for `> 24h`), return handle-free moon candidate descriptors carrying `(name, kernel)` with no live `eph.Provider` pointers retained once staged kernels are closed, and add a helper reopening only the distinct `kernels` needed by surviving moon candidates during `VisibleDuring` (closed on return).
 
-#### 8. `plan/runsky.go` (Modify — PR 2)
+#### 8. `plan/runsky.go` (Modify — PR 3)
 *   **Type / Scope:** Go Library (`plan`)
 *   **Rationale:** Eliminate concurrent map-write races when `VisibleDuring` shares pre-warmed Sun/Moon sky state across `parallel.Map` workers and off-grid `refineBisect` probes.
 *   **Proposed Changes:** Add an unexported `frozen bool` flag and `freeze()` helper on `runSky`: once pre-warmed over the coarse sample grid and frozen before `parallel.Map`, `sunAltitude`, `moonTopocentric`, and `moonIllumination` read hits lock-free and compute off-grid misses without mutating the underlying maps (delegating frozen Moon position lookups to `moonPlaces` in `plan/plan.go`).
 
-#### 9. `plan/plan.go` (Modify — PR 2 & PR 4)
+#### 9. `plan/plan.go` (Modify — PR 3 & PR 5)
 *   **Type / Scope:** Go Library (`plan`)
-*   **Rationale:** Support `ctx.Err()` cancellation, lock-free frozen `moonPlaces`, per-window unverified flags, and short-circuiting geometric-before-`SkyDepth` evaluation in PR 2, then add `Evaluation` `Unverified`, `Planner` `Scorer`, `(*Scorer).Rank`, `ScoredTarget` `Unscored`/`Unverified`, and Moon-error propagation in PR 4.
+*   **Rationale:** Support `ctx.Err()` cancellation, lock-free frozen `moonPlaces`, per-window unverified flags, and short-circuiting geometric-before-`SkyDepth` evaluation in PR 3, then add `Evaluation` `Unverified`, `Planner` `Scorer`, `(*Scorer).Rank`, `ScoredTarget` `Unscored`/`Unverified`, and Moon-error propagation in PR 5.
 *   **Proposed Changes:**
-    *   In PR 2: Add read-only frozen lookup on `moonPlaces` (`plan/plan.go:486-502`) so frozen `runSky` skips map writes on off-grid misses; add internal `observableWindowsCtx(ctx context.Context, obj Observable, start, end epoch.Time, step unit.Duration, site *Site, ctxAt func(epoch.Time) *coord.Context, sky *runSky, constraints ...Constraint) ([]Window, []bool, error)` checking `ctx.Err()` on every step, using a short-circuiting boolean fast path (evaluating cheap geometric/time/weather gates before `LimitingMagnitudeConstraint`, and refining geometric/weather windows before evaluating `LimitingMagnitudeConstraint` within surviving intervals), and returning per-window `unverified` booleans, with public `ObservableWindows` keeping its signature and delegating with `context.Background()`.
-    *   In PR 4: Add `Unverified bool` to `Evaluation` (`eval.Observable && anyUnknown`); add optional `Scorer *Scorer` to `Planner`; add optional `Merit func(obj Observable, eval Evaluation, ctx *coord.Context) (score float64, ok bool, err error)` to `Scorer` (returning `ErrInvalidMeritScore` on `NaN`/infinite `score`, `(0, nil)` on `ok == false`, and clamping finite `m` to `[0, 1]` scaled by `90.0 * priority`); add `Unscored bool` and `Unverified bool` to `ScoredTarget` and `(*Scorer).Rank(objs []Observable, t epoch.Time) ([]ScoredTarget, error)` (preserving `s > 0` filtering when `s.Merit == nil`, retaining observable `ok == false` targets with `Score: 0, Unscored: true` ordered after scored targets when `s.Merit != nil`, with `RankObservables` delegating to a default `Scorer`); remove `Scorer.Score`'s silent `moonMerit = 1.0` fallback on Moon lookup error (propagate error).
+    *   In PR 3: Add read-only frozen lookup on `moonPlaces` (`plan/plan.go:486-502`) so frozen `runSky` skips map writes on off-grid misses; add internal `observableWindowsCtx(ctx context.Context, obj Observable, start, end epoch.Time, step unit.Duration, site *Site, ctxAt func(epoch.Time) *coord.Context, sky *runSky, constraints ...Constraint) ([]Window, []bool, error)` checking `ctx.Err()` on every step, using a short-circuiting boolean fast path (evaluating cheap geometric/time/weather gates before `LimitingMagnitudeConstraint`, and refining geometric/weather windows before evaluating `LimitingMagnitudeConstraint` within surviving intervals), and returning per-window `unverified` booleans, with public `ObservableWindows` keeping its signature and delegating with `context.Background()`.
+    *   In PR 5: Add `Unverified bool` to `Evaluation` (`eval.Observable && anyUnknown`); add optional `Scorer *Scorer` to `Planner`; add optional `Merit func(obj Observable, eval Evaluation, ctx *coord.Context) (score float64, ok bool, err error)` to `Scorer` (returning `ErrInvalidMeritScore` on `NaN`/infinite `score`, `(0, nil)` on `ok == false`, and clamping finite `m` to `[0, 1]` scaled by `90.0 * priority`); add `Unscored bool` and `Unverified bool` to `ScoredTarget` and `(*Scorer).Rank(objs []Observable, t epoch.Time) ([]ScoredTarget, error)` (preserving `s > 0` filtering when `s.Merit == nil`, retaining observable `ok == false` targets with `Score: 0, Unscored: true` ordered after scored targets when `s.Merit != nil`, with `RankObservables` delegating to a default `Scorer`); remove `Scorer.Score`'s silent `moonMerit = 1.0` fallback on Moon lookup error (propagate error).
 
-#### 10. `plan/observing_groups.go` (Modify — PR 2)
+#### 10. `plan/observing_groups.go` (Modify — PR 3)
 *   **Type / Scope:** Go Library (`plan`)
 *   **Rationale:** Align unresolved-star grouping and `WithResolution` with the normalized `VisibleObject.Windows` schema and unified `VisibleOption`.
 *   **Proposed Changes:** Update `WithResolution` to return `VisibleOption`; update `placedObject` to place each star at `BestWindow().PeakTime`; update `groupRow` to sort members by `BestWindow().ApparentMag`, deep-clone the brightest counted member's `Windows` slice (never mutating `Members[0].Windows` in place), and for each window `rw` in `row.Windows` sum flux `sum(10^(-0.4 * mw.ApparentMag))` across every counted member having an overlapping `VisibleWindow` (`rw.Overlaps(mw)`), writing `-2.5 * math.Log10(flux)` onto `rw.ApparentMag` when more than one counted member overlaps `rw`.
 
-#### 11. `plan/observing_groups_test.go` (Modify — PR 2)
+#### 11. `plan/observing_groups_test.go` (Modify — PR 3)
 *   **Type / Scope:** Unit Test (`plan`)
 *   **Rationale:** Keep observing-group unit tests compiling and verifying combined flux and non-aliasing on the normalized `VisibleObject` struct.
 *   **Proposed Changes:** Update `placed` helper literals and assertions from top-level `ApparentMag` to `Windows[0].ApparentMag` / `BestWindow()`, verify multi-window overlapping flux summation, and verify member `Windows` slices are not mutated by grouping.
 
-#### 12. `plan/visible_tonight_test.go` (Modify — PR 2)
+#### 12. `plan/visible_tonight_test.go` (Modify — PR 3)
 *   **Type / Scope:** Unit Test (`plan`)
 *   **Rationale:** Update existing `VisibleTonight` unit tests to read per-window circumstances from `VisibleObject.Windows` / `BestWindow()`.
 *   **Proposed Changes:** Migrate assertions from removed top-level `VisibleObject` fields (`PeakTime`, `PeakAltitude`, `PeakAzimuth`, `Direction`, `ApparentMag`, `Constellation`, `RiseTime`, `TransitTime`, `SetTime`, `SkyNote`) onto `vo.Windows[0]` / `vo.BestWindow()`.
 
-#### 13. `plan/visible_tonight_extinction_test.go` (Modify — PR 2)
+#### 13. `plan/visible_tonight_extinction_test.go` (Modify — PR 3)
 *   **Type / Scope:** Unit Test (`plan`)
 *   **Rationale:** Migrate V-band extinction test helper `dimming` to read `ApparentMag` and `PeakAltitude` from `BestWindow()`.
 *   **Proposed Changes:** Update `dimming` and `siriusTonight` assertions to use `VisibleObject.BestWindow()`.
 
-#### 14. `plan/visible_tonight_groups_test.go` (Modify — PR 2)
+#### 14. `plan/visible_tonight_groups_test.go` (Modify — PR 3)
 *   **Type / Scope:** Unit Test (`plan`)
 *   **Rationale:** Migrate observing-group integration assertions to read combined magnitude from `BestWindow()`.
 *   **Proposed Changes:** Update group row assertions on `VisibleObject.Windows` / `BestWindow()`.
 
-#### 15. `plan/visible_tonight_internal_test.go` (Modify — PR 2)
+#### 15. `plan/visible_tonight_internal_test.go` (Modify — PR 3)
 *   **Type / Scope:** Internal Unit Test (`plan`)
 *   **Rationale:** Keep internal candidate-gathering tests aligned with the renamed `visibleConfig` struct.
 *   **Proposed Changes:** Update the three `visibleTonightConfig` references at lines 135, 157, and 212 to `visibleConfig` and keep `candidateFromTarget` / `gatherCandidates` call sites compiling.
 
-#### 16. `plan/visible_tonight_network_test.go` (Modify — PR 2)
+#### 16. `plan/visible_tonight_network_test.go` (Modify — PR 3)
 *   **Type / Scope:** Network Test (`plan`)
 *   **Rationale:** Keep live-network `VisibleTonight` checks aligned with normalized `VisibleObject`.
 *   **Proposed Changes:** Update field reads on `VisibleObject` rows to `BestWindow()`.
 
-#### 17. `github.com/TuSKan/astrogo/plan/visible_during_test.go` (Create — PR 2)
+#### 17. `github.com/TuSKan/astrogo/plan/visible_during_test.go` (Create — PR 3)
 *   **Type / Scope:** Unit Test (`plan`)
 *   **Rationale:** Cover all new discovery, multi-window, constraint-band, FD-free candidate reuse, cancellation, concurrency, and target-illumination behaviors offline.
 *   **Proposed Changes:**
-    *   **Multi-window & twilight discovery:** Twilight/daytime `VisibleDuring` without `ErrNoTwilight`; midnight-crossing and multi-day spans returning distinct `VisibleWindow` peaks, per-window `Unverified` isolation (Night 1 clear, Night 2 unverified), `BestWindow()` tie-breaking, deterministic top-level `[]VisibleObject` sorting, and daily `SearchBright` + moving-body pre-screening finding a waxing Moon or comet faint at `mid`.
+    *   **Multi-window & twilight discovery:** Twilight/daytime `VisibleDuring` without `ErrNoTwilight`; midnight-crossing and multi-day spans returning distinct `VisibleWindow` peaks, per-window `Unverified` isolation (Night 1 clear, Night 2 unverified, using a stub `SkyDepth` that returns `ErrSkyDomainLimit` on Night 2), `BestWindow()` tie-breaking, deterministic top-level `[]VisibleObject` sorting, and daily `SearchBright` + moving-body pre-screening finding a waxing Moon or comet faint at `mid`.
     *   **Options & FD-free candidate reuse:** `WithConstraints` overriding `WithMinAltitude` and `-HorizonDip`; `GatherVisibleCandidates` / `WithCandidates` running repeated turns offline with zero provider calls, ignoring `brightSources`, and rejecting zero-value `VisibleCandidates{}` or wider `(w, magLimit)` with `ErrCandidateEnvelope`.
     *   **Concurrency, cancellation & fast paths:** Goroutine-local seed `coord.Context` + frozen `runSky` / `moonPlaces` under `-race`; canceled `ctx` aborting `observableWindowsCtx` on the next sample step; short-circuiting avoiding `SkyDepth` calls on rejected instants.
     *   **Bounds & target illumination:** `AltitudeBand` (including `max == 0°` and `min > max`), `HorizonBand` (including `Result.Value` backward compatibility), and `TargetIllumination` (`Moon`, `Venus`, `*Asteroid`/`*Comet` single-body provider, sunlit vs. eclipsed `*Satellite`, `*Star`, `Sun`, invalid bounds).
 
-#### 18. `examples/20_whats_visible_tonight/main.go` (Modify — PR 2)
+#### 18. `examples/20_whats_visible_tonight/main.go` (Modify — PR 3)
 *   **Type / Scope:** Runnable Example (`examples`)
 *   **Rationale:** Keep existing example compiling and displaying peak circumstances under the normalized `VisibleObject` schema.
 *   **Proposed Changes:** Update `printVisibleTonightTable` to read `w, ok := obj.BestWindow()` for peak time, altitude, azimuth, direction, magnitude, constellation, rise/set, and sky note.
 
-#### 19. `github.com/TuSKan/astrogo/examples/27_low_moon_twilight/main.go` (Create — PR 2)
+#### 19. `github.com/TuSKan/astrogo/examples/27_low_moon_twilight/main.go` (Create — PR 3)
 *   **Type / Scope:** Offline Runnable Example (`examples`)
 *   **Rationale:** Fulfill issue #698's twilight low-Moon acceptance scenario offline in unoccupied slot `27` (`examples/26_exoplanet` occupies slot `26`).
 *   **Proposed Changes:** Call `epoch.RegisterModel(epoch.ZeroModel{})` (matching `examples/21_tonight/main.go` so `TestOfflineExamplesRun` sees zero `WARN` logs), and reconstruct the 2026-09-26 São Paulo evening scene (`17:45–19:30` local time) with a surveyed `HorizonProfile`, `HorizonBand(0°, 10°)`, `NewTargetIllumination(0.95, 1.0)`, `Sun` twilight ceiling, and `VisibleDuring`, printing every qualifying window, peak altitude/azimuth, illumination, and angular diameter.
 
-#### 20. `github.com/TuSKan/astrogo/plan/local_lunar_eclipse.go` (Create — PR 3)
+#### 20. `github.com/TuSKan/astrogo/plan/local_lunar_eclipse.go` (Create — PR 4)
 *   **Type / Scope:** Go Library (`plan`)
 *   **Rationale:** Expose site-free geocentric lunar eclipse contact instants (`P1`, `U1–U4`, `P4`) and observer-specific horizon visibility without altering solar `EclipseContact`.
 *   **Proposed Changes:**
@@ -582,17 +602,17 @@ All changes are split across six incremental, buildable PRs targeting `v0.29.0` 
     *   **Local types:** Define `LunarEclipseContact{Time epoch.Time, GeometricAltitude, Altitude, Azimuth, HorizonClearance angle.Angle, Visible bool}` (computed with airless and refracted `coord.Context`s; `HorizonClearance = Altitude - site.HorizonAt(Azimuth)`, `Visible = HorizonClearance >= 0`) and `LocalLunarEclipse{Eclipse EclipseEvent, Visible bool, P1, Maximum, P4 LunarEclipseContact, U1, U2, U3, U4 *LunarEclipseContact}`.
     *   **Local inclusion & visibility (`LocalLunarEclipses(site *Site, w Window, prov eph.Provider) ([]LocalLunarEclipse, error)`):** Pad geocentric `LunarEclipseContacts` by `±4h`; include eclipses where `[P1, P4] ∩ w` is non-empty and topocentric airless `GeometricAltitude + lunarSemiDiameter >= site.RiseSetThreshold()` at any `1-minute` step or contact instant in `[P1, P4] ∩ w` (matching `MoonEvents`); set top-level `Visible` true when refracted `Altitude + lunarSemiDiameter >= site.HorizonAt(Azimuth)` at any `1-minute` step or contact instant in `[P1, P4] ∩ w`.
 
-#### 21. `plan/phases.go` (Modify — PR 3)
+#### 21. `plan/phases.go` (Modify — PR 4)
 *   **Type / Scope:** Go Library (`plan`)
 *   **Rationale:** Share geocentric lunar eclipse discovery between `LunarEclipses` and `LunarEclipseContacts` with zero duplicated Danjon shadow code.
 *   **Proposed Changes:** Extract an internal helper reused by both `LunarEclipses` and `LunarEclipseContacts`, and cross-reference `LunarEclipseContacts` and `LocalLunarEclipses` in `LunarEclipses` doc comments.
 
-#### 22. `github.com/TuSKan/astrogo/plan/local_lunar_eclipse_test.go` (Create — PR 3)
+#### 22. `github.com/TuSKan/astrogo/plan/local_lunar_eclipse_test.go` (Create — PR 4)
 *   **Type / Scope:** Unit & Integration Test (`plan`)
 *   **Rationale:** Verify contact presence, `[P1, P4]` overlap, partial-horizon visibility, terrain clearance, and external accuracy against NASA Canon and USNO.
 *   **Proposed Changes:** Add untagged offline tests covering total, partial, and penumbral eclipses (`nil` non-occurring `U1–U4`), `[P1, P4]` window-boundary overlap, mid-eclipse moonrise/moonset (maximum below horizon, partial contacts visible), selenelion airless `GeometricAltitude + lunarSemiDiameter >= RiseSetThreshold()` without double-counted refraction, `Site.HorizonProfile` masking (`Visible: false` when masked throughout `[P1, P4] ∩ w`), and `encoding/json` marshaling; add `integration`-tagged validation tests checking Danjon `1.01` contact times against NASA's Five Millennium Canon and topocentric Alt/Az against USNO (documenting Chauvenet `1.02` 30–60 s umbral / 1–2 min penumbral contact offset).
 
-#### 23. `github.com/TuSKan/astrogo/atmosphere/forecast.go` (Create — PR 4)
+#### 23. `github.com/TuSKan/astrogo/atmosphere/forecast.go` (Create — PR 5)
 *   **Type / Scope:** Go Library (`atmosphere`)
 *   **Rationale:** Provide an immutable, cadence-agnostic offline meteorological time series with idiomatic `(T, bool)` presence getters, analytic coverage intervals, explicit JSON schema, and direct `*Builder`/`*Atmosphere` projection.
 *   **Proposed Changes:**
@@ -600,90 +620,94 @@ All changes are split across six incremental, buildable PRs targeting `v0.29.0` 
     *   **`Forecast` & lookup:** Define `ForecastLookup{Source SourceRef, IssueAt time.Time, LeadTime time.Duration, SampleTime epoch.Time, Interpolated bool}` (`LeadTime = t.ToGo().Sub(prov.IssueAt)` when `!prov.IssueAt.IsZero()`, else `prov.LeadTime`) and `NewForecast(samples []Conditions, prov Provenance, maxGap time.Duration) (*Forecast, error)` rejecting empty slices, `maxGap < 0`, duplicate timestamps, and invalid values; expose `Span()`, `Coverage() [][2]epoch.Time`, `Provenance()`, and `At(t)` with linear scalar interpolation within `maxGap` and conservative mixed-bracket `Precipitation`.
     *   **`BuilderAt` & `AtmosphereAt`:** Return `ErrForecastNoCoverage` on `At(t)` miss; clone `base` (or `NewBuilder()` if nil); overlay only present `(Pressure, Temperature, Humidity)` preserving unprovided `b.s.surface` fields; overlay `AOD550` requiring `b.s.aerosol.ReferenceWavelength > 0` (setting `OpticalDepth = aod550`, `ReferenceWavelength = 550`, preserving `AngstromExp`/`SingleScatteringAlbedo`/`Asymmetry`/`ScaleHeight`); call `Clear()` on `CloudFraction == 0`; require `len(b.s.clouds) == 1` template layer when `CloudFraction > 0` or `CloudOpticalDepth` is present (else `ErrInvalidConditions`) and update its `Fraction` / `OpticalDepth`; stamp `Provenance`; and delegate `AtmosphereAt(t, base)` to `BuilderAt(t, base).Build()`.
 
-#### 24. `atmosphere/atmosphere.go` (Modify — PR 4)
+#### 24. `atmosphere/atmosphere.go` (Modify — PR 5)
 *   **Type / Scope:** Go Library (`atmosphere`)
 *   **Rationale:** Add defensive `(*Builder).Clone()` and export static validation sentinels for `Forecast` beside `ErrAtmosphereBuilder`.
 *   **Proposed Changes:** Add `(*Builder).Clone() *Builder` copying `b.s`, `b.s.clouds`, and `b.errs`; add `ErrEmptyForecast`, `ErrInvalidForecastMaxGap`, `ErrInvalidConditions`, and `ErrForecastNoCoverage`.
 
-#### 25. `atmosphere/doc.go` (Modify — PR 4)
+#### 25. `atmosphere/doc.go` (Modify — PR 5)
 *   **Type / Scope:** Package Documentation (`atmosphere`)
 *   **Rationale:** Document the new meteorological time-series types and `Builder.Clone` / `BuilderAt` / `AtmosphereAt`.
 *   **Proposed Changes:** Add concise documentation for `Forecast`, `Conditions`, `Coverage`, `BuilderAt`, and `AtmosphereAt`.
 
-#### 26. `github.com/TuSKan/astrogo/atmosphere/forecast_test.go` (Create — PR 4)
+#### 26. `github.com/TuSKan/astrogo/atmosphere/forecast_test.go` (Create — PR 5)
 *   **Type / Scope:** Unit Test (`atmosphere`)
 *   **Rationale:** Verify immutability, zero-value vs. missing fidelity, gap cutoffs, `Coverage()`, JSON round-trips, and `*Builder`/`*Atmosphere` bridging.
 *   **Proposed Changes:** Test `NewConditions` and `(T, bool)` getters (`0.0`/`false` vs. absent, snake-case JSON value vs. `null` and invalid-range `UnmarshalJSON` rejection), `NewForecast` validation (`NaN`, duplicate timestamps, negative `maxGap`/wind/AOD, `Seeing <= 0`, `Humidity`/`CloudFraction` outside `[0, 1]`, single-sample span), `Coverage()` splitting interior `> maxGap` gaps, `ForecastLookup.LeadTime`, linear interpolation, mixed-bracket `Precipitation`, `BuilderAt`/`AtmosphereAt` (`base == nil`, partial surface preservation, `ErrForecastNoCoverage`, `CloudFraction == 0` -> `Clear()`, single-layer vs. 0/multi-layer cloud rejection, `AOD550` overlay, `Builder.Clone()` non-aliasing), and concurrent reads under `-race`.
 
-#### 27. `github.com/TuSKan/astrogo/ephemeris/aspect.go` (Create — PR 4)
+#### 27. `github.com/TuSKan/astrogo/ephemeris/aspect.go` (Create — PR 6)
 *   **Type / Scope:** Go Library (`ephemeris`)
 *   **Rationale:** Provide reusable, light-time-corrected IAU WGCCRE 2015 / NAIF `pck00011` planetary pole-aspect geometry at the ephemeris layer matching `Instant.Astrometric`/`Apparent` and working with both planet centers and system barycenters.
 *   **Proposed Changes:** Add exported sentinel `ErrUnsupportedAspectBody`; add IAU WGCCRE 2015 (Archinal et al. 2018, CMDA 130:22, Table 1 / NAIF `pck00011.tpc`) pole elements for the seven non-Earth major planets (`Mercury`, `Venus`, `Mars`, `Jupiter`, `Saturn`, `Uranus`, `Neptune`, including Neptune's `N` term, Jupiter's `Ja–Je` terms, and Mars's Table 1 series); define `BodyAspect{SubObserverLat, SubSolarLat, PolePA angle.Angle, SameHemisphereLit bool, Distance unit.Length}` and unified `(*Instant).Aspect(target ID, obs Observer) (BodyAspect, error)` dispatching on `target.Body()` (accepting both planet centers and system barycenters, returning `ErrUnsupportedAspectBody` for `Earth`, `EarthMoonBarycenter`, and non-planetary IDs), solving light-time-retarded states at `t - τ` (TDB), planetocentric `SubObserverLat`, aberrated planetocentric `SubSolarLat`, `SameHemisphereLit = SubObserverLat * SubSolarLat > 0`, and `PolePA` in `[0°, 360°)` relative to Earth's `Pnm06a` true pole of date.
 
-#### 28. `ephemeris/doc.go` (Modify — PR 4)
+#### 28. `ephemeris/doc.go` (Modify — PR 6)
 *   **Type / Scope:** Package Documentation (`ephemeris`)
 *   **Rationale:** Document planetary aspect geometry and its IAU WGCCRE 2015 / NAIF `pck00011` reference.
 *   **Proposed Changes:** Document `BodyAspect`, `(*Instant).Aspect`, and `ErrUnsupportedAspectBody`.
 
-#### 29. `github.com/TuSKan/astrogo/ephemeris/aspect_test.go` (Create — PR 4)
+#### 29. `github.com/TuSKan/astrogo/ephemeris/aspect_test.go` (Create — PR 6)
 *   **Type / Scope:** Unit & Validation Test (`ephemeris`)
 *   **Rationale:** Validate all seven non-Earth planets' light-time-corrected sub-observer/sub-solar latitudes and pole PA against JPL Horizons across both barycenter and center IDs.
 *   **Proposed Changes:** Add untagged unit tests on IAU pole vectors, `target.Body()` barycenter vs. center dispatch, `SameHemisphereLit` sign changes and `0°` boundary, and `ErrUnsupportedAspectBody` (including `Earth` and `EarthMoonBarycenter`), plus `validation`-tagged comparison tests against JPL Horizons `ObsSub-LAT`, `SunSub-LAT`, and `NP.ang` covering all seven non-Earth planets (`Mercury`, `Venus`, `Mars`, `Jupiter`, `Saturn`, `Uranus`, `Neptune`), including Saturn's 2025 ring-plane crossing and unlit dark-face viewing.
 
-#### 30. `github.com/TuSKan/astrogo/plan/saturn_rings.go` (Create — PR 4)
+#### 30. `github.com/TuSKan/astrogo/plan/saturn_rings.go` (Create — PR 6)
 *   **Type / Scope:** Go Library (`plan`)
 *   **Rationale:** Provide a direct apparent-ring-size sibling to `plan.MoonLibration` and `plan.AngularDiameter`.
 *   **Proposed Changes:** Define `RingAspect{SubEarthLat, SubSolarLat, PositionAngle angle.Angle, SunlitSide bool, MajorAxis, MinorAxis angle.Angle}` and `SaturnRings(t epoch.Time, site *Site, prov eph.Provider) (RingAspect, error)` calling `ephemeris.At(prov, t).Aspect(ephemeris.SaturnBarycenter, obs)` (matching `plan.NewSaturn` so `ephemeris.Default()` and `de440s`/`de442` work without planet-center segment errors) and computing `MajorAxis = 2 * math.Asin(136775.0 / deltaKm)` and `MinorAxis = MajorAxis * math.Abs(math.Sin(SubEarthLat))`.
 
-#### 31. `github.com/TuSKan/astrogo/plan/saturn_rings_test.go` (Create — PR 4)
+#### 31. `github.com/TuSKan/astrogo/plan/saturn_rings_test.go` (Create — PR 6)
 *   **Type / Scope:** Unit Test (`plan`)
 *   **Rationale:** Verify apparent ring axes, sunlit vs. unlit face flag, and geocentric/topocentric handling.
 *   **Proposed Changes:** Test open-ring vs. 2025 edge-on epochs (`MinorAxis` shrinking near zero), dark-side viewing (`SunlitSide == false`), nil-site geocentric vs. site-topocentric parity, and nil-provider (`ephemeris.Default()`) fallback.
 
-#### 32. `github.com/TuSKan/astrogo/plan/weather.go` (Create — PR 4)
+#### 32. `github.com/TuSKan/astrogo/plan/weather.go` (Create — PR 5)
 *   **Type / Scope:** Go Library (`plan`)
 *   **Rationale:** Provide deterministic offline operational safety and observing-quality constraints over `*atmosphere.Forecast`.
-*   **Proposed Changes:** Implement `Wind{Forecast, Max unit.Velocity, CheckGusts bool, Missing}` (requiring `WindSpeed`, plus `WindGust` when `CheckGusts == true`, setting `Value = max(WindSpeed.MPS(), WindGust.MPS())` when checking gusts), `Precipitation{Forecast, Missing}`, `DewMargin{Forecast, MinDeltaK float64, Missing}`, `CloudCover{Forecast, Max unit.CloudFraction, Missing}`, and `Seeing{Forecast, Max angle.Angle, Missing}` with compile-time `ConstraintCtx` assertions, `ErrNilForecast` checks, fail-closed safety defaults (`Wind`, `Precipitation`, `DewMargin`), pass-unverified quality defaults (`CloudCover`, `Seeing`), exact comparison operators (`<=` / `>=`) and `Result.Value` units, and `ForecastLookup` provenance embedded in `Result.Reason`.
+*   **Proposed Changes:** Implement `Wind{Forecast, Max unit.Velocity, CheckGusts bool, Missing}` (requiring `WindSpeed`, plus `WindGust` when `CheckGusts == true`, setting `Value = max(WindSpeed.MetersPerSec(), WindGust.MetersPerSec())` when checking gusts), `Precipitation{Forecast, Missing}`, `DewMargin{Forecast, MinDeltaK float64, Missing}`, `CloudCover{Forecast, Max unit.CloudFraction, Missing}`, and `Seeing{Forecast, Max angle.Angle, Missing}` with compile-time `ConstraintCtx` assertions, `ErrNilForecast` checks, fail-closed safety defaults (`Wind`, `Precipitation`, `DewMargin`), pass-unverified quality defaults (`CloudCover`, `Seeing`), exact comparison operators (`<=` / `>=`) and `Result.Value` units, and `ForecastLookup` provenance embedded in `Result.Reason`.
 
-#### 33. `plan/skybrightness.go` (Modify — PR 4)
+#### 33. `plan/skybrightness.go` (Modify — PR 2 & PR 5)
 *   **Type / Scope:** Go Library (`plan`)
 *   **Rationale:** Eliminate all three `±Inf` JSON marshaling failures in `LimitingMagnitudeConstraint`, translate `ErrSkyDomainLimit` orthogonally with `(Boolean, MissingDataPolicy)`, and expose `(score, ok, err)` via `Merit` without breaking `ScoreMultiplier`.
 *   **Proposed Changes:**
-    *   **Field & check order:** Add `Missing MissingDataPolicy` to `LimitingMagnitudeConstraint` and enforce deterministic evaluation precedence: (1) `altaz.Alt() <= 0` -> `Result{Pass: !c.Boolean, Unknown: false, Value: 0, Reason: "target is below the horizon"}`; (2) `satelliteEclipsed` -> `Result{Pass: !c.Boolean, Unknown: false, Value: 0, Reason: "the target sends no light to detect"}`; (3) missing target photometry -> orthogonal `(Boolean, MissingDataPolicy)` `Unknown: true, Value: 0`; (4) `Sky.LimitingMagnitudeAt` -> `errors.Is(err, ErrSkyDomainLimit)` yields orthogonal `(Boolean, MissingDataPolicy)` `Unknown: true, Value: 0`, other errors propagate, else finite `margin = limMag - required`.
-    *   **`ScoreMultiplier` compatibility:** Keep `ScoreMultiplier` returning `(1, nil)` on unmeasured targets, `(0, nil)` on below-horizon/eclipsed targets, and propagating `ErrSkyDomainLimit` (`return 0, err`).
-    *   **`Merit` method:** Add `Merit(obj Observable, ctx *coord.Context) (score float64, ok bool, err error)` returning `(0, false, nil)` on missing photometry or `ErrSkyDomainLimit` and `(0, true, nil)` on below-horizon/eclipsed targets.
+    *   **Field & check order (PR 2):** Add `Missing MissingDataPolicy` to `LimitingMagnitudeConstraint` and enforce deterministic evaluation precedence: (1) `altaz.Alt() <= 0` -> `Result{Pass: !c.Boolean, Unknown: false, Value: 0, Reason: "target is below the horizon"}`; (2) `satelliteEclipsed` -> `Result{Pass: !c.Boolean, Unknown: false, Value: 0, Reason: "the target sends no light to detect"}`; (3) missing target photometry -> orthogonal `(Boolean, MissingDataPolicy)` `Unknown: true, Value: 0`; (4) `Sky.LimitingMagnitudeAt` -> `errors.Is(err, ErrSkyDomainLimit)` yields orthogonal `(Boolean, MissingDataPolicy)` `Unknown: true, Value: 0`, other errors propagate, else finite `margin = limMag - required`.
+    *   **`ScoreMultiplier` compatibility (PR 2):** Keep `ScoreMultiplier` returning `(1, nil)` on unmeasured targets, `(0, nil)` on below-horizon/eclipsed targets, and propagating `ErrSkyDomainLimit` (`return 0, err`).
+    *   **`Merit` method (PR 5):** Add `Merit(obj Observable, ctx *coord.Context) (score float64, ok bool, err error)` returning `(0, false, nil)` on missing photometry or `ErrSkyDomainLimit` and `(0, true, nil)` on below-horizon/eclipsed targets.
 
-#### 34. `plan/skybrightness_test.go` (Modify — PR 4)
+#### 34. `plan/skybrightness_test.go` (Modify — PR 2 & PR 5)
 *   **Type / Scope:** Unit Test (`plan`)
 *   **Rationale:** Verify JSON-safe finite `Result.Value` across all paths, check precedence, orthogonal `(Boolean, MissingDataPolicy)` behavior, `ErrSkyDomainLimit` degradation, and `Merit` vs. backward-compatible `ScoreMultiplier`.
-*   **Proposed Changes:** Update assertions for below-horizon + unmeasured precedence (`Unknown: false, Value: 0`), missing photometry (`Unknown: true, Value: 0`), `ErrSkyDomainLimit` across all `(Boolean, Missing)` combinations, `Merit` returning `(0, false, nil)` while `ScoreMultiplier` stays `(1, nil)` on unmeasured targets and propagates `ErrSkyDomainLimit`, and `encoding/json.Marshal` round-trips confirming zero `NaN`/`±Inf` errors.
+*   **Proposed Changes:**
+    *   In PR 2: Update assertions for below-horizon + unmeasured precedence (`Unknown: false, Value: 0`), missing photometry (`Unknown: true, Value: 0`), `ErrSkyDomainLimit` across all `(Boolean, Missing)` combinations, `ScoreMultiplier` staying `(1, nil)` on unmeasured targets and propagating `ErrSkyDomainLimit`, and `encoding/json.Marshal` round-trips confirming zero `NaN`/`±Inf` errors.
+    *   In PR 5: Assert `Merit` returns `(0, false, nil)` on unmeasured targets and on `ErrSkyDomainLimit`, where `ScoreMultiplier` returns `(1, nil)` and the error.
 
-#### 35. `plan/satellite_shadow_test.go` (Modify — PR 4)
+#### 35. `plan/satellite_shadow_test.go` (Modify — PR 2 & PR 5)
 *   **Type / Scope:** Unit Test (`plan`)
 *   **Rationale:** Verify eclipsed-satellite `LimitingMagnitudeConstraint` results remain `Unknown: false` with finite `Value: 0`.
-*   **Proposed Changes:** Assert an eclipsed satellite returns `Pass: false, Unknown: false, Value: 0` under `Boolean: true`, marshals to JSON without error, and yields `(0, true, nil)` from `Merit` / `(0, nil)` from `ScoreMultiplier`.
+*   **Proposed Changes:**
+    *   In PR 2: Assert an eclipsed satellite returns `Pass: false, Unknown: false, Value: 0` under `Boolean: true`, marshals to JSON without error, and yields `(0, nil)` from `ScoreMultiplier`.
+    *   In PR 5: Assert it yields `(0, true, nil)` from `Merit`.
 
-#### 36. `plan/schedule.go` (Modify — PR 4)
+#### 36. `plan/schedule.go` (Modify — PR 5)
 *   **Type / Scope:** Go Library (`plan`)
 *   **Rationale:** Propagate unverified passes onto scheduled blocks, distinguish fail-closed missing data from confirmed bad weather on unscheduled blocks, and wire `Planner` `Scorer` into `GreedyStrategy` and `PriorityStrategy`.
 *   **Proposed Changes:** Add `Unverified bool` to `ScheduledBlock`; add `CauseUnknown` to `UnscheduledCause` (`String()` returning `"unknown data"`); update `firstFailure` to return `(idx int, res Result, unverified bool, err error)` and `unscheduledTally` to track confirmed vs. `Unknown` rejections per constraint (reporting `CauseUnknown` when `Unknown` rejections exceed confirmed rejections on the winning constraint); propagate `(float64, error)` from `scoreBlockPlacement` in `GreedyStrategy` and `PriorityStrategy`.
 
-#### 37. `plan/strategy.go` (Modify — PR 4)
+#### 37. `plan/strategy.go` (Modify — PR 5)
 *   **Type / Scope:** Go Library (`plan`)
 *   **Rationale:** Wire `Planner` `Scorer` safely without mutating it, propagate scoring errors out of `scoreBlockPlacement`, and preserve `ScheduledBlock.Unverified` across `SwapOptimizedStrategy` swaps and gap insertions.
 *   **Proposed Changes:** Update `scoreBlockPlacement` to shallow-copy `sc := *planner.Scorer` when non-nil (defaulting nil `sc.Site` to `planner.Site` and nil `sc.Constraints` to `planner.Constraints`, never mutating `planner.Scorer`), return `(float64, error)` instead of silently falling back to `block.Priority`, and update `checkConstraintsInterval` to return `(ok, unverified bool, err error)` propagated into `ScheduledBlock.Unverified` in `swapPass` and `insertPass`.
 
-#### 38. `plan/unscheduled_reason_test.go` (Modify — PR 4)
+#### 38. `plan/unscheduled_reason_test.go` (Modify — PR 5)
 *   **Type / Scope:** Unit Test (`plan`)
 *   **Rationale:** Cover `CauseUnknown` and `ScheduledBlock.Unverified` across `GreedyStrategy`, `PriorityStrategy`, and `SwapOptimizedStrategy`.
 *   **Proposed Changes:** Add test cases verifying missing fail-closed safety weather yields `CauseUnknown` (distinct from confirmed high wind -> `CauseConstraint`), tie-breaking between confirmed and `Unknown` rejections, and pass-unverified quality weather setting `ScheduledBlock.Unverified = true` including after `SwapOptimizedStrategy` swaps/insertions.
 
-#### 39. `github.com/TuSKan/astrogo/plan/weather_test.go` (Create — PR 4)
+#### 39. `github.com/TuSKan/astrogo/plan/weather_test.go` (Create — PR 5)
 *   **Type / Scope:** Unit Test (`plan`)
 *   **Rationale:** Exercise weather constraints, `Forecast.Coverage()` + `Intersect`/`Subtract` splitting, `Planner` `Scorer` / `(*Scorer).Rank` custom `Merit` callbacks, `Unscored` ordering, and JSON marshaling.
 *   **Proposed Changes:** Test all five weather constraints (including `Wind` gust `Result.Value` and missing-speed behavior) under all three `MissingDataPolicy` modes and `ErrNilForecast`; 48h-forecast with interior 3-hour gap inside 7-day search via `Coverage()` + `Intersect`/`Subtract`; caller-composed `Scorer` `Merit` inside `(*Scorer).Rank` (verifying `Unscored: true` targets stay ordered after scored targets, `ErrInvalidMeritScore` on `NaN`, and unchanged `s > 0` behavior when `Merit == nil`) and `SwapOptimizedStrategy` (verifying non-mutation of `planner.Scorer` and error propagation); and `encoding/json.Marshal` round-trips across every `Result` and `Evaluation` state.
 
-#### 40. `github.com/TuSKan/astrogo/optics/visual.go` (Create — PR 5)
+#### 40. `github.com/TuSKan/astrogo/optics/visual.go` (Create — PR 7)
 *   **Type / Scope:** Go Library (`optics`)
 *   **Rationale:** Implement pure, zero-I/O point-source Crumey (2014, *MNRAS* 442, 2600, `arXiv:1405.4209`) visual limiting magnitude calculations and visual optical setups.
 *   **Proposed Changes:**
@@ -691,22 +715,22 @@ All changes are split across six incremental, buildable PRs targeting `v0.29.0` 
     *   **`VisualSetup` constructors:** Implement `NakedEye`, `Binoculars` (`F_T = 1`), and `VisualTelescope` (`F_T = √2`, `F_M = 1`, linear diameter `centralObstruction` giving `T_eff = transmission * (1 - o²)`, validating finite positive `t.Aperture`, `t.FocalLength`, `e.FocalLength`, `pupilDiameter`, `0 < transmission <= 1`, `0 <= centralObstruction < 1` with `ErrInvalidVisualSetup`).
     *   **Solver (`PointSourceLimitingMagnitude`):** Validate initialized `VisualSetup` (`ErrInvalidVisualSetup`), finite positive `fieldFactor` (`ErrInvalidFieldFactor`), and non-negative finite `scotopic`/`photopic` (`ErrInvalidLuminance`); compute apparent eyepiece luminances `B_phot,a` and `B_scot,a` (Eq. 66), classify `VisionRegime` from `B_phot,a` (`0.005`/`5.0 cd m⁻²`), map via `ρ_2850 = 1.408` (Eqs. 5–6) to unclamped `B_a` (stored in `VisualThreshold.AdaptationLuminance`), clamp `B_c = max(B_a, 1e-5)` (Eqs. 70–71), evaluate Blackwell Table 8 hyperbola Eqs. 28 & 34 (`a₁ = 5.949e-8`, `a₂ = -2.389e-7`, `a₃ = 2.459e-7`, `a₄ = 4.120e-4`, `a₅ = -4.225e-4`), apply Eq. 68 and `Z_V = 2.54e-6 lx` (Eq. 72), and return `VisualThreshold{LimitingMag, Regime, AdaptationLuminance, EffectivePupil, FieldFactor}`.
 
-#### 41. `optics/optics.go` (Modify — PR 5)
+#### 41. `optics/optics.go` (Modify — PR 7)
 *   **Type / Scope:** Go Library (`optics`)
 *   **Rationale:** Prevent confusion between the existing empirical aperture formula and the new Crumey visual model.
 *   **Proposed Changes:** Cross-reference `PointSourceLimitingMagnitude` and `Visual` (`skybrightness/skyplan`) in `Telescope.LimitingMagnitude()`'s doc comment, identifying it as an empirical dark-sky aperture rule of thumb.
 
-#### 42. `optics/errors.go` (Modify — PR 5)
+#### 42. `optics/errors.go` (Modify — PR 7)
 *   **Type / Scope:** Go Library (`optics`)
 *   **Rationale:** Export static validation sentinels for visual setup, observer field factor, and luminance inputs.
 *   **Proposed Changes:** Add `ErrInvalidVisualSetup`, `ErrInvalidFieldFactor`, and `ErrInvalidLuminance`.
 
-#### 43. `optics/doc.go` (Modify — PR 5)
+#### 43. `optics/doc.go` (Modify — PR 7)
 *   **Type / Scope:** Package Documentation (`optics`)
 *   **Rationale:** Document `VisualSetup` and `PointSourceLimitingMagnitude` in package docs.
 *   **Proposed Changes:** Add a brief overview of Crumey (2014) point-source visual threshold calculations beside existing optical arithmetic.
 
-#### 44. `github.com/TuSKan/astrogo/optics/visual_test.go` (Create — PR 5)
+#### 44. `github.com/TuSKan/astrogo/optics/visual_test.go` (Create — PR 7)
 *   **Type / Scope:** Unit Test (`optics`)
 *   **Rationale:** Independently validate Crumey (2014) equations against the paper's published worked examples and Table 1 to prevent transcription errors.
 *   **Proposed Changes:** Add four primary-source validation tests:
@@ -716,37 +740,37 @@ All changes are split across six incremental, buildable PRs targeting `v0.29.0` 
     4.  William Herschel `18.7-inch` front-view reflector (`D = 0.475 m`, `p = 5.08 mm`, `T_eff = 0.638`, `B = 2.0e-4 cd m⁻²`, `F = 2.36`, pp. 16–17): `M = 157 -> 15.66`, `M = 240 -> 16.08`, `M >= 328 -> 16.39 mag` (`±0.05 mag`).
     Plus tests for monocular `√2` vs. binocular parity, exit-pupil clipping (`d > p`), `centralObstruction` `1 - o²` scaling, S/P shift, mesopic continuity across `0.005` and `5.0 cd m⁻²`, zero-luminance floor (`0 cd m⁻²`), monotonicity, and invalid-input sentinels (`ErrInvalidVisualSetup`, `ErrInvalidFieldFactor`, `ErrInvalidLuminance`).
 
-#### 45. `skybrightness/estimate.go` (Modify — PR 5)
+#### 45. `skybrightness/estimate.go` (Modify — PR 7)
 *   **Type / Scope:** Go Library (`skybrightness`)
 *   **Rationale:** Expose luminance projection directly on `Estimate` beside `SurfaceBrightness`, `PhotonRate`, and `ElectronRate` while keeping `skybrightness` zero-I/O.
 *   **Proposed Changes:** Add `(*Estimate).Luminance(v magnitude.Passband, efficacy float64) (unit.LuminanceCdM2, error)` calling `magnitude.Luminance` with `MinPassbandCoverage`.
 
-#### 46. `github.com/TuSKan/astrogo/skybrightness/estimate_test.go` (Create — PR 5)
+#### 46. `github.com/TuSKan/astrogo/skybrightness/estimate_test.go` (Create — PR 7)
 *   **Type / Scope:** Unit Test (`skybrightness`)
 *   **Rationale:** Test `Estimate.Luminance` photopic vs. scotopic scaling and coverage validation without network I/O.
 *   **Proposed Changes:** Verify photopic (`683 lm/W`) vs. scotopic (`1700 lm/W`) luminance projections over synthetic flat and monochromatic spectra, reject insufficient passband coverage, and confirm `skybrightness/importgraph_test.go` passes.
 
-#### 47. `skybrightness/dataset/sky.go` (Modify — PR 5)
+#### 47. `skybrightness/dataset/sky.go` (Modify — PR 7)
 *   **Type / Scope:** Go Library (`skybrightness/dataset`)
 *   **Rationale:** Eliminate concurrent in-place mutation of a caller's shared `*atmosphere.Builder` inside `(*Sky).Scene` while preserving `depth_test.go`'s pointer-identity contract in `skyplan`.
 *   **Proposed Changes:** Clone any non-nil `air` via `air.Clone()` before calling `s.preset.Transfer(air)` in `(*Sky).Scene`.
 
-#### 48. `github.com/TuSKan/astrogo/skybrightness/skyplan/scene_cache.go` (Create — PR 5)
+#### 48. `github.com/TuSKan/astrogo/skybrightness/skyplan/scene_cache.go` (Create — PR 7)
 *   **Type / Scope:** Go Library (`skybrightness/skyplan`)
 *   **Rationale:** Eliminate per-call `*skybrightness.Scene` rebuilding (preserving pointer-keyed component caches) and centralize twilight/cloudy domain guards across both `Visual` and `Imaging`.
 *   **Proposed Changes:** Implement an unexported **per-instance** 64-entry concurrency-safe **LRU** `sceneCache` struct (`sync.Mutex` + map + doubly linked list, owned separately by each `*Visual` and `*Imaging`) keyed by canonical TT Julian Date `(jd1, jd2)` storing `*skybrightness.Scene` and cached airless geometric Sun altitude (`eph.Default()` fallback when `scene.Ephemeris == nil`), optional `AirAt func(epoch.Time) (*atmosphere.Builder, error)` resolution (deterministic per TT instant; non-nil errors propagate uncached; `(nil, nil)` forwards `nil`; when `AirAt == nil`, static `Air` is forwarded unmodified), and upfront domain validation before `Sky.Direction` returning `ErrTwilightDomain` (when geometric Sun altitude `> -18°`) and `ErrCloudyDomain` (when any layer in `scene.Atmosphere.Clouds()` has `Fraction > 0`), both wrapping `ErrSkyDomainLimit` (`plan`).
 
-#### 49. `skybrightness/skyplan/imaging.go` (Modify — PR 5)
+#### 49. `skybrightness/skyplan/imaging.go` (Modify — PR 7)
 *   **Type / Scope:** Go Library (`skybrightness/skyplan`)
 *   **Rationale:** Align `Imaging` with `Visual` on per-instant scene caching, dynamic `AirAt` support, and uniform twilight/cloudy domain refusals without changing `skyplan.Sky`.
 *   **Proposed Changes:** Add optional `AirAt func(epoch.Time) (*atmosphere.Builder, error)` to `Spec` (overriding `Air`), wire `Imaging.LimitingMagnitudeAt` through its per-instance 64-entry LRU `sceneCache` and upfront domain-limit checks, and preserve `var _ plan.SkyDepth = (*Imaging)(nil)`.
 
-#### 50. `skybrightness/skyplan/imaging_test.go` (Modify — PR 5)
+#### 50. `skybrightness/skyplan/imaging_test.go` (Modify — PR 7)
 *   **Type / Scope:** Unit Test (`skybrightness/skyplan`)
 *   **Rationale:** Verify scene-cache hits, per-instance isolation, `AirAt` precedence, and twilight/cloudy domain refusals on `Imaging`.
 *   **Proposed Changes:** Add tests asserting `Sky.Scene` is called once per unique TT instant across multiple directions (and across differing `epoch.Time` locations), separate `Imaging` instances do not share cache entries, `AirAt` overrides static `Air` and never caches errors, and `ErrTwilightDomain` (`Sun > -18°`) and `ErrCloudyDomain` (`Fraction > 0`, while `Clear()` passes) both match `errors.Is` against `ErrSkyDomainLimit` (`plan`).
 
-#### 51. `github.com/TuSKan/astrogo/skybrightness/skyplan/visual.go` (Create — PR 5)
+#### 51. `github.com/TuSKan/astrogo/skybrightness/skyplan/visual.go` (Create — PR 7)
 *   **Type / Scope:** Go Library (`skybrightness/skyplan`)
 *   **Rationale:** Implement point-source Crumey (2014) visual `plan.SkyDepth` with zero I/O, lazy grid-keyed CIE weights, above-atmosphere sightline extinction, and diagnostic metadata carrying `Quality`, `Uncertainty`, and `Reproducibility` from `*skybrightness.Estimate`.
 *   **Proposed Changes:**
@@ -754,48 +778,75 @@ All changes are split across six incremental, buildable PRs targeting `v0.29.0` 
     *   **Evaluation & above-atmosphere extinction:** Implement `Evaluate(ctx, t, alt, az) (VisualEstimate, error)` and `LimitingMagnitudeAt(t, alt, az)` returning matching above-atmosphere magnitudes (adding `+2.5 * math.Log10(transmitted)` from `ExtinctionToward` weighted by sky spectrum and regime-matched pre-sampled CIE weights: `1700 * V′(λ)` in `RegimeScotopic`, `683 * V(λ)` in `RegimePhotopic`, `(1 - w) * 1700 * V′(λ) + w * 683 * V(λ)` in `RegimeMesopic`).
     *   **Caching & domain guards:** Use `Visual`'s per-instance 64-entry LRU `sceneCache`, upfront `ErrTwilightDomain` / `ErrCloudyDomain` checks, and lazy grid-keyed CIE weight caching per `est.Grid()`.
 
-#### 52. `skybrightness/skyplan/doc.go` (Modify — PR 5)
+#### 52. `skybrightness/skyplan/doc.go` (Modify — PR 7)
 *   **Type / Scope:** Package Documentation (`skybrightness/skyplan`)
 *   **Rationale:** Document `Visual`, `VisualSpec`, `VisualEstimate`, `AirAt`, and uniform twilight/cloudy domain guards alongside `Imaging`.
 *   **Proposed Changes:** Update package overview to describe both imaging and point-source visual `plan.SkyDepth` models.
 
-#### 53. `github.com/TuSKan/astrogo/skybrightness/skyplan/visual_test.go` (Create — PR 5)
+#### 53. `github.com/TuSKan/astrogo/skybrightness/skyplan/visual_test.go` (Create — PR 7)
 *   **Type / Scope:** Unit Test (`skybrightness/skyplan`)
 *   **Rationale:** Test `Visual` offline against `newLocalSky` from [`skybrightness/skyplan/depth_test.go`](../../skybrightness/skyplan/depth_test.go) without downloading 145 MB of datasets.
 *   **Proposed Changes:** Verify validation errors (`NewVisual`, including swapped photopic/scotopic passbands), naked-eye vs. binocular vs. monocular telescopic limiting magnitudes, above-atmosphere sightline atmospheric extinction (confirming `LimitingMagnitudeAt == Evaluate(...).Threshold.LimitingMag` across scotopic/mesopic/photopic regimes), per-instance LRU scene caching and lazy grid-keyed CIE weights, `ErrTwilightDomain` and `ErrCloudyDomain` propagation into `plan.LimitingMagnitudeConstraint` (`Unknown: true, Value: 0`), and `Evaluate` provenance preservation.
 
-#### 54. `github.com/TuSKan/astrogo/skybrightness/skyplan/visual_network_test.go` (Create — PR 5)
+#### 54. `github.com/TuSKan/astrogo/skybrightness/skyplan/visual_network_test.go` (Create — PR 7)
 *   **Type / Scope:** Network Integration Test (`skybrightness/skyplan`, `//go:build network`)
 *   **Rationale:** Confirm `dataset.Open` + `luminosity.Open` + `Visual` (`skybrightness/skyplan`) + `plan.LimitingMagnitudeConstraint` run end to end against real sky models (dark Paranal zenith vs. moonlit sky).
 *   **Proposed Changes:** Add a `network`-tagged test with connectivity pre-checks verifying Paranal moonless naked-eye visual limiting magnitude lands in expected dark-sky bounds (6.2–7.1 mag for `FieldFactorExperienced`) and is at least `0.5 mag` lower under full Moon.
 
-#### 55. `github.com/TuSKan/astrogo/examples/28_meteor_shower_forecast/main.go` (Create — PR 5)
+#### 55. `github.com/TuSKan/astrogo/examples/28_meteor_shower_forecast/main.go` (Create — PR 7)
 *   **Type / Scope:** Network Runnable Example (`examples`)
-*   **Rationale:** Restore the meteor-shower forecast example in unoccupied slot `28` (since `examples/21_tonight` owns `21`, `examples/26_exoplanet` owns `26`, and PR 2 adds `27_low_moon_twilight`) composing Crumey visual `SkyDepth` with `plan.MeteorShower.ObservedRate`.
+*   **Rationale:** Restore the meteor-shower forecast example in unoccupied slot `28` (since `examples/21_tonight` owns `21`, `examples/26_exoplanet` owns `26`, and PR 3 adds `27_low_moon_twilight`) composing Crumey visual `SkyDepth` with `plan.MeteorShower.ObservedRate`.
 *   **Proposed Changes:** Open `dataset.Spec{Preset: skybrightness.Observatory, Emitters: []skybrightness.GroundEmitter{...}}` (matching `examples/25_sky_brightness_compare/main.go`) and load photopic/scotopic passbands via `luminosity.Open`, construct `Visual` (`skybrightness/skyplan`) for a naked-eye observer with `FieldFactorExperienced` (`optics`), and compare Perseids/Geminids `ObservedRate` under dark vs. moonlit sky conditions.
 
-#### 56. `github.com/TuSKan/astrogo/examples/29_wcs_pixel_candidates/main.go` (Create — PR 6)
+#### 56. `github.com/TuSKan/astrogo/examples/29_wcs_pixel_candidates/main.go` (Create — PR 8)
 *   **Type / Scope:** Network Runnable Example (`examples`)
 *   **Rationale:** Demonstrate calibrated pixel-to-candidate identification in unoccupied slot `29` without introducing blind plate solving or extra library APIs.
 *   **Proposed Changes:** Parse a synthetic FITS header with `TAN`/SIP WCS centered on Saturn in Cetus on `2026-09-26T03:00:00Z` (RA ~0h55m, Dec +3°), validate `CTYPE` axis order, `RADESYS`, and `DATE-OBS`, transform a 1-based pixel `(x, y)` via `fits.WCS.PixelToWorld`, query `catalog/gaia` (`remote.GaiaAIP`) `ConeSearch` propagating proper motion to `DATE-OBS`, evaluate topocentric astrometric solar-system positions via `Instant.Astrometric(id, eph.Site(ctx))` using planetary barycenter IDs (`MercuryBarycenter..NeptuneBarycenter`, `Sun`, `Moon`), rank candidates within caller-supplied angular tolerance, handle `resolve.ErrIncomplete`, and demonstrate explicit error rejection on an uncalibrated header.
 
-#### 57. `plan/doc.go` (Modify — PR 2, PR 3, PR 4 & PR 5)
+#### 57. `plan/doc.go` (Modify — PR 2 through PR 7)
 *   **Type / Scope:** Package Documentation (`plan`)
 *   **Rationale:** Keep `plan`'s pkg.go.dev table-of-contents map complete as new capabilities land.
 *   **Proposed Changes:**
-    *   In PR 2–PR 4: Document `VisibleDuring`, `VisibleWindow`, `GatherVisibleCandidates`, `AltitudeBand`, `HorizonBand`, `TargetIllumination`, `LunarEclipseContacts`, `LocalLunarEclipses`, `SaturnRings`, weather constraints (`Wind`, `Precipitation`, `DewMargin`, `CloudCover`, `Seeing`), `MissingDataPolicy`, `Result`'s `Unknown` field, and `Scorer`'s `Merit` / `Rank` workflow under their respective `#` headings.
-    *   In PR 5: Cross-reference `Visual` (`skybrightness/skyplan`) alongside `Imaging` under the `# Sky brightness` (`SkyDepth`) heading.
+    *   In PR 2–PR 6, each with the PR that adds it: Document `VisibleDuring`, `VisibleWindow`, `GatherVisibleCandidates`, `AltitudeBand`, `HorizonBand`, `TargetIllumination`, `LunarEclipseContacts`, `LocalLunarEclipses`, `SaturnRings`, weather constraints (`Wind`, `Precipitation`, `DewMargin`, `CloudCover`, `Seeing`), `MissingDataPolicy`, `Result`'s `Unknown` field, and `Scorer`'s `Merit` / `Rank` workflow under their respective `#` headings.
+    *   In PR 7: Cross-reference `Visual` (`skybrightness/skyplan`) alongside `Imaging` under the `# Sky brightness` (`SkyDepth`) heading.
     *   Do **not** include `#NN` issue citations in any exported Go doc comment (`TestExportedDocsCiteNoIssues`, [`CLAUDE.md`](../../CLAUDE.md#L217)).
 
-#### 58. `README.md` (Modify — PR 2, PR 5 & PR 6)
+#### 58. `README.md` (Modify — PR 3, PR 7 & PR 8)
 *   **Type / Scope:** Repository Documentation (checked by `examples/network_examples_test.go` and `examples/offline_examples_test.go`)
 *   **Rationale:** Register the three new examples so CI's bidirectional README-to-examples guards pass.
 *   **Proposed Changes:** Add rows to the examples table for `27_low_moon_twilight` (`Network: none`), `28_meteor_shower_forecast`, and `29_wcs_pixel_candidates`.
 
-#### 59. `examples/network_examples_test.go` (Modify — PR 5 & PR 6)
+#### 59. `examples/network_examples_test.go` (Modify — PR 7 & PR 8)
 *   **Type / Scope:** CI Guard Test (`examples`)
 *   **Rationale:** Satisfy `TestNetworkExamplesAreListed` and `TestEveryAPIServiceHasAControl` for the two new network examples.
 *   **Proposed Changes:** Add `28_meteor_shower_forecast` (`GaiaStarMap`, `SFDDustMap`, `CALSPEC`, `CIELuminosity`, `IERSFinals2000A`, matching `25_sky_brightness_compare` plus `CIELuminosity`) and `29_wcs_pixel_candidates` (`GaiaAIP`, `IERSFinals2000A`) to `networkExamples`; `29_wcs_pixel_candidates` reuses the existing `controls[remote.GaiaAIP]` entry ([`examples/network_examples_test.go`](../../examples/network_examples_test.go#L52-L54)) unchanged.
+
+#### 60. `plan/visible_tonight_solar_system_test.go` (Modify — PR 3)
+*   **Type / Scope:** Internal Unit Test (`plan`)
+*   **Rationale:** Keep the planetary-moon tests compiling once `moonCandidates` takes several pre-screen instants and returns descriptors.
+*   **Proposed Changes:** Update the three `moonCandidates` calls to the new signature, keeping their assertions.
+
+#### 61. `plan/predicate_errors_test.go` (Modify — PR 3 & PR 5)
+*   **Type / Scope:** Internal Unit Test (`plan`)
+*   **Rationale:** Keep the predicate-error tests compiling after the config rename and the `checkConstraintsInterval` signature change.
+*   **Proposed Changes:**
+    *   In PR 3: Rename `visibleTonightConfig` to `visibleConfig`.
+    *   In PR 5: Read `(ok, unverified, err)` from `checkConstraintsInterval`.
+
+#### 62. `plan/unwired_exports_test.go` (Modify — PR 3)
+*   **Type / Scope:** Internal Unit Test (`plan`)
+*   **Rationale:** Keep the option tests compiling after the config rename.
+*   **Proposed Changes:** Rename both `visibleTonightConfig` references to `visibleConfig`.
+
+#### 63. `plan/strategy_test.go` (Modify — PR 5)
+*   **Type / Scope:** Internal Unit Test (`plan`)
+*   **Rationale:** Keep the scoring test compiling once `scoreBlockPlacement` returns an error.
+*   **Proposed Changes:** Read `(score, err)` from `scoreBlockPlacement` and fail the test on a non-nil `err`.
+
+#### 64. `github.com/TuSKan/astrogo/atmosphere/main_test.go` (Create — PR 5)
+*   **Type / Scope:** Test Setup (`atmosphere`)
+*   **Rationale:** `Forecast` makes `atmosphere` import `epoch`, which links `remote`, so `TestUntaggedTestsRunOffline` (`internal/docsguard`) requires the package's tests to run offline.
+*   **Proposed Changes:** Add a `TestMain` that calls `os.Exit(remotetest.Run(m.Run))`, as [`coord/main_test.go`](../../coord/main_test.go) does.
 
 ### Verification Plan
 
