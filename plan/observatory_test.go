@@ -7,11 +7,13 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/TuSKan/astrogo/angle"
+	"github.com/TuSKan/astrogo/atmosphere"
 	"github.com/TuSKan/astrogo/coord"
 	"github.com/TuSKan/astrogo/internal/testutil"
 	"github.com/TuSKan/astrogo/remote"
@@ -255,6 +257,12 @@ func TestWithHorizon(t *testing.T) {
 	// Invalid horizon should fail
 	_, err = site.WithHorizon(angle.Deg(100))
 	testutil.AssertError(t, err)
+
+	// The limits themselves are valid.
+	for _, deg := range []float64{-90, 90} {
+		_, err = site.WithHorizon(angle.Deg(deg))
+		testutil.AssertNoError(t, err)
+	}
 }
 
 // TestHorizonAt_FallsBackToScalar confirms HorizonAt returns the plain
@@ -308,9 +316,8 @@ func TestHorizonAt_ProfileWinsOverScalar(t *testing.T) {
 
 // TestHorizonProfile_SurvivesCopyConstructors is a regression test for the
 // class of bug where a new Site field is silently dropped by one of the
-// two copy-with methods — both WithHorizon (rebuilds via NewSite+options)
-// and WithTimeZone (a hand-copied struct literal) must carry the profile
-// forward.
+// two copy-with methods — both WithHorizon and WithTimeZone must carry the
+// profile forward. TestSiteCopiesCarryEveryField checks every other field.
 func TestHorizonProfile_SurvivesCopyConstructors(t *testing.T) {
 	loc, _ := coord.NewGeodetic(angle.LatDeg(0), angle.LonDeg(0), 0)
 	profile := func(angle.Angle) angle.Angle { return angle.Deg(7) }
@@ -336,6 +343,87 @@ func TestHorizonProfile_SurvivesCopyConstructors(t *testing.T) {
 		t.Error("WithTimeZone dropped the horizon profile")
 	} else if got := viaTimeZone.HorizonAt(angle.Zero()).Degrees(); math.Abs(got-7) > 1e-12 {
 		t.Errorf("WithTimeZone-copied HorizonAt(0°) = %v, want 7 (from the surviving profile)", got)
+	}
+}
+
+// TestSiteCopiesCarryEveryField: WithHorizon and WithTimeZone change the field
+// they name and no other. Each used to list the fields it carried, and dropped
+// the height above the horizon, so choosing a time zone moved a summit's
+// sunrise. The site here sets every field, and the test fails if one is zero,
+// so a field added to Site has to be set here and is then checked.
+func TestSiteCopiesCarryEveryField(t *testing.T) {
+	t.Parallel()
+
+	site, err := NewSite("Summit", angle.LatDeg(19.8263), angle.LonDeg(-155.47441), unit.Meters(4145),
+		WithHorizon(angle.Deg(2)),
+		WithHorizonProfile(func(angle.Angle) angle.Angle { return angle.Deg(7) }),
+		WithHorizonRefraction(atmosphere.Refraction{Pressure: 1010, Temperature: 10}),
+		WithHorizonHeight(unit.Meters(4145)),
+		WithTimeZone(time.FixedZone("HST", -10*3600)),
+		WithMPCCode("568"),
+		WithSiteAliases("Keck", "Subaru"))
+	if err != nil {
+		t.Fatalf("NewSite: %v", err)
+	}
+
+	fields := reflect.ValueOf(*site)
+	for i := range fields.NumField() {
+		if fields.Field(i).IsZero() {
+			t.Fatalf("the site leaves %s unset, so this test cannot see a copy drop it", fields.Type().Field(i).Name)
+		}
+	}
+
+	before := *site
+
+	viaHorizon, err := site.WithHorizon(angle.Deg(5))
+	if err != nil {
+		t.Fatalf("WithHorizon: %v", err)
+	}
+
+	utc := site.WithTimeZone(time.UTC)
+
+	if site.horizon != before.horizon || site.timeZone != before.timeZone {
+		t.Errorf("a copy changed the site it was made from: horizon %v, zone %v", site.horizon, site.timeZone)
+	}
+
+	if got := viaHorizon.horizon.Degrees(); got != 5 {
+		t.Errorf("WithHorizon(5°) set a horizon of %v°", got)
+	}
+
+	if utc.timeZone != time.UTC {
+		t.Errorf("WithTimeZone(UTC) set the zone %v", utc.timeZone)
+	}
+
+	for _, c := range []struct {
+		method string
+		got    *Site
+		want   func(*Site) // makes the one change the method is for
+	}{
+		{"WithHorizon", viaHorizon, func(s *Site) { s.horizon = viaHorizon.horizon }},
+		{"WithTimeZone", utc, func(s *Site) { s.timeZone = time.UTC }},
+	} {
+		got, want := *c.got, before
+		c.want(&want)
+
+		// Functions compare equal only when both are nil, so the profile is
+		// compared by what it is, then left out of the rest.
+		if reflect.ValueOf(got.horizonProfile).Pointer() != reflect.ValueOf(want.horizonProfile).Pointer() {
+			t.Errorf("%s changed the horizon profile", c.method)
+		}
+
+		got.horizonProfile, want.horizonProfile = nil, nil
+
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s changed more than its field:\n got %+v\nwant %+v", c.method, got, want)
+		}
+
+		if &got.aliases[0] == &site.aliases[0] {
+			t.Errorf("%s shares its aliases with the site it copied", c.method)
+		}
+
+		if got.location == site.location {
+			t.Errorf("%s shares its location with the site it copied", c.method)
+		}
 	}
 }
 

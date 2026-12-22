@@ -355,8 +355,8 @@ func NewSite(name string, lat angle.Latitude, lon angle.Longitude, height unit.L
 		opt(s)
 	}
 
-	if s.horizon.Degrees() < -90 || s.horizon.Degrees() > 90 {
-		return nil, ErrInvalidHorizon
+	if err := checkHorizon(s.horizon); err != nil {
+		return nil, err
 	}
 
 	// A height above the horizon that is not a length would dip every rise
@@ -677,30 +677,25 @@ func sameHorizonAir(a, b *atmosphere.Refraction) bool {
 	return reflect.TypeOf(a.Model) == reflect.TypeOf(b.Model)
 }
 
-// WithHorizon returns a copy of s with the given horizon limit.
+// WithHorizon returns a copy of s with the given horizon limit, or
+// [ErrInvalidHorizon] for one below -90° or above 90°.
 func (s *Site) WithHorizon(h angle.Angle) (*Site, error) {
-	site, err := NewSite(s.name, s.location.Lat(), s.location.Lon(), s.location.Height(), WithHorizon(h), WithTimeZone(s.timeZone), WithMPCCode(s.mpcCode), WithSiteAliases(s.aliases...), WithHorizonProfile(s.horizonProfile))
-	if err != nil {
+	if err := checkHorizon(h); err != nil {
 		return nil, err
 	}
 
-	site.horizonAir = s.horizonAir
+	site := s.clone()
+	site.horizon = h
 
 	return site, nil
 }
 
 // WithTimeZone returns a copy of s with the given time zone.
 func (s *Site) WithTimeZone(tz *time.Location) *Site {
-	return &Site{
-		name:           s.name,
-		location:       s.location,
-		horizon:        s.horizon,
-		horizonProfile: s.horizonProfile,
-		timeZone:       tz,
-		mpcCode:        s.mpcCode,
-		aliases:        s.Aliases(),
-		horizonAir:     s.horizonAir,
-	}
+	site := s.clone()
+	site.timeZone = tz
+
+	return site
 }
 
 // LocalSiderealTime returns the Local Apparent Sidereal Time (LAST) at the
@@ -726,6 +721,22 @@ func (s *Site) LocalSiderealTime(t epoch.Time) (angle.Angle, error) {
 	return angle.Rad(lst), nil
 }
 
+// clone returns a copy of s, for a With method to change one field of. It
+// copies the struct whole rather than field by field, so a field added to Site
+// is carried without being named here. The location and the aliases are the
+// copy's own, since a caller can write to the location [Site.Location] returns.
+func (s *Site) clone() *Site {
+	site := *s
+	site.aliases = s.Aliases()
+
+	if s.location != nil {
+		location := *s.location
+		site.location = &location
+	}
+
+	return &site
+}
+
 // horizonRefraction is the refraction at the horizon the rise and set
 // thresholds use, in degrees: the almanacs' 34′, or with
 // WithHorizonRefraction, that air's refraction at 0° of apparent altitude.
@@ -735,4 +746,14 @@ func (s *Site) horizonRefraction() float64 {
 	}
 
 	return s.horizonAir.RefractFromApparent(angle.Zero()).Degrees()
+}
+
+// checkHorizon returns [ErrInvalidHorizon] for a horizon limit below -90° or
+// above 90°.
+func checkHorizon(h angle.Angle) error {
+	if h.Degrees() < -90 || h.Degrees() > 90 {
+		return ErrInvalidHorizon
+	}
+
+	return nil
 }
