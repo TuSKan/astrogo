@@ -3,6 +3,8 @@
 * **Author:** TuSKan
 * **Date:** 2026-12-09
 
+> **Where the two differ, follow the [design specification](./proactive-companion-primitives-design.md), not this brief.** The specification came later: it replaces the `Optional[T]` fields below with `(T, bool)` getters, drops the top-level `Peak*` fields of `VisibleObject`, splits the work into eight PRs instead of six, and no longer names the releases that come before `v1.0.0`.
+
 ## Overview
 
 `github.com/TuSKan/astrogo` (`v0.28.0`) already implements most of the geometric, ephemeris, coordinate, horizon-profile, and local solar-eclipse calculations requested in issue #698 for a proactive astronomy companion application (which calls `astrogo` through an MCP adapter). This brief defines the finalized scientific primitives to ship for `v0.29.0` burn-in against the companion app (with `v0.30.0` available for any integration adjustments) before tagging `v1.0.0` simultaneously with the companion release.
