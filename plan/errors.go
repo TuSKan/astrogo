@@ -170,6 +170,10 @@ var (
 	// matched no location.
 	ErrGeocodeNoResult = errors.New("plan: geocoding found no match for address")
 
+	// ErrSiteElsewhere indicates a DetailOverrides.Site that is not at the
+	// location of the Context given to GetDetails, or has no location.
+	ErrSiteElsewhere = errors.New("plan: site is not where the Context is")
+
 	// ErrSiteNotOnEarth indicates NewMPCSite was given a real MPC
 	// observatory code that has no position on the ground — a space
 	// telescope, the geocenter, or a roving-observer placeholder. Distinct

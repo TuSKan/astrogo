@@ -14,7 +14,8 @@ type Observable interface {
 	Name() string
 	// Position returns the ICRS coordinates at the given time.
 	Position(t epoch.Time) (coord.ICRS, error)
-	// GetDetails retrieves comprehensive properties at the given context.
+	// GetDetails retrieves comprehensive properties at the given context. A
+	// site with a horizon of its own goes in [DetailOverrides.Site].
 	GetDetails(ctx *coord.Context, over DetailOverrides) (*TargetDetails, error)
 }
 

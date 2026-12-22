@@ -963,8 +963,8 @@ func SunEvents(site *Site, w Window, provider eph.Provider) ([]Event, error) {
 // the Sun's center against SunRiseSetThreshold, the Moon's upper limb against
 // RiseSetThreshold, and any other target's center against RiseSetThreshold.
 // SunEvents, MoonEvents and the rise and set GetDetails reports all come from
-// it, so they are the same instants. GetDetails used to search a geometric 0°
-// horizon of its own instead, minutes from all three (#704).
+// it, so for one site they are the same instants. GetDetails used to search a
+// geometric 0° horizon of its own instead, minutes from all three (#704).
 func riseSetSpec(target Observable, site *Site) EventSpec {
 	spec := EventSpec{
 		Family:    EventFamilyVisibility,
