@@ -79,17 +79,25 @@ jobs:
         if: matrix.os != 'ubuntu-latest'
         run: go test -v ./...
 
-      # timeseries/bls builds its semicoherent kernel with the simd package's
-      # vectors when the toolchain has GOEXPERIMENT=simd, and scalar
-      # otherwise. The steps above build the scalar kernel alone, so these
-      # build, vet and test the vector one: AVX on the Linux and Windows
-      # runners, NEON on the macOS one.
+      # timeseries/bls has vector kernels only when the toolchain has
+      # GOEXPERIMENT=simd. The steps above build the scalar kernel alone, so
+      # these build, vet and test the vector ones: simd/archsimd's AVX-512 and
+      # AVX2, where the processor has them, on the Linux and Windows runners,
+      # and the simd package's NEON on the macOS one.
       - name: Vet and test the simd build
         env:
           GOEXPERIMENT: simd
         run: |
           go vet ./timeseries/...
           go test -count=1 ./timeseries/...
+
+      # Which kernels the runner's processor has, and whether each is worth
+      # having over the scalar one. A step of its own, since PowerShell ends a
+      # step with the last command's status alone.
+      - name: Time the simd build's kernels
+        env:
+          GOEXPERIMENT: simd
+        run: go test -run='^$' -bench=BenchmarkScan -benchtime=100ms ./timeseries/bls
 
       # The default `go test ./...` never compiles a file behind a build
       # tag, and neither does golangci-lint below, which runs untagged. On a

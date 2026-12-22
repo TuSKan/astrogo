@@ -133,9 +133,8 @@ func TestEqualBoxesFitEqually(t *testing.T) {
 }
 
 // Twelve exposures ten thousand times more precise than the rest make the
-// transit, so the baseline's weight is a part in four million of the total:
-// fitted against the total less the box, it still agrees with the box and
-// baseline summed directly.
+// transit, so the baseline's weight is a part in four million of the total. The
+// fit still agrees with the box and baseline summed directly.
 func TestRefitKeepsALightBaseline(t *testing.T) {
 	t.Parallel()
 
@@ -166,6 +165,55 @@ func TestRefitKeepsALightBaseline(t *testing.T) {
 	near := func(x, y float64) bool { return math.Abs(x-y) <= 1e-12*math.Abs(y) }
 	if a.Midpoint != b.Midpoint || a.Duration != b.Duration || !near(a.Depth, b.Depth) || !near(a.DepthSigma, b.DepthSigma) || !near(a.Power, b.Power) {
 		t.Errorf("Search %+v, direct sums %+v", a, b)
+	}
+}
+
+// The baseline is one measurement at −1, below which a box at −4 is 3 deep, and
+// at least 10³⁰ times lighter than the box: taken from a total, its weight
+// would come out wrong, negative or zero.
+func TestSearchKeepsABaselineOfAnyWeight(t *testing.T) {
+	t.Parallel()
+
+	const p27 = 1 << 27
+
+	near := func(x, y float64) bool { return math.Abs(x-y) <= 1e-15*y }
+
+	for _, baseline := range []float64{3e15, 8.96e15, 1.2e16, 1e150} {
+		c := timeseries.LightCurve{
+			TimeOffsets: days(0, 0, 5, 0, 0, 0, 0),
+			Flux:        []float64{0, 0, -1, -4, 0, 0, 0},
+			FluxSigma:   []float64{p27, p27, baseline, 1, p27 - 0x1p-25, p27 - 0x1p-24, p27 - 0x3p-25},
+		}
+
+		got, err := bls.Search(c, bls.Grid{Periods: days(10), Durations: days(1)})
+		if err != nil {
+			t.Fatalf("a baseline error of %v: %v", baseline, err)
+		}
+
+		if b := got[0]; !b.Valid || !near(b.Depth, 3) || !near(b.DepthSigma, baseline) || !near(b.Power, 4.5) {
+			t.Errorf("a baseline error of %v: %+v, want depth 3 ± that and power 4.5", baseline, b)
+		}
+	}
+}
+
+// From 2⁵¹ cycles on a phase says nothing of a bin, and an infinite one is in
+// none: an error, though the longer period alone would allow 1.01·2⁵⁰ s, which
+// is over 2⁵¹ cycles of the shorter.
+func TestSemicoherentRefusesAPhaseTooLarge(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		time float64
+		want error
+	}{{.99 * 0x1p50, nil}, {1.01 * 0x1p50, bls.ErrNumericRange}, {1e308, bls.ErrNumericRange}} {
+		for _, far := range []float64{tc.time, -tc.time} {
+			c := timeseries.LightCurve{TimeOffsets: []unit.Duration{0, unit.Duration(far)}, Flux: []float64{1, 2}, FluxSigma: []float64{1, 1}}
+			g := bls.Grid{Periods: []unit.Duration{5, .5}, Durations: []unit.Duration{.1}}
+
+			if got, err := bls.Semicoherent(c, g); !errors.Is(err, tc.want) {
+				t.Errorf("a time of %v s: %v, %v, want error %v", far, got, err, tc.want)
+			}
+		}
 	}
 }
 

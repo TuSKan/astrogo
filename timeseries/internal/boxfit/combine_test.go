@@ -3,6 +3,8 @@ package boxfit
 import (
 	"errors"
 	"math"
+	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"github.com/TuSKan/astrogo/timeseries"
@@ -102,5 +104,86 @@ func TestCombine(t *testing.T) {
 
 	if mean, white, _ := Combine([]float64{math.NaN(), 1}, []float64{1, math.NaN()}, 2); !math.IsNaN(mean) || !math.IsInf(white, 1) {
 		t.Errorf("nothing measured: %v ± %v, want NaN ± +Inf", mean, white)
+	}
+}
+
+// TestWithoutOne: each ratio is that of the other pairs combined afresh but for
+// rounding, NaN with NaN: without a pair that says little of the whole, and
+// without one that says most of its weight, mean or scatter, for depths of up to
+// 1e84 and errors down to 1e-160.
+//
+// Summing n terms rounds the mean by up to n·ε of the depths' mean size D. The
+// error σ, measured from that mean, moves by as much and by n·ε of itself, so
+// the ratio r moves by n·ε·(D/σ·(1 + |r|) + |r|). Both ways to a ratio round,
+// and the tolerance is twice their sum.
+func TestWithoutOne(t *testing.T) {
+	r := rand.New(rand.NewPCG(9, 10))
+	nan := math.NaN()
+
+	for _, tc := range []struct {
+		name                  string
+		n                     int
+		depth, sigma, scatter float64
+		edit                  func(depths, sigmas []float64)
+	}{
+		{"one pair", 1, 1e-3, 1e-4, 1e-4, nil},
+		{"two pairs", 2, 1e-3, 1e-4, 1e-4, nil},
+		{"three pairs", 3, 1e-3, 1e-4, 1e-4, nil},
+		{"scatter as the errors", 50, 1e-3, 1e-4, 1e-4, nil},
+		{"scatter over the errors", 1000, 1e-3, 1e-5, 3e-4, nil},
+		{"scatter under the errors", 1000, 1e-3, 1e-3, 1e-5, nil},
+		{"one depth far off", 200, 1e-3, 1e-4, 1e-4, func(d, _ []float64) { d[17] = 1e6 }},
+		{"one depth far below", 200, 1e-3, 1e-4, 1e-4, func(d, _ []float64) { d[17] = -1e6 }},
+		{"two depths far off", 200, 1e-3, 1e-4, 1e-4, func(d, _ []float64) { d[17], d[90] = 1, 1.1 }},
+		{"a depth far off by its error, first", 50, 1e-3, 1e-5, 1e-5, func(d, s []float64) { d[0], s[0] = 1e13, 3e13 }},
+		{"a depth far off by its error", 50, 1e-3, 1e-5, 1e-5, func(d, s []float64) { d[17], s[17] = 1e13, 3e13 }},
+		{"a depth far off by its error, last", 50, 1e-3, 1e-5, 1e-5, func(d, s []float64) { d[49], s[49] = 1e13, 3e13 }},
+		{"an infinite depth", 2, 1e-3, 1e-4, 1e-4, func(d, _ []float64) { d[0] = math.Inf(1) }},
+		{"an error of infinite weight", 2, 1e-3, 1e-4, 1e-4, func(_, s []float64) { s[0] = 1e-160 }},
+		{"one error far smaller", 200, 1e-3, 1e-4, 1e-4, func(_, s []float64) { s[17] = 1e-12 }},
+		{"one error half", 6, 1e-3, 1e-5, 1e-4, func(_, s []float64) { s[2] = 5e-6 }},
+		{"equal depths", 200, 1e-3, 1e-4, 0, nil},
+		{"tiny errors", 50, 1e-3, 1e-77, 1e-4, nil},
+		{"huge depths and errors", 50, 1e84, 1e81, 1e83, nil},
+		{"a NaN depth", 50, 1e-3, 1e-5, 1e-4, func(d, _ []float64) { d[17] = nan }},
+		{"a NaN error", 50, 1e-3, 1e-5, 1e-4, func(_, s []float64) { s[17] = nan }},
+		{"a NaN pair of three", 3, 1e-3, 1e-5, 1e-4, func(d, _ []float64) { d[0] = nan }},
+		{"one pair measured", 3, 1e-3, 1e-4, 1e-4, func(d, _ []float64) { d[0], d[2] = nan, nan }},
+		{"nothing measured", 3, 1e-3, 1e-4, 1e-4, func(d, _ []float64) { d[0], d[1], d[2] = nan, nan, nan }},
+		{"no pairs", 0, 1e-3, 1e-4, 1e-4, nil},
+	} {
+		depths, sigmas := make([]float64, tc.n), make([]float64, tc.n)
+		for i := range depths {
+			depths[i], sigmas[i] = tc.depth+tc.scatter*r.NormFloat64(), tc.sigma*(1+r.Float64())
+		}
+
+		if tc.edit != nil {
+			tc.edit(depths, sigmas)
+		}
+
+		got := WithoutOne(depths, sigmas)
+		if len(got) != tc.n {
+			t.Fatalf("%s: %d ratios, want %d", tc.name, len(got), tc.n)
+		}
+
+		for j := range depths {
+			ds, ss := slices.Delete(slices.Clone(depths), j, j+1), slices.Delete(slices.Clone(sigmas), j, j+1)
+			m, white, cluster := Combine(ds, ss, tc.n-1)
+			sigma := max(white, cluster)
+			want := m / sigma
+
+			for i := range ds {
+				ds[i] = math.Abs(ds[i])
+			}
+
+			size, _, _ := Combine(ds, ss, tc.n-1)
+			r := math.Abs(want)
+			tol := 4 * float64(tc.n) * 0x1p-53 * (size/sigma*(1+r) + r)
+
+			same := got[j] == want || math.IsNaN(got[j]) && math.IsNaN(want)
+			if !same && !(finite(want) && math.Abs(got[j]-want) <= tol) {
+				t.Errorf("%s: %.17g without pair %d, want %.17g ± %.2g", tc.name, got[j], j, want, tol)
+			}
+		}
 	}
 }

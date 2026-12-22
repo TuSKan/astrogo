@@ -155,8 +155,8 @@ func phaseStep(grid Grid, perShortest float64) (float64, error) {
 // whole period is skipped at that period. Windows include their left
 // edge and exclude their right edge. Bins wrap across phase zero.
 // Exact power ties prefer the shorter fitted width, then the earliest canonical
-// midpoint. The chosen box's Depth, DepthSigma and Power are fitted to its
-// measurements summed one at a time in input order, so two trials whose boxes
+// midpoint. The chosen box's Depth, DepthSigma and Power are fitted to sums
+// that depend only on which measurements it holds, so two trials whose boxes
 // hold the same measurements report the same fit, bit for bit, whatever their
 // periods. An unsupported trial retains its period and has zero fit fields.
 // Invalid inputs or unrepresentable numerical results return an error and no
@@ -177,18 +177,14 @@ func Search(curve timeseries.LightCurve, grid Grid) ([]Trial, error) {
 		return nil, err
 	}
 
-	var total, totalC sums
-	for _, obs := range data {
-		total, totalC = compensated(total, totalC, obs.sums)
-	}
-
+	tree := sumTree(data)
 	trials := make([]Trial, len(grid.Periods))
 
 	err = eachPeriod(len(trials), func() func(int) error {
 		o := newOrder(len(data))
 
 		return func(i int) error {
-			trial, err := o.search(data, grid.Periods[i], grid.Durations, step, origin, total, totalC)
+			trial, err := o.search(data, tree, grid.Periods[i], grid.Durations, step, origin)
 			trials[i] = trial
 
 			return err
@@ -252,8 +248,8 @@ type box struct{ start, width int64 }
 func (b box) holds(bin int64) bool { return bin >= b.start && bin < b.start+b.width }
 
 // search returns the trial at period: the most powerful box of any duration,
-// refitted against total, the sum of data with its carried error totalC.
-func (o *order) search(data []observation, period unit.Duration, durations []unit.Duration, step, origin float64, total, totalC sums) (Trial, error) {
+// refitted to the measurements in data, whose sum tree is tree.
+func (o *order) search(data []observation, tree []sums, period unit.Duration, durations []unit.Duration, step, origin float64) (Trial, error) {
 	o.fold(data, period.Days(), step)
 
 	best, chosen := Trial{Period: period}, box{}
@@ -267,29 +263,43 @@ func (o *order) search(data []observation, period unit.Duration, durations []uni
 		return best, nil
 	}
 
-	return o.refit(best, chosen, data, total, totalC)
+	return o.refit(best, chosen, tree)
 }
 
-// refit fits best again to the measurements its box b holds, summed one at a
-// time in input order, against the rest: total, the sum of every measurement
-// with its carried error, less the box's. The search's sums, grouped by the
-// period's phase bins, agree with these to rounding; these depend only on
-// which measurements the box holds. A refitted depth can fall to zero only if
-// the search's was within rounding of it, and the trial is then unsupported.
-func (o *order) refit(best Trial, b box, data []observation, total, totalC sums) (Trial, error) {
-	n := len(data)
+// refit fits best again to the measurements its box b holds against those it
+// does not. tree is the sum tree of every measurement in input order, and each
+// run of them on one side of the box is a range of it. The search's sums,
+// grouped by the period's phase bins, agree with these to rounding; these
+// depend only on which measurements the box holds. Neither side is taken from a
+// total, where the lighter of the two could be lost. A refitted depth can fall
+// to zero only if the search's was within rounding of it, and the trial is then
+// unsupported.
+func (o *order) refit(best Trial, b box, tree []sums) (Trial, error) {
+	n := len(tree) / 2
+	first, second := o.measured[:n], o.measured[n:2*n]
 
-	var inner, innerC sums
+	var in, out, inC, outC sums
 
-	for j := range n {
-		if b.holds(o.measured[j]) || b.holds(o.measured[n+j]) {
-			inner, innerC = compensated(inner, innerC, data[j].sums)
+	for lo := 0; lo < n; {
+		held := b.holds(first[lo]) || b.holds(second[lo])
+
+		hi := lo + 1
+		for hi < n && (b.holds(first[hi]) || b.holds(second[hi])) == held {
+			hi++
 		}
+
+		if run := sumRange(tree, lo, hi); held {
+			in, inC = compensated(in, inC, run)
+		} else {
+			out, outC = compensated(out, outC, run)
+		}
+
+		lo = hi
 	}
 
-	outer := sums{less(total.weight, totalC.weight, inner.weight, innerC.weight), less(total.flux, totalC.flux, inner.flux, innerC.flux)}
+	inner, outer := in.plus(inC), out.plus(outC)
 
-	depth, sigma, power, err := fit(inner.plus(innerC), outer, best.Period)
+	depth, power, err := fit(inner, outer, best.Period)
 	if err != nil {
 		return Trial{}, err
 	}
@@ -298,15 +308,15 @@ func (o *order) refit(best Trial, b box, data []observation, total, totalC sums)
 		return Trial{Period: best.Period}, nil
 	}
 
-	best.Depth, best.DepthSigma, best.Power = depth, sigma, power
+	best.Depth, best.Power = depth, power
+	best.DepthSigma = math.Hypot(1/math.Sqrt(inner.weight), 1/math.Sqrt(outer.weight))
 
 	return best, nil
 }
 
-// fitPower returns the depth and power of a box holding inner below a baseline
-// of outer without computing DepthSigma (which searchWidth only needs for a
-// winning box, and refit recomputes).
-func fitPower(inner, outer sums, period unit.Duration) (depth, power float64, err error) {
+// fit returns the depth of a box holding inner below a baseline of outer and,
+// if the box is a dip, its power. An unrepresentable power is an error.
+func fit(inner, outer sums, period unit.Duration) (depth, power float64, err error) {
 	depth = outer.flux/outer.weight - inner.flux/inner.weight
 	if !(depth > 0) {
 		return depth, 0, nil
@@ -320,26 +330,6 @@ func fitPower(inner, outer sums, period unit.Duration) (depth, power float64, er
 	}
 
 	return depth, power, nil
-}
-
-// fit returns the depth of a box holding inner below a baseline of outer and,
-// if the box is a dip, the depth's error and the box's power. An
-// unrepresentable error or power is an error.
-func fit(inner, outer sums, period unit.Duration) (depth, sigma, power float64, err error) {
-	depth = outer.flux/outer.weight - inner.flux/inner.weight
-	if !(depth > 0) {
-		return depth, 0, 0, nil
-	}
-
-	score := (depth * math.Sqrt(inner.weight)) / math.Sqrt2
-	power = score * score
-
-	sigma = math.Hypot(1/math.Sqrt(inner.weight), 1/math.Sqrt(outer.weight))
-	if !finite(power) || !finite(sigma) {
-		return 0, 0, 0, fmt.Errorf("%w: unrepresentable fit at period %v", ErrNumericRange, period)
-	}
-
-	return depth, sigma, power, nil
 }
 
 // fold returns math.Mod(t, period), bit for bit, for finite t ≥ 0 and finite
@@ -429,9 +419,7 @@ func (o *order) fold(data []observation, period, step float64) {
 		o.tree[g+j] = k.sums
 	}
 
-	for j := g - 1; j > 0; j-- {
-		o.tree[j] = o.tree[2*j].plus(o.tree[2*j+1])
-	}
+	growTree(o.tree[:2*g])
 
 	o.groups = g
 	o.accumulate()
@@ -548,17 +536,6 @@ func (o *order) accumulate() {
 	o.suffix[g] = sums{}
 }
 
-// less returns (a + ac) − (b + bc), a and b running sums and ac and bc their
-// carried errors, with a − b's rounding error found by TwoSum and carried, so
-// a small difference of large sums keeps the precision of the sums' carried
-// errors rather than of a and b.
-func less(a, ac, b, bc float64) float64 {
-	s := a - b
-	z := s - a
-
-	return s + (((a - (s - z)) + (-b - z)) + (ac - bc))
-}
-
 // compensated adds x to the running sum s, carrying each addition's exact
 // rounding error, found by Knuth's TwoSum, in c.
 func compensated(s, c, x sums) (sums, sums) {
@@ -573,6 +550,26 @@ func compensated(s, c, x sums) (sums, sums) {
 	s.flux, c.flux = add(s.flux, c.flux, x.flux)
 
 	return s, c
+}
+
+// sumTree is the sum tree of data, in order.
+func sumTree(data []observation) []sums {
+	tree := make([]sums, 2*len(data))
+	for j, obs := range data {
+		tree[len(data)+j] = obs.sums
+	}
+
+	growTree(tree)
+
+	return tree
+}
+
+// growTree sums the leaves of a sum tree, its upper half, into the nodes above
+// them: node j is the sum of nodes 2j and 2j + 1.
+func growTree(tree []sums) {
+	for j := len(tree)/2 - 1; j > 0; j-- {
+		tree[j] = tree[2*j].plus(tree[2*j+1])
+	}
 }
 
 // sumRange sums disjoint subsets directly. Subtracting nearly equal cumulative
@@ -621,6 +618,7 @@ func searchWidth(best *Trial, chosen *box, o *order, step, origin, requested flo
 		return nil
 	}
 
+	d := unit.Days(duration)
 	n := o.groups
 	bins, tree := o.bins[:2*n], o.tree[:2*n]
 	stop := int64(math.Ceil(period / step))
@@ -650,28 +648,23 @@ func searchWidth(best *Trial, chosen *box, o *order, step, origin, requested flo
 				inner, outer = sumRange(tree, lo, hi), o.prefix[lo].plus(o.suffix[hi])
 			}
 
-			depth, power, err := fitPower(inner, outer, best.Period)
+			depth, power, err := fit(inner, outer, best.Period)
 			if err != nil {
 				return err
 			}
 
-			if depth > 0 {
-				d := unit.Days(duration)
-				if !best.Valid || power > best.Power || (power == best.Power && d <= best.Duration) {
-					mid := unit.Days(wrap(float64(start)*step+mid0, period))
-					if mid >= best.Period {
-						mid = 0
-					}
+			// Only a box at least as strong as best needs its midpoint: of equal
+			// ones, the shortest and then the earliest wins. refit gives the
+			// winner's error.
+			if tie := best.Valid && power == best.Power; depth > 0 && (!best.Valid || power > best.Power || tie && d <= best.Duration) {
+				mid := unit.Days(wrap(float64(start)*step+mid0, period))
+				if mid >= best.Period {
+					mid = 0
+				}
 
-					if !best.Valid || power > best.Power || (power == best.Power && (d < best.Duration || (d == best.Duration && mid < best.Midpoint))) {
-						*best = Trial{
-							Period: best.Period, Midpoint: mid, Duration: d,
-							Valid: true, Depth: depth,
-							DepthSigma: math.Hypot(1/math.Sqrt(inner.weight), 1/math.Sqrt(outer.weight)),
-							Power:      power,
-						}
-						*chosen = box{start, width}
-					}
+				if !tie || d < best.Duration || mid < best.Midpoint {
+					*best = Trial{Period: best.Period, Midpoint: mid, Duration: d, Valid: true, Depth: depth, Power: power}
+					*chosen = box{start, width}
 				}
 			}
 		}
