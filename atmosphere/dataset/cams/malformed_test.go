@@ -89,9 +89,10 @@ func TestOpenRefusesAMalformedFile(t *testing.T) {
 		//
 		// v0.15.0 refuses it on its own: it checks a dimension against the
 		// maximum the dataspace also stores, 4 here. Raising that maximum to
-		// match does not reach this package's bound either, since v0.15.0
-		// then bounds the contiguous storage the dataset declares, by the
-		// file and by 1 TiB, before checkExtent can read it. For a contiguous
+		// match does not reach this package's bound either: v0.16.0 then
+		// holds the dataset to the size its layout message stores, and
+		// since v0.15.0 its contiguous storage is bounded by the file and by
+		// 1 TiB, before checkExtent can read it. For a contiguous
 		// dataset that bound is now the decoder's, and checkExtent the second
 		// line behind it.
 		{"a dimension scale claiming 2.2 trillion values, refused by the decoder",
@@ -152,25 +153,36 @@ func TestOpenRefusesAMalformedFile(t *testing.T) {
 // datatype message is the second in each variable's object header, after its
 // dataspace: at 7183 for aermr01 and 7759 for lnsp, its size 4 bytes in.
 //
-// v0.15.0 now bounds a contiguous dataset's storage by the file itself, in
-// the Info that checkExtent reads before computing its own bound, and that
-// check is the tighter of the two: it counts the storage's offset in the
-// file. So the refusal is the decoder's, arriving as ErrMalformed through
-// checkExtent, and this package's bound is the second line behind it.
+// The decoder now refuses it twice over, in the Info that checkExtent reads
+// before computing its own bound, so the refusal arrives as ErrMalformed
+// through checkExtent, and this package's bound is the second line behind it.
+// v0.16.0 holds the size that the dataset's layout message stores to the
+// values times their size, which one corrupted byte breaks. Since v0.15.0 the
+// storage is also held to the file, counting its offset there, and only that
+// refuses a file whose two sizes agree. The layout message is the fourth in
+// each header, at 7213 for aermr01 and 7789 for lnsp, its size 10 bytes in:
+// aermr01's 24 values then take 0x018000C0 bytes, and lnsp's 12, 0x00C00060.
 func TestReadPlaneRefusesAnElementSizeTheFileCannotHold(t *testing.T) {
 	t.Parallel()
 
+	const beyondTheFile = "contiguous dataset storage: read beyond end of file"
+
 	for _, tt := range []struct {
-		name   string
-		offset int
+		name, variable string
+		edits          map[int]byte
+		want           string
 	}{
-		{"aermr01", 7189},
-		{"lnsp", 7765},
+		{"aermr01, its layout's size as it was", "aermr01", map[int]byte{7189: 0x10},
+			"contiguous layout stores 192 bytes, but 24 elements of 1048584 bytes are 25166016 bytes"},
+		{"lnsp, its layout's size as it was", "lnsp", map[int]byte{7765: 0x10},
+			"contiguous layout stores 96 bytes, but 12 elements of 1048584 bytes are 12583008 bytes"},
+		{"aermr01, its layout's size agreeing", "aermr01", map[int]byte{7189: 0x10, 7225: 0x80, 7226: 0x01}, beyondTheFile},
+		{"lnsp, its layout's size agreeing", "lnsp", map[int]byte{7765: 0x10, 7801: 0xc0}, beyondTheFile},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			fsys, key := corruptFixture(t, map[int]byte{tt.offset: 0x10})
+			fsys, key := corruptFixture(t, tt.edits)
 
 			cf, err := Open(context.Background(), fsys, key)
 			if err != nil {
@@ -179,14 +191,14 @@ func TestReadPlaneRefusesAnElementSizeTheFileCannotHold(t *testing.T) {
 
 			defer func() { _ = cf.Close() }()
 
-			v, err := cf.Var(tt.name)
+			v, err := cf.Var(tt.variable)
 			if err != nil {
 				t.Fatalf("Var: %v", err)
 			}
 
 			_, err = v.ReadPlane(0, 0)
 
-			want := `dataset "` + tt.name + `": hdf5: corrupt file: contiguous dataset storage: read beyond end of file`
+			want := `dataset "` + tt.variable + `": hdf5: corrupt file: ` + tt.want
 			if !errors.Is(err, ErrMalformed) || !strings.Contains(err.Error(), want) {
 				t.Errorf("ReadPlane = %v, want ErrMalformed saying %q", err, want)
 			}
