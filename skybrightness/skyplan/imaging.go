@@ -64,7 +64,8 @@ type Spec struct {
 	Site *coord.Geodetic
 
 	// Air is the atmosphere to evaluate under, as [github.com/TuSKan/astrogo/skybrightness/dataset.Sky.Scene] takes
-	// it. Nil means a clear atmosphere at the site's own elevation.
+	// it. Nil means a clear atmosphere at the site's own elevation. A cloud
+	// layer in it has no effect here.
 	Air *atmosphere.Builder
 
 	// Instrument is the radiometric chain, including its noise terms.
@@ -205,6 +206,14 @@ func NewImaging(spec Spec) (*Imaging, error) {
 // So declare the filter. [Imaging.Band] reports which one the magnitudes are
 // on, and the answer is fully meaningful only when the instrument passes that
 // band and little else.
+//
+// # For a clear night only, and it does not check
+//
+// No preset of the sky model has scattered sunlight, and in none does cloud
+// change the light of the sky, artificial light included, or dim the target. So
+// in twilight, by day and under cloud this answers as for a clear night, and
+// not with [plan.ErrSkyDomainLimit]. Gate a plan with [plan.Sun] at -18
+// degrees, and do not use this under cloud.
 func (i *Imaging) LimitingMagnitudeAt(t epoch.Time, alt, az angle.Angle) (float64, error) {
 	scene, err := i.spec.Sky.Scene(i.spec.Site, t.ToGo(), i.spec.Air)
 	if err != nil {

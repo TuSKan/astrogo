@@ -204,7 +204,7 @@ func isObservableCtx(
 
 	altAz, err := observedAltAz(obj, t, ctx, pos)
 	if err != nil {
-		return Evaluation{}, fmt.Errorf("plan: evaluate AltAz: %w", err)
+		return Evaluation{}, fmt.Errorf("plan: %s: evaluate AltAz: %w", obj.Name(), err)
 	}
 
 	eval := Evaluation{
@@ -217,7 +217,7 @@ func isObservableCtx(
 	for _, c := range constraints {
 		res, err := checkConstraint(c, obj, t, site, ctx, sky)
 		if err != nil {
-			return Evaluation{}, fmt.Errorf("plan: constraint check: %w", err)
+			return Evaluation{}, fmt.Errorf("plan: %s: constraint check: %w", obj.Name(), err)
 		}
 
 		eval.Results = append(eval.Results, res)

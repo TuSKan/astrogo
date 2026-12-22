@@ -40,6 +40,13 @@ type SkyDepth interface {
 	// The magnitude is the one above the atmosphere, which is what a catalog
 	// and an ephemeris quote and what the constraint compares it against, so
 	// an implementation dims the source by the air toward (alt, az) itself.
+	//
+	// +Inf is a sky with no limit and -Inf one that shows nothing. NaN is no
+	// answer, and the constraint makes it an error.
+	//
+	// A model asked about a sky it does not cover returns an error wrapping
+	// [ErrSkyDomainLimit]. Any other error ends the check, and the search or
+	// the schedule it is part of.
 	LimitingMagnitudeAt(t epoch.Time, alt, az angle.Angle) (float64, error)
 }
 
@@ -57,6 +64,17 @@ type SkyDepth interface {
 // over the margin, and a hard cutoff is available for a caller who genuinely
 // wants one.
 //
+// # What it knows, and what it does not
+//
+// A target below the horizon, or a satellite in Earth's shadow, cannot be
+// detected however dark the sky is. That is a finding: a hard cutoff rejects
+// it, and its score is zero.
+//
+// A target whose magnitude is not known, or a sky the depth model does not
+// cover ([ErrSkyDomainLimit]), leaves nothing to compare. The [Result] then
+// has Unknown set. It passes, unless both Boolean is set and Missing is
+// [MissingFailClosed].
+//
 // # What it will not do
 //
 // Construct a sky. Sky, the instrument behind it and the detection threshold
@@ -69,13 +87,17 @@ type LimitingMagnitudeConstraint struct {
 	// Required reports the magnitude a target must reach to count as
 	// detected, and whether it has one at all.
 	//
-	// Nil falls back to the target's catalog magnitude via
-	// [StaticMagnitude]. A target with neither imposes no requirement and
-	// always passes, which is deliberate: a constraint that rejected
-	// everything it could not measure would silently empty a target list.
-	// A satellite in Earth's shadow is the opposite case, measured and
-	// dark: it needs an infinitely deep sky, so a hard cutoff rejects it
-	// and its score is zero.
+	// Nil means the target's own magnitude: the one it computes for the
+	// instant as a [MagnitudeComputer], or else its catalog one as a
+	// [StaticMagnitude]. A target with neither has an unknown magnitude.
+	//
+	// From either source, NaN and -Inf are unknown magnitudes too, and +Inf
+	// is a target that sends no light.
+	//
+	// It is not asked about a target below the horizon or a [Satellite] in
+	// Earth's shadow, which no magnitude would make detectable. A target of
+	// another type that is dark says so through ErrSatelliteEclipsed from
+	// its ApparentMagnitudeCtx, which a Required replaces.
 	Required func(obj Observable) (float64, bool)
 
 	// Ramp is the soft-ramp half-width in magnitudes. Zero means 0.5.
@@ -84,7 +106,18 @@ type LimitingMagnitudeConstraint struct {
 	// Boolean makes Check a hard cutoff that fails when the target is
 	// fainter than the sky allows.
 	Boolean bool
+
+	// Missing says whether a hard cutoff passes a target it has nothing to
+	// compare for. [MissingDefault] passes it, which is deliberate: a
+	// constraint that rejected everything it could not measure would
+	// silently empty a target list. Without Boolean nothing is rejected, and
+	// Missing has no effect.
+	Missing MissingDataPolicy
 }
+
+// errDepthNaN marks a [SkyDepth] that answered NaN. It is a defect in the
+// model and not missing data, which a SkyDepth reports as an error.
+var errDepthNaN = errors.New("the sky depth is not a number")
 
 // Compile-time assertion that this implements ConstraintCtx. See the
 // identical block in constraint.go for why it matters: a CheckCtx signature
@@ -110,37 +143,33 @@ func (c LimitingMagnitudeConstraint) CheckCtx(
 		return Result{}, ErrNilTarget
 	}
 
-	limMag, required, err := c.evaluate(obj, ctx)
+	d, err := c.evaluate(obj, ctx)
 	if err != nil {
 		return Result{}, err
 	}
 
-	margin := limMag - required
-
-	// Nothing to require: a target with no photometry is not evidence of a
-	// bad sky.
-	if math.IsInf(required, -1) {
-		return Result{Pass: true, Value: math.Inf(1)}, nil
+	if d.undetectable != "" {
+		return Result{Pass: !c.Boolean, Reason: d.undetectable}, nil
 	}
 
-	if !c.Boolean {
-		return Result{Pass: true, Value: margin}, nil
+	if why, undecided := d.undecided(); undecided {
+		// Only a hard cutoff told to fail closed rejects what it cannot judge.
+		return Result{Pass: !c.Boolean || c.Missing != MissingFailClosed, Unknown: true, Reason: why}, nil
 	}
 
-	if margin >= 0 {
-		return Result{Pass: true, Value: margin}, nil
+	margin := d.margin()
+	if math.IsInf(margin, 1) {
+		return Result{Pass: true, Reason: "the sky there has no limit"}, nil
 	}
 
-	if math.IsInf(required, 1) {
-		return Result{Pass: false, Value: margin, Reason: "the target sends no light to detect"}, nil
+	res := Result{Pass: !c.Boolean || margin >= 0, Value: margin}
+
+	if !res.Pass {
+		res.Reason = fmt.Sprintf("the sky reaches %.2f and the target needs %.2f, short by %.2f mag",
+			d.limMag, d.required, -margin)
 	}
 
-	return Result{
-		Pass:  false,
-		Value: margin,
-		Reason: fmt.Sprintf("the sky reaches %.2f and the target needs %.2f, short by %.2f mag",
-			limMag, required, -margin),
-	}, nil
+	return res, nil
 }
 
 // ScoreMultiplier returns the sky-brightness merit in [0,1]: a logistic ramp
@@ -148,24 +177,29 @@ func (c LimitingMagnitudeConstraint) CheckCtx(
 //
 // Monotonic by construction — a deeper sky never lowers the merit — and
 // intended to multiply a base observability score rather than replace one.
+//
+// A target whose magnitude is not known scores 1, since that is not evidence
+// of a bad sky. One no sky would show, below the horizon or in Earth's shadow,
+// scores 0. A sky the depth model does not cover is an error wrapping
+// [ErrSkyDomainLimit], for there is no score to give; Missing has no effect
+// here.
 func (c LimitingMagnitudeConstraint) ScoreMultiplier(
 	obj Observable, ctx *coord.Context,
 ) (float64, error) {
-	limMag, required, err := c.evaluate(obj, ctx)
-	if err != nil {
+	d, err := c.evaluate(obj, ctx)
+
+	switch {
+	case err != nil:
 		return 0, err
-	}
-
-	if math.IsInf(required, -1) {
-		return 1, nil
-	}
-
-	margin := limMag - required
-	if math.IsInf(margin, -1) {
+	case d.undetectable != "":
 		return 0, nil
+	case d.unmeasured:
+		return 1, nil
+	case d.uncovered != nil:
+		return 0, fmt.Errorf("constraint: limiting magnitude: %w", d.uncovered)
 	}
 
-	return 1 / (1 + math.Exp(-margin/c.ramp())), nil
+	return 1 / (1 + math.Exp(-d.margin()/c.ramp())), nil
 }
 
 // ramp is the configured half-width, or the default.
@@ -177,72 +211,133 @@ func (c LimitingMagnitudeConstraint) ramp() float64 {
 	return defaultLimMagRamp
 }
 
+// detection is what evaluate found about a target: the two magnitudes to
+// compare, or why there is nothing to compare.
+type detection struct {
+	// undetectable says why no sky would show the target, and is empty when
+	// one could.
+	undetectable string
+
+	// uncovered is Sky's refusal of a sky its model does not cover.
+	uncovered error
+
+	// limMag is the faintest magnitude the sky shows and required the one
+	// the target needs. Both are zero when any other field is set.
+	limMag, required float64
+
+	// unmeasured reports that the target's magnitude is not known.
+	unmeasured bool
+}
+
+// undecided says why the target could not be judged, and whether that is so.
+func (d detection) undecided() (string, bool) {
+	switch {
+	case d.unmeasured:
+		return "the target's magnitude is not known", true
+	case d.uncovered != nil:
+		return d.uncovered.Error(), true
+	}
+
+	return "", false
+}
+
+// margin is how much deeper the sky is than the target needs, in magnitudes.
+func (d detection) margin() float64 { return d.limMag - d.required }
+
 // evaluate resolves how deep the sky is where the target is, and how deep it
 // needs to be.
 //
-// A target below the horizon yields -Inf: it is not that the sky there is
-// bright, it is that there is no sky there. Returning a finite number would
-// let a below-horizon target out-score a visible one under a bright sky.
-func (c LimitingMagnitudeConstraint) evaluate(
-	obj Observable, ctx *coord.Context,
-) (limMag, required float64, err error) {
+// The order is the contract. A target no sky would show is reported as that
+// whether or not its magnitude is known, and Sky is asked only when there is a
+// magnitude to hold its answer against.
+func (c LimitingMagnitudeConstraint) evaluate(obj Observable, ctx *coord.Context) (detection, error) {
 	if c.Sky == nil {
-		return 0, 0, fmt.Errorf("constraint: limiting magnitude: %w", ErrNoSkyDepth)
+		return detection{}, fmt.Errorf("constraint: limiting magnitude: %w", ErrNoSkyDepth)
 	}
 
-	pos, err := obj.Position(ctx.Time())
+	altaz, err := skyAltAzCtx(obj, ctx.Time(), ctx)
 	if err != nil {
-		return 0, 0, fmt.Errorf("constraint: limiting magnitude position: %w", err)
-	}
-
-	altaz, err := observedAltAz(obj, ctx.Time(), ctx, pos)
-	if err != nil {
-		return 0, 0, fmt.Errorf("constraint: limiting magnitude pointing: %w", err)
+		return detection{}, err
 	}
 
 	if altaz.Alt() <= 0 {
-		return math.Inf(-1), c.requiredFor(obj, ctx), nil
+		return detection{undetectable: "target is below the horizon"}, nil
 	}
 
-	limMag, err = c.Sky.LimitingMagnitudeAt(ctx.Time(), altaz.Alt(), altaz.Az())
-	if err != nil {
-		return 0, 0, fmt.Errorf("constraint: limiting magnitude: %w", err)
+	required, known, err := c.requiredFor(obj, ctx)
+
+	switch {
+	case err != nil:
+		return detection{}, err
+	case known && math.IsInf(required, 1):
+		return detection{undetectable: "the target sends no light to detect"}, nil
+	case !known || math.IsNaN(required) || math.IsInf(required, -1):
+		return detection{unmeasured: true}, nil
 	}
 
-	return limMag, c.requiredFor(obj, ctx), nil
+	limMag, err := c.Sky.LimitingMagnitudeAt(ctx.Time(), altaz.Alt(), altaz.Az())
+
+	switch {
+	case errors.Is(err, ErrSkyDomainLimit):
+		return detection{uncovered: err}, nil
+	case err != nil:
+		return detection{}, fmt.Errorf("constraint: limiting magnitude: %w", err)
+	case math.IsNaN(limMag):
+		return detection{}, fmt.Errorf("constraint: limiting magnitude: %w", errDepthNaN)
+	case math.IsInf(limMag-required, -1):
+		return detection{undetectable: "the sky there shows nothing"}, nil
+	}
+
+	return detection{limMag: limMag, required: required}, nil
 }
 
-// requiredFor is the magnitude a target must reach, or -Inf when it declares
-// none.
-func (c LimitingMagnitudeConstraint) requiredFor(obj Observable, ctx *coord.Context) float64 {
-	if c.Required != nil {
-		if m, ok := c.Required(obj); ok {
-			return m
-		}
+// shadowed is a target that can say it is in Earth's shadow: a [Satellite], and
+// a type that embeds one.
+type shadowed interface {
+	inShadow(ctx *coord.Context) (bool, error)
+}
 
-		return math.Inf(-1)
-	}
-
+// requiredFor is the magnitude a target must reach, and whether it is known.
+// It is +Inf for a target that sends no light at all.
+func (c LimitingMagnitudeConstraint) requiredFor(obj Observable, ctx *coord.Context) (float64, bool, error) {
 	// The time-varying magnitude first, since a planet's brightness is not a
 	// catalog constant and using one would be wrong by magnitudes.
-	if mc, ok := obj.(MagnitudeComputer); ok {
+	if mc, ok := obj.(MagnitudeComputer); ok && c.Required == nil {
 		m, err := mc.ApparentMagnitudeCtx(ctx.Time(), ctx)
 		if err == nil {
-			return m
+			return m, true, nil
 		}
 
-		// A satellite in Earth's shadow is not a target without photometry:
-		// it sends no light at all, and no sky is deep enough to see it.
 		if errors.Is(err, ErrSatelliteEclipsed) {
-			return math.Inf(1)
+			return math.Inf(1), true, nil
 		}
+	}
+
+	// A satellite that computed its magnitude has looked for the shadow. One
+	// with no standard magnitude, or with a Required to go by, has not, and is
+	// as dark there.
+	if s, ok := obj.(shadowed); ok {
+		dark, err := s.inShadow(ctx)
+		if err != nil {
+			return 0, false, fmt.Errorf("constraint: limiting magnitude: %w", err)
+		}
+
+		if dark {
+			return math.Inf(1), true, nil
+		}
+	}
+
+	if c.Required != nil {
+		m, ok := c.Required(obj)
+
+		return m, ok, nil
 	}
 
 	if sm, ok := obj.(StaticMagnitude); ok {
-		if m, has := sm.StaticMagnitude(); has {
-			return m
-		}
+		m, has := sm.StaticMagnitude()
+
+		return m, has, nil
 	}
 
-	return math.Inf(-1)
+	return 0, false, nil
 }

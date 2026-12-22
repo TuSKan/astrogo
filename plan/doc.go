@@ -61,7 +61,9 @@
 // [LimitingMagnitudeConstraint], which needs a [SkyDepth].
 //
 //   - At one instant: [IsObservable] gives an [Evaluation] with each
-//     constraint's [Result].
+//     constraint's [Result], which marshals to JSON. A Result with Unknown set
+//     had no data to decide on, for which a constraint with a Missing field
+//     takes a [MissingDataPolicy].
 //   - Over a span: [ObservableWindows] gives the [Window]s that meet every
 //     constraint; [VisibleIntervals], [TransitEstimate],
 //     [MaxAltitudeInWindow] and [Find] answer narrower questions, and
@@ -131,8 +133,9 @@
 // found ([ErrUnknownSite], [ErrUnknownMeteorShower],
 // [ErrUnknownPlanetaryMoon], [ErrGeocodeNoResult]), an event that does not
 // occur ([ErrEventNotFound], [ErrNoTwilight]), a solver that failed
-// ([ErrNoConvergence], [ErrNonFiniteEvaluation]), and a result that is only
-// partial ([ErrIncomplete]). The index lists them all under Variables.
+// ([ErrNoConvergence], [ErrNonFiniteEvaluation]), a sky its model does not
+// cover ([ErrSkyDomainLimit]), and a result that is only partial
+// ([ErrIncomplete]). The index lists them all under Variables.
 //
 // # Concurrency
 //

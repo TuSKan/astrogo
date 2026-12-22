@@ -29,8 +29,9 @@ var (
 	// ErrReversedInterval is returned for a search interval whose end is before
 	// its start.
 	ErrReversedInterval = errors.New("plan: interval ends before it starts")
-	// ErrNonFiniteInterval is returned for a search interval whose start or
-	// end is a NaN or infinite time.
+	// ErrNonFiniteInterval is returned for a search interval or a [TimeWindow]
+	// whose start or end is a NaN or infinite time, and for a TimeWindow with
+	// an edge too far off to give the hours to.
 	ErrNonFiniteInterval = errors.New("plan: interval start or end is not a finite time")
 	// ErrFamilyNotImpl indicates an event solver for the given family is not implemented.
 	ErrFamilyNotImpl = errors.New("event solver for family is not implemented")
@@ -49,6 +50,11 @@ var (
 	// to ask. There is no default and there cannot be one: a limiting
 	// magnitude depends on the detector, the exposure and the observer.
 	ErrNoSkyDepth = errors.New("limiting magnitude constraint requires a SkyDepth")
+	// ErrSkyDomainLimit indicates a sky a [SkyDepth]'s model does not cover,
+	// such as twilight or cloud for a model of the clear night sky. A SkyDepth
+	// wraps it, and the check of a [LimitingMagnitudeConstraint] then has an
+	// unknown result rather than an error.
+	ErrSkyDomainLimit = errors.New("the sky is outside the depth model's domain")
 
 	// ErrNoCoordinates indicates a catalog target that resolves to no
 	// position at all, which cannot become a fixed Observable.

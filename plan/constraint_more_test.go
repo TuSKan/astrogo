@@ -1,7 +1,9 @@
 package plan
 
 import (
+	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -454,6 +456,85 @@ func TestSunSepDoesNotExemptOtherPlanets(t *testing.T) {
 		if res.Value == 180 {
 			t.Errorf("at %v Mercury was reported at 180° from the Sun, which is the "+
 				"exemption value — the check is matching any planet, not the Sun", when)
+		}
+	}
+}
+
+// TestTimeWindowRefusesANonFiniteEdge: such a window passed or failed a target
+// by which of its edges was not finite, with a Value of NaN, or of infinity for
+// an edge whose distance overflows.
+func TestTimeWindowRefusesANonFiniteEdge(t *testing.T) {
+	t.Parallel()
+
+	site := moreSite(t)
+	now := epoch.Date(2026, time.March, 2, 5, 0, 0, 0, time.UTC)
+
+	for _, jd := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), 1e306, -math.MaxFloat64} {
+		edge := epoch.FromJD(jd, epoch.UTC)
+
+		for name, c := range map[string]TimeWindow{
+			"start": {Start: edge},
+			"end":   {End: edge},
+			"both":  {Start: now, End: edge},
+		} {
+			if got, err := c.Check(nil, site, now); !errors.Is(err, ErrNonFiniteInterval) {
+				t.Errorf("%s at JD %v: %+v, %v; want ErrNonFiniteInterval", name, jd, got, err)
+			}
+		}
+	}
+}
+
+// TestHorizonWithoutAFiniteAnswer: a gap in the profile is not a ridge, so the
+// target fails without the constraint claiming to know why, while a direction
+// shut in entirely is known to be.
+func TestHorizonWithoutAFiniteAnswer(t *testing.T) {
+	t.Parallel()
+
+	up, _, ctx := skyConstraintFixture(t, 12)
+	loc := moreSite(t).Location()
+
+	for _, c := range []struct {
+		reason  string
+		horizon float64
+		want    Result
+	}{
+		{"no horizon is known at azimuth", math.NaN(), Result{Unknown: true}},
+		{"the horizon is blocked at every altitude at azimuth", math.Inf(1), Result{}},
+		{"nothing bounds the horizon at azimuth", math.Inf(-1), Result{Pass: true}},
+	} {
+		site, err := NewSite("Paranal", loc.Lat(), loc.Lon(), loc.Height(),
+			WithHorizonProfile(func(angle.Angle) angle.Angle { return angle.Deg(c.horizon) }))
+		if err != nil {
+			t.Fatalf("NewSite: %v", err)
+		}
+
+		got, err := Horizon{}.CheckCtx(up, site, ctx.Time(), ctx)
+		if err != nil {
+			t.Fatalf("CheckCtx: %v", err)
+		}
+
+		if !strings.HasPrefix(got.Reason, c.reason) {
+			t.Errorf("a horizon at %v gives reason %q, want %q", c.horizon, got.Reason, c.reason)
+		}
+
+		got.Reason = ""
+		if got != c.want {
+			t.Errorf("a horizon at %v gives %+v, want %+v", c.horizon, got, c.want)
+		}
+	}
+}
+
+// TestHorizonRefusesANonFiniteMargin: the margin is the caller's own number, so
+// a bad one is an error and not a gap in the site's survey.
+func TestHorizonRefusesANonFiniteMargin(t *testing.T) {
+	t.Parallel()
+
+	up, site, ctx := skyConstraintFixture(t, 12)
+
+	for _, deg := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		c := Horizon{Margin: angle.Deg(deg)}
+		if got, err := c.CheckCtx(up, site, ctx.Time(), ctx); !errors.Is(err, errHorizonMargin) {
+			t.Errorf("a margin of %v gives %+v, %v; want errHorizonMargin", deg, got, err)
 		}
 	}
 }
