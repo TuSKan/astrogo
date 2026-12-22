@@ -26,7 +26,7 @@ var citedSymbol = regexp.MustCompile(
 // unbuiltPromise matches an unchecked roadmap checkbox.
 //
 // A symbol named in one is the thing the box exists to build, so it is
-// supposed not to exist yet — `plan.Weather` and `plan.SatelliteIllumination`
+// supposed not to exist yet — `plan.Wind` and `plan.SatelliteIllumination`
 // are both promises, and flagging them would make this guard demand that the
 // roadmap only describe finished work.
 //
