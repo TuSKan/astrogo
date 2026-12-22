@@ -190,10 +190,10 @@ func segmented(curve timeseries.LightCurve) ([]segment, error) {
 // weighted flux, and their single-cycle prefix sums. Non-wrapping boxes
 // subtract prefix sums directly; wrapping boxes subtract their contiguous
 // complement, so a box or its complement holding no measurement has a weight
-// of exactly zero. index is fold's, and kernel the first of kernels.
+// of exactly zero. index is for kernel's fold, of its chunk.
 type bins struct {
 	kernel         kernel
-	index          [foldChunk]int32
+	index          []int32
 	wf             []sums
 	cWeight, cFlux []float64
 	widths         []int
@@ -202,6 +202,7 @@ type bins struct {
 func newBins(k kernel, n int) *bins {
 	return &bins{
 		kernel:  k,
+		index:   make([]int32, k.chunk),
 		wf:      make([]sums, n),
 		cWeight: make([]float64, n+1), cFlux: make([]float64, n+1),
 	}
@@ -224,7 +225,7 @@ func (b *bins) scan(segs []segment, period unit.Duration, durations []unit.Durat
 	for _, s := range segs {
 		clear(wf)
 
-		b.fold(s, frequency, n)
+		b.kernel.fold(b, s, frequency, n)
 
 		for k := range n {
 			cWeight[k+1] = cWeight[k] + wf[k].weight

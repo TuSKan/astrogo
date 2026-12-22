@@ -13,7 +13,7 @@ func kernels() []kernel {
 		return []kernel{scalar}
 	}
 
-	return []kernel{{name: "simd", bin: binSIMD, strongest: strongestSIMD}, scalar}
+	return []kernel{vector("simd", binSIMD, strongestSIMD), scalar}
 }
 
 // maxLanes is more float64s than any of the simd package's vectors holds.

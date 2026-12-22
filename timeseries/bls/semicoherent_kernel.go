@@ -2,20 +2,19 @@ package bls
 
 import "math"
 
-// foldChunk is how many measurements fold bins at a time.
-const foldChunk = 256
-
 // kernel is one way to run a semicoherent search's two inner loops. Every
 // kernel gives the same bins, and the same strongest box but for rounding.
-// kernels, one per build, lists those that the processor can run, the fastest
-// first and scalar last.
+// kernels, one per build, lists those that the processor can run, the one that
+// Semicoherent uses first and scalar last.
 type kernel struct {
 	name string
-	// bin writes to index the bin of each of times, of n bins, n at most
-	// maxPhaseBins, at frequency: ⌊(φ − ⌊φ⌋)·n⌋, at most n − 1, of its phase
-	// φ, under maxPhase in size. index is as long as times. The scalar kernel has none: it bins each
-	// measurement as it adds it, a tenth faster than through an index.
-	bin func(index []int32, times []float64, frequency float64, n int)
+	// fold adds each of s's measurements, in order, to its phase bin in b.wf,
+	// of n, at most maxPhaseBins, at frequency: ⌊(φ − ⌊φ⌋)·n⌋, at most n − 1,
+	// of its phase φ, under maxPhase in size.
+	fold func(b *bins, s segment, frequency float64, n int)
+	// chunk is how many measurements fold bins at a time by way of b.index,
+	// none for scalar.
+	chunk int
 	// strongest is the strongest dip's (F'W − FW')² and WW'², as scan
 	// describes, over the boxes of w bins, 0 < w < n, in the prefix sums
 	// cWeight and cFlux of n bins, each n + 1 long; 0 and 1 if there is no
@@ -25,38 +24,18 @@ type kernel struct {
 	strongest func(cWeight, cFlux []float64, w int) (num, den float64)
 }
 
-var scalar = kernel{name: "scalar", strongest: strongestScalar}
+var scalar = kernel{name: "scalar", fold: foldScalar, strongest: strongestScalar}
 
-// fold adds each of s's measurements to its phase bin, of n, at frequency,
-// in order, a kernel's bin finding the bins of foldChunk of them at a time.
-func (b *bins) fold(s segment, frequency float64, n int) {
-	wf := b.wf[:n]
+// foldScalar bins each measurement as it adds it, a tenth faster than by way
+// of an index, as the vector kernels do.
+func foldScalar(b *bins, s segment, frequency float64, n int) {
+	wf, perPhase := b.wf[:n], float64(n)
+	weight, flux := s.weight[:len(s.time)], s.flux[:len(s.time)]
 
-	if b.kernel.bin == nil {
-		perPhase := float64(n)
-		weight, flux := s.weight[:len(s.time)], s.flux[:len(s.time)]
-
-		for j, t := range s.time {
-			cell := &wf[phaseBin(t, frequency, perPhase, n)]
-			cell.weight += weight[j]
-			cell.flux += flux[j]
-		}
-
-		return
-	}
-
-	for lo := 0; lo < len(s.time); lo += foldChunk {
-		hi := min(lo+foldChunk, len(s.time))
-		index := b.index[:hi-lo]
-		b.kernel.bin(index, s.time[lo:hi], frequency, n)
-
-		weight, flux := s.weight[lo:hi], s.flux[lo:hi]
-
-		for j, k := range index {
-			cell := &wf[k]
-			cell.weight += weight[j]
-			cell.flux += flux[j]
-		}
+	for j, t := range s.time {
+		cell := &wf[phaseBin(t, frequency, perPhase, n)]
+		cell.weight += weight[j]
+		cell.flux += flux[j]
 	}
 }
 

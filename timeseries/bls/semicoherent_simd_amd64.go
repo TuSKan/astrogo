@@ -7,24 +7,24 @@ import "simd/archsimd"
 // kernels asks the processor for its vectors rather than the simd package,
 // which uses 128 bits on one without VPCLMULQDQ, an instruction these loops do
 // not need, unless GODEBUG has simd=+. A processor without AVX2 gets the scalar
-// kernel: in 128-bit vectors this one took a fifth longer.
+// kernel: a search was slower with the simd package's 128-bit vectors.
 //
 // Each of the kernels clears the vector registers' upper bits after a loop, so
 // that the scalar code after it runs at its speed. Left set, they give each
 // scalar float instruction a false dependency on them. In a GOEXPERIMENT=simd
 // build of Go 1.27 every asynchronous preemption leaves them set, in code with
-// no vectors too, which made the scalar kernel 2.8 times slower
-// (golang/go#81847). Go 1.28 fixes that and clears them after vector code
-// itself (golang/go#83344), and then the calls go.
+// no vectors too, which made the scalar kernel about three times slower on an
+// Intel processor (golang/go#81847). Go 1.28 fixes that and clears them after
+// vector code itself (golang/go#83344), and then the calls go.
 func kernels() []kernel {
 	var ks []kernel
 
 	if archsimd.X86.AVX512() {
-		ks = append(ks, kernel{name: "AVX-512", bin: binAVX512, strongest: strongestAVX512})
+		ks = append(ks, vector("AVX-512", binAVX512, strongestAVX512))
 	}
 
 	if archsimd.X86.AVX2() {
-		ks = append(ks, kernel{name: "AVX2", bin: binAVX2, strongest: strongestAVX2})
+		ks = append(ks, vector("AVX2", binAVX2, strongestAVX2))
 	}
 
 	return append(ks, scalar)

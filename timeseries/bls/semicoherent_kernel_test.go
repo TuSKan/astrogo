@@ -52,7 +52,7 @@ func TestFoldBinsEachMeasurementByItsPhase(t *testing.T) {
 					}
 
 					b := newBins(kern, n)
-					b.fold(s, 1/p, n)
+					kern.fold(b, s, 1/p, n)
 
 					want := make([]sums, n)
 
@@ -233,10 +233,11 @@ func TestScanDoesNotDependOnTheKernel(t *testing.T) {
 }
 
 // BenchmarkScan scans a season of Kepler's 29.4-minute exposures at 13 days
-// with each kernel, single-threaded. On amd64 with GOEXPERIMENT=simd the scalar
-// one reads three to four times slower than it is: preemption leaves the upper
-// halves of the vector registers set (golang/go#81847). The default build times
-// it.
+// with each kernel, single-threaded, and times the kernel's two loops apart:
+// the fold, and the strongest box of 4 hours. With GOEXPERIMENT=simd on an
+// Intel processor the scalar one can read about three times slower than it is:
+// preemption leaves the upper halves of the vector registers set
+// (golang/go#81847). The default build times it.
 func BenchmarkScan(b *testing.B) {
 	s := segment{total: 1}
 	for j := range 4400 {
@@ -249,13 +250,31 @@ func BenchmarkScan(b *testing.B) {
 	out := make([]float64, len(durations))
 
 	for _, k := range kernels() {
-		b.Run(k.name, func(b *testing.B) {
-			bins := newBins(k, 1000)
+		bins := newBins(k, 1000)
+		all := func() error { return bins.scan([]segment{s}, unit.Days(13), durations, 1./72, out) }
 
+		// This leaves the prefix sums that strongest reads.
+		if err := all(); err != nil {
+			b.Fatal(err)
+		}
+
+		b.Run(k.name+"/all", func(b *testing.B) {
 			for b.Loop() {
-				if err := bins.scan([]segment{s}, unit.Days(13), durations, 1./72, out); err != nil {
+				if err := all(); err != nil {
 					b.Fatal(err)
 				}
+			}
+		})
+
+		b.Run(k.name+"/fold", func(b *testing.B) {
+			for b.Loop() {
+				k.fold(bins, s, 1./13, 936)
+			}
+		})
+
+		b.Run(k.name+"/strongest", func(b *testing.B) {
+			for b.Loop() {
+				k.strongest(bins.cWeight[:937], bins.cFlux[:937], 12)
 			}
 		})
 	}
