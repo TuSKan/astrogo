@@ -3,6 +3,7 @@ package plan
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -22,10 +23,11 @@ type TargetDetails struct {
 	// RiseTime, TransitTime and SetTime are the target's pass at the
 	// Context's time: the one in progress when the target is up, the next
 	// one when it is down. Rise and set are the instants SunEvents,
-	// MoonEvents and VisibilityEvents report, on the same horizon. A target
-	// that neither rises nor sets has no RiseTime or SetTime, and its
-	// TransitTime is its next culmination. RiseAzimuth, SetAzimuth and
-	// MaxElevation go with them.
+	// MoonEvents and VisibilityEvents report for [DetailOverrides.Site], or
+	// without one, for a site at the Context's location on the almanacs'
+	// horizon. A target that neither rises nor sets has no RiseTime or
+	// SetTime, and its TransitTime is its next culmination. RiseAzimuth,
+	// SetAzimuth and MaxElevation go with them.
 	SetTime        *epoch.Time
 	TransitTime    *epoch.Time
 	RiseTime       *epoch.Time
@@ -208,6 +210,10 @@ func (d TargetDetails) distanceInItsUnit() float64 {
 // ── computeDetails ──────────────────────────────────────────────────────────
 
 func computeDetails(obs Observable, ctx *coord.Context, over DetailOverrides) (*TargetDetails, error) {
+	if err := over.checkSite(ctx); err != nil {
+		return nil, fmt.Errorf("details: %w", err)
+	}
+
 	d := &TargetDetails{
 		Name:       obs.Name(),
 		ExtraProps: make(map[string]string),
@@ -256,7 +262,7 @@ func computeDetails(obs Observable, ctx *coord.Context, over DetailOverrides) (*
 	over.apply(d)
 
 	// ── Rise/Set/Transit events ──
-	fillRiseSetTransit(d, obs, ctx)
+	fillRiseSetTransit(d, obs, ctx, over.Site)
 
 	return d, nil
 }
@@ -457,10 +463,13 @@ func fillAliasProps(d *TargetDetails, aliases []string) {
 
 // DetailOverrides carries what this package cannot compute — a human
 // description, where the numbers came from — and replaces what it can, for a
-// caller who has a better answer.
+// caller who has a better answer. It also names the site, whose horizon a
+// Context does not carry.
 //
 // The zero value overrides nothing, which is the common case and what a caller
-// with nothing to add should pass.
+// with nothing to add should pass, unless the site has a horizon of its own
+// ([WithHorizonHeight] or [WithHorizonRefraction]): the rise and set are on it
+// only when Site is set.
 type DetailOverrides struct {
 	// Description is prose about the target — what it is, why it is on the
 	// list. Nothing computes this.
@@ -482,9 +491,49 @@ type DetailOverrides struct {
 	// is what makes a typo in one of the named ones a compile error rather
 	// than a silent demotion to here.
 	Extra map[string]string
+
+	// Site is the site the target rises and sets for, on its own horizon:
+	// the one [WithHorizonHeight] and [WithHorizonRefraction] set. A Context
+	// carries a location and no horizon, so without a Site the rise and set
+	// are on the almanacs' horizon there, 34′ of refraction and no dip. Only
+	// the rise, the set and the pass they bound depend on it.
+	//
+	// It must be where the Context is, which a Context built from the site's
+	// own [Site.Location] is, or GetDetails returns [ErrSiteElsewhere].
+	Site *Site
 }
 
-// apply writes the non-empty overrides onto d.
+// checkSite returns [ErrSiteElsewhere] for a Site that is not at ctx's
+// location: the rise and set would be for one place and the rest for another.
+// The tolerances are [coord.Geodetic.Equal]'s, but a longitude may be written
+// either way round, 342° or -18°. The error gives the differences, since two
+// places printed to an arcsecond can look the same.
+func (o DetailOverrides) checkSite(ctx *coord.Context) error {
+	if o.Site == nil {
+		return nil
+	}
+
+	site, at := o.Site.location, ctx.Site()
+	if site == nil || at == nil {
+		return fmt.Errorf("%w: the site or the Context has no location", ErrSiteElsewhere)
+	}
+
+	lat := angle.Rad(site.Lat().Radians() - at.Lat().Radians())
+	lon := angle.Rad(math.Remainder(site.Lon().Radians()-at.Lon().Radians(), 2*math.Pi))
+	height := site.Height() - at.Height()
+
+	const eps = 1e-12 // radians, ~0.2 μas
+
+	if math.Abs(lat.Radians()) < eps && math.Abs(lon.Radians()) < eps && height.Abs() < unit.Meters(1e-6) {
+		return nil
+	}
+
+	return fmt.Errorf("%w: %q is %.3g° of latitude, %.3g° of longitude and %.3g m of height from it",
+		ErrSiteElsewhere, o.Site.name, lat.Degrees(), lon.Degrees(), height.Meters())
+}
+
+// apply writes the non-empty overrides onto d. Site is not one of them:
+// fillRiseSetTransit takes it.
 func (o DetailOverrides) apply(d *TargetDetails) {
 	if o.Description != "" {
 		d.Description = o.Description
@@ -517,12 +566,13 @@ func (o DetailOverrides) apply(d *TargetDetails) {
 // across the search gets its next culmination alone.
 //
 // Rise and set are on the horizon riseSetSpec gives SunEvents, MoonEvents
-// and VisibilityEvents, so they are those functions' instants. This used to
-// search a geometric 0° horizon of its own, which put rise and set 4 to 8
+// and VisibilityEvents for site, so they are those functions' instants. A nil
+// site is one at the Context's location with no horizon of its own. This used
+// to search a geometric 0° horizon instead, which put rise and set 4 to 8
 // minutes from every other rise and set in the package, and it reported the
 // first rise after twelve hours before the Context's time, which was often
 // a pass already over (#704).
-func fillRiseSetTransit(d *TargetDetails, obs Observable, ctx *coord.Context) {
+func fillRiseSetTransit(d *TargetDetails, obs Observable, ctx *coord.Context, site *Site) {
 	// No valid location to compute rise/set/transit against leaves those
 	// fields unset rather than proceeding with a broken Observer.
 	loc := ctx.Site()
@@ -530,9 +580,13 @@ func fillRiseSetTransit(d *TargetDetails, obs Observable, ctx *coord.Context) {
 		return
 	}
 
-	site, err := NewSite("Observer", loc.Lat(), loc.Lon(), loc.Height())
-	if err != nil {
-		return
+	if site == nil {
+		var err error
+
+		site, err = NewSite("Observer", loc.Lat(), loc.Lon(), loc.Height())
+		if err != nil {
+			return
+		}
 	}
 
 	t := ctx.Time()

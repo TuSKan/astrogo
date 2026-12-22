@@ -16,7 +16,7 @@ func TestRiseSetTransitNeedsASite(t *testing.T) {
 
 	var d TargetDetails
 
-	fillRiseSetTransit(&d, NewStar("Vega", angle.Deg(279.2347), angle.Deg(38.7837)), &coord.Context{})
+	fillRiseSetTransit(&d, NewStar("Vega", angle.Deg(279.2347), angle.Deg(38.7837)), &coord.Context{}, nil)
 
 	if d.RiseTime != nil || d.SetTime != nil || d.TransitTime != nil {
 		t.Errorf("details without a site: rise %v, set %v, transit %v; want none", d.RiseTime, d.SetTime, d.TransitTime)

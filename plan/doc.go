@@ -41,9 +41,10 @@
 //   - Meteor showers: [NewMeteorShower] and [MeteorShowerNames].
 //   - From a catalog query: [FromCatalog].
 //
-// Every target's GetDetails method gives its [TargetDetails] at an instant;
-// [RadialVelocity] and [AngularDiameter] give a target's radial velocity and
-// angular size.
+// Every target's GetDetails method gives its [TargetDetails] at an instant,
+// with its rise and set on a site's own horizon when [DetailOverrides] names
+// the site; [RadialVelocity] and [AngularDiameter] give a target's radial
+// velocity and angular size.
 //
 // # What is up tonight
 //

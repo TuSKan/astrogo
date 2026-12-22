@@ -436,7 +436,8 @@ func (failingProvider) Locate(eph.ID, epoch.Time) (core.State, error) {
 func (failingProvider) Close() error { return nil }
 
 // TestDetailOverridesAppliesEveryField walks every field of DetailOverrides
-// one at a time and confirms it reaches the matching TargetDetails field.
+// one at a time and confirms it reaches the matching TargetDetails field,
+// except Site, which has none: TestDetailsRiseAndSetOnTheSitesHorizon covers it.
 //
 // One field per subtest, not all six at once: a single combined assertion
 // passes as long as *some* field lands, so a struct that silently ignored
