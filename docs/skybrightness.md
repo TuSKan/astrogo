@@ -278,15 +278,15 @@ nowhere else:
 | airglow, starlight | the caller's, through `WithUncertainty` | the caller's data |
 
 Moonlight's figure is below the 0.2 mag (about 20 %) Jones et al. (2013) found for a full
-radiative-transfer model against 141 spectra, and measurement bears it out. Against the
-twelve moonlit-sky measurements of Krisciunas & Schaefer (1991) Table 1, the component reads
-0.13 mag faint in V on average, inside the bound `TestScatteredMoonlightAgainstKS91WithCALSPEC`
+radiative-transfer model against 141 spectra, and measurement bears it out. Against the ten
+moonlit-sky measurements of Krisciunas & Schaefer (1991) Table 1 in ROLO's range, the
+component reads 0.19 mag faint in V on average, inside the bound `TestScatteredMoonlightAgainstKS91WithCALSPEC`
 derives from this budget and the data's scatter. Velikodsky et al. (2011) find ROLO 13 %
 faint at 603 nm, and the albedo is divided by 0.87 at every wavelength, as Jones et al. do;
-before #938 that offset was recorded rather than corrected, and the component read 0.30 mag
-faint. The components built from a caller's
-own data report no figure, because their uncertainty is that data's: a natural sky with
-no `WithUncertainty` around them reports `ErrUncertaintyUnknown` naming exactly those.
+without that correction (#938) the component would read 0.34 mag faint. The components
+built from a caller's own data report no figure, because their uncertainty is that data's: a
+natural sky with no `WithUncertainty` around them reports `ErrUncertaintyUnknown` naming
+exactly those.
 
 **Quality** flags record how the prediction was constrained: measured versus
 climatological atmosphere, aerosol, cloud, airglow; measured versus assumed source spectrum
@@ -667,6 +667,15 @@ ratio comes out at 2.4, reproducing the Moon's red slope. Neither number comes f
 Kieffer & Stone, so this is a genuine external check on the coefficient table, the unit
 conventions and the term structure at once.
 
+**The sign of `Φ`.** `Φ` is the Sun's selenographic longitude, east positive, so it is
+positive before full Moon. The paper writes the *phase angle* negative there, and the
+component once gave `Φ` that sign, which made the waxing Moon fainter than the waning one at
+the same phase. The measurements settle it: the 555 nm points plotted in the paper's Figure 6
+are brighter before full Moon, by 5 % at 30° of phase and 15 % at 90°, and Eq. 10 follows
+them on both sides to 1.5 % with `Φ` positive before full Moon, against misses of 4–14 % with
+the other sign (`TestROLOReflectanceWaxingWaningAsymmetry`). Figure 7 of the paper is drawn
+with the other sign, so its curves are labeled the wrong way round.
+
 **Precision caveat, a real error-budget line.** Table 5 prints `c₁–c₄` at 1–2 significant
 figures against listed Effects on `ln A` of 0.005–0.028. The rounding is a material
 fraction of the libration terms' own contribution. Full precision exists in the paper's
@@ -679,16 +688,16 @@ a different fit. Only its asterisked entries are used, on the strength of its NO
 those are constant for all wavelengths — which is also why Table 4, tabulating only
 per-band terms, omits them. The reading is sound but it is a reading.
 
-**The selenographic angles are an open input.** `Φ`, `θ` and `φ` need the Moon's
-orientation — IAU rotation elements or a JPL binary PCK — which this module does not yet
-have, so `ROLOGeometry` takes them as explicit inputs rather than deriving them. `θ` and
-`φ` are the four smallest terms in the model (≤ 0.03 in `ln A` by Table 5's own accounting,
-pinned by `TestROLOLibrationIsASmallCorrection`), so a caller can pass zero and record the
-omission. `Φ` is not small — its `b` terms carry effects of 0.137–0.157 — and it is what
-makes the model asymmetric between waxing and waning Moon. Because the Moon's prime
-meridian points at Earth to within libration, `Φ` is close to the signed phase angle, but
-this module deliberately ships no helper asserting that: an approximation with no primary
-source behind it does not get to look like geometry. See §16.
+**The selenographic angles are inputs.** `Φ`, `θ` and `φ` need the Moon's orientation.
+`plan.MoonLibration` computes it from the IAU rotation elements, but `plan` is a higher
+layer than `magnitude`, so `ROLOGeometry` takes the angles from its caller. `θ` and `φ`
+are the four smallest terms in the model (≤ 0.03 in `ln A` by Table 5's own accounting;
+`TestROLOLibrationIsASmallCorrection` holds them under 0.05), and `ScatteredMoonlight` leaves
+them at zero. `Φ` is not small — its `b` terms carry effects of 0.137–0.157 — and it is what makes
+the model asymmetric between waxing and waning Moon. The Moon's prime meridian points at
+Earth to within libration, so `ScatteredMoonlight` takes the size of `Φ` from the geocentric
+phase angle. The two sizes differ by up to about 8°, nearly all of it the libration in
+longitude, which is worth up to about 0.03 in `ln A` as well. See §16.
 
 **The component.** `skybrightness.ScatteredMoonlight` joins the two halves:
 `magnitude.ROLOReflectance` for what the Moon sends, `atmosphere.SingleScatteredRadiance`
@@ -700,6 +709,7 @@ once and allocates nothing per direction (4.6 µs, 0 allocs).
 | Step | Go function | Validation test |
 | :--- | :--- | :--- |
 | Reflectance → irradiance → scattering → radiance | `ScatteredMoonlight.AddRadiance` | `TestScatteredMoonlightAgainstKS91`, `TestScatteredMoonlightAgainstKS91WithCALSPEC` |
+| The Sun's longitude on the Moon, against JPL Horizons | `solarSelenographicLongitude` | `TestMoonlightKnowsWhichHalfOfTheMoonIsLit` |
 | Directional falloff away from the Moon | — | `TestScatteredMoonlightDarkensAwayFromTheMoon` |
 | Per-scene geometry cache | — | `TestScatteredMoonlightCacheRespectsScene`, `…Concurrent` |
 
@@ -1576,7 +1586,7 @@ allocations.
 | 0 | Architecture and spectral foundation | **Done** |
 | 1 | Atmospheric foundation, into `atmosphere` | **Done.** Scattering, transfer, scale heights and van Rhijn; absorption reads through `dataset/crosssection`. Ozone's cross section ships only as `atmosphere`'s 10 nm average of the 223 K file that `dataset/crosssection` fetches (§11.5, §16), and every component that crosses the ozone layer applies it (#632) |
 | 2 | Natural moonless sky (GAMBONS, Gaia DR3) | **Largely built.** DGL, zodiacal light and airglow are implemented and validated; `dataset/starlight` holds the map type, its loader and a Gaia TAP builder. What remains is reference data, not code: an ISL map (requested, or buildable), Kawara's `c` decade (resolved), and band transformations |
-| 3 | Modern Moon (Jones 2013, ROLO, Winkler 2022) | **`ScatteredMoonlight` shipped** — ROLO reflectance + single-scattering transfer with Winkler's multiple-scattering factor. Against Krisciunas & Schaefer (1991)'s measured moonlit sky it reads 0.13 mag faint in V on average, within its uncertainty budget, once ROLO's absolute scale carries Velikodsky et al. (2011)'s correction as Jones et al. (2013) apply it (#938). The solar spectrum is now supplied by `dataset/solar` from CALSPEC. Remaining: Winkler's own model is empirical at one site, so the multiple-scattering factor is a correction rather than a transfer solution |
+| 3 | Modern Moon (Jones 2013, ROLO, Winkler 2022) | **`ScatteredMoonlight` shipped** — ROLO reflectance + single-scattering transfer with Winkler's multiple-scattering factor. Against Krisciunas & Schaefer (1991)'s measured moonlit sky it reads 0.19 mag faint in V on average, within its uncertainty budget, once ROLO's absolute scale carries Velikodsky et al. (2011)'s correction as Jones et al. (2013) apply it (#938). The solar spectrum is now supplied by `dataset/solar` from CALSPEC. Remaining: Winkler's own model is empirical at one site, so the multiple-scattering factor is a correction rather than a transfer solution |
 | 4 | Artificial clear sky (Kocifaj 2022, VIIRS as source) | **`ArtificialSkyglow` + `dataset/viirs` shipped.** Absolute scale is uncalibrated, but not for the reason an earlier revision of this row gave: Eq. 2 is not missing an area term, and §17 records why that reading was wrong. The real blocker is narrower and is a literature gap rather than a transcription one — Kocifaj & Bará say `L_i` can be inferred from satellite radiance data and cite Elvidge et al. (2017), which is an instrument and product description carrying no DNB-pixel-to-line-of-sight-radiance conversion. A recipe for **part** of it does exist and was missed when this row was written: Aubé et al. (2020) §2.4, Eqs. 4 and 8–11, correct the DNB signal for atmospheric extinction and for the subgrid obstacles that block the low-angle light the satellite would otherwise see, giving `Ra_corrected = Ra·F_T·F_o` with `F_o = (1 − cos70°)/[1 − f_o·cos θ_lim + (f_o−1)·cos70°]` and `θ_lim = arctan(d_o/h_o)`. It transplants mechanically — this component is homogeneous in source strength to 2e-16, so such a factor applies per emitter rather than to a result, which is better than that paper's own single-obstacle-set correction to model output and avoids the 10 per cent residual they attribute to it. **It does not lift the blocker**, for two reasons: `F_o` integrates over the 0–70° cone VIIRS samples, so it anchors magnitude and says nothing about the upward emission function, and near-horizontal emission is what carries skyglow far; and Illumina takes spectral power distribution and angular emission from its own inventory regardless. It also needs per-region obstacle height, spacing and filling factor, which is a further dataset. So `dataset/viirs` still uses a stated substitute; directional structure is meaningful, absolute scale is not. Fig. 1 is checked against the properties the paper states about it (`TestKocifaj2022Fig1Curves`); a digitized comparison remains |
 | 5 | Clouds (Kocifaj 2007 + 2025) | **Done and validated as far as the papers allow.** `skybrightness.CloudySkyglow` implements Kocifaj (2007) Eq. 27 and the 2025 extension to a fractional deck. Against the paper's own Žilina configuration it amplifies the zenith **123×** over the town against their "more than fifteenfold", raises horizontal illuminance **58.0×** against their "more than fourfold", and **screens beyond about 45 km** — both signs, monotonic between them. The crossover sits further out than their 18.5 km and cannot be reconciled without the cloud albedo and shielding split they do not state; §11.2 records the sweep. The contour figures are not digitized, so the 2008 paper's description of the cloudless sky is checked instead, in its own configuration. Two departures are in the component's provenance: Beer-Lambert opacity in place of their stochastic 3D cloud field, and a CF weight on `L_infinity` that their printed Eq. 3 lacks |
 | 6 | External high-fidelity RT (Illumina-v2, precomputed) | Planned |
@@ -1637,7 +1647,7 @@ Nothing is optimized yet; that is Phase 8. The point is numbers before opinions.
 | Item | Blocks | What would unblock it |
 | :--- | :--- | :--- |
 | ROLO `c₁–c₄` at full precision | Nothing outright; caps Phase 3 accuracy | The display equation following "the eight constant 311g coefficients are", or the ASCII export of Table 5. |
-| Lunar orientation (IAU rotation elements or a JPL binary PCK) | The selenographic longitude of the Sun `Φ` and the libration angles `θ`, `φ`, which `magnitude.ROLOReflectance` therefore takes as inputs. Archinal et al. (2018) WGCCRE report, or PCK support in `ephemeris/jpl`, would close it. |
+| Lunar orientation in `ScatteredMoonlight` | The libration terms of `magnitude.ROLOReflectance`, which the component leaves at zero, and the size of `Φ`, which it takes from the phase angle: each worth up to about 0.03 in `ln A` | **A layering gap, not a data gap.** `plan.MoonLibration` computes the libration and the Sun's selenographic colongitude from the IAU rotation elements, but `plan` is a higher layer than this module. The rotation elements in a package both can import, or PCK support in `ephemeris/jpl`, would close it. |
 | ~~Solar spectral irradiance at the 32 ROLO bands~~ | **Resolved.** `skybrightness/dataset/solar` fetches the CALSPEC reference (`sun_reference_stis_002.fits`) and `solar.NewScatteredMoonlight` samples it onto the ROLO bands. `magnitude.ROLOIrradiance` still takes the spectrum as a parameter, since ROLO's absolute scale depends on the choice and the engine performs no I/O. |
 | ~~O₃ absorption cross section~~ | **Resolved.** `skybrightness/dataset/crosssection.Ozone` fetches it and `crosssection.OzoneTemperatureK` pins the choice at 223 K. The reasoning below is kept because the temperature is a judgment, not a lookup. | Serdyuchenko et al. (2014), AMT 7, 609 and 625: 213–1100 nm at 0.02–0.06 nm in the UV–visible, eleven temperatures from 193 to 293 K in 10 K steps, better than 3 per cent absolute over most of the range. It spans the 330–1000 nm grid with no extrapolation at either end, and it is on MPI-Mainz, whose format `dataset/crosssection` already parses. **223 K** is the temperature to ship: ozone peaks near 22 km where the stratosphere is roughly 220–230 K, and 223 K is the nearest *measured* point to the ~226 K effective temperature used in total-column retrieval — interpolating a table to 226 K would be inventing data to gain nothing. The choice rests on the Chappuis band being far less temperature-sensitive than the UV Huggins band, which should be confirmed against Part 2 once the data is in hand; if it does not hold, the cross section has to be weighted per scene against `atmosphere`'s vertical profile instead. |
 | O₂ and H₂O absorption | Nothing in the visible continuum; narrow bands only | **Not a data gap — a capability gap.** These are line absorbers: O₂ at 688 and 762 nm, water vapor at 720, 820 and 940 nm. Beer–Lambert with a cross section band-averaged onto a 1 nm grid is systematically wrong and always in the same direction, because `exp(−τ)` is convex — averaging the cross section first overestimates absorption. Representing them needs a band model or a correlated-k treatment, which is a different capability from `atmosphere.CrossSection` rather than a dataset for it. HITRAN supplies the line lists whenever that capability exists. |

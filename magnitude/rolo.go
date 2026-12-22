@@ -172,11 +172,13 @@ type ROLOGeometry struct {
 	// full Moon. [PhaseAngle] computes it from an ephemeris.
 	PhaseAngle angle.Angle
 
-	// SolarLongitude is the selenographic longitude of the Sun, signed:
-	// negative before full Moon and positive after, following Kieffer &
-	// Stone's convention. Because the Moon's prime meridian points at Earth
-	// to within libration, it is close to the signed phase angle, but it is
-	// not identical and the difference is what the b terms resolve.
+	// SolarLongitude is the selenographic longitude of the Sun, east
+	// positive: positive before full Moon, when the Sun lights the Moon's
+	// eastern half, and negative after. The b terms take it to tell the two
+	// halves apart. Because the Moon's prime meridian points at Earth to
+	// within libration, its size is within about 9 degrees of PhaseAngle's.
+	// Its sign is not the one Kieffer & Stone print on the phase angle, which
+	// they write negative before full Moon.
 	SolarLongitude angle.Angle
 
 	// LibrationLatitude and LibrationLongitude are the selenographic
