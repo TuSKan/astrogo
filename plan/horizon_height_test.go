@@ -149,3 +149,54 @@ func TestWithHorizonHeightRefusesWhatIsNotALength(t *testing.T) {
 		t.Error("a site with a height above its horizon equals one without")
 	}
 }
+
+// TestSiteCopiesKeepTheDip: a copy of a site that looks down on its horizon
+// looks down on it too. WithTimeZone and WithHorizon used to drop the height
+// above the horizon, so choosing a time zone moved sunrise and sunset.
+func TestSiteCopiesKeepTheDip(t *testing.T) {
+	t.Parallel()
+
+	const height = 2000.0
+
+	site, err := plan.NewSite("a summit over the sea", angle.LatDeg(28.7606), angle.LonDeg(-17.8816), unit.Meters(height),
+		plan.WithHorizonHeight(unit.Meters(height)))
+	if err != nil {
+		t.Fatalf("NewSite: %v", err)
+	}
+
+	withHorizon, err := site.WithHorizon(angle.Deg(10))
+	if err != nil {
+		t.Fatalf("WithHorizon: %v", err)
+	}
+
+	start := epoch.Date(2026, time.March, 20, 0, 0, 0, 0, time.UTC)
+	rise, set := sunriseSunset(t, site, start)
+
+	// 1.76′·√2000 = 78.7′, under the almanacs' 34′.
+	dip := 1.76 * math.Sqrt(height) / 60
+
+	for _, c := range []struct {
+		method string
+		site   *plan.Site
+	}{
+		{"WithTimeZone", site.WithTimeZone(time.FixedZone("WET", 0))},
+		{"WithHorizon", withHorizon},
+	} {
+		if got := c.site.HorizonDip().Degrees(); math.Abs(got-dip) > 1e-9 {
+			t.Errorf("%s: dip %.4f°, want %.4f°", c.method, got, dip)
+		}
+
+		if got, want := c.site.RiseSetThreshold().Degrees(), -0.5667-dip; math.Abs(got-want) > 1e-9 {
+			t.Errorf("%s: rise and set threshold %.4f°, want %.4f°", c.method, got, want)
+		}
+
+		gotRise, gotSet := sunriseSunset(t, c.site, start)
+		if d := gotRise.Sub(rise).Seconds(); d != 0 {
+			t.Errorf("%s moved sunrise by %.1f s", c.method, d)
+		}
+
+		if d := gotSet.Sub(set).Seconds(); d != 0 {
+			t.Errorf("%s moved sunset by %.1f s", c.method, d)
+		}
+	}
+}
