@@ -26,7 +26,7 @@ on when to commit to the API-stability promise.
 ## Writing a checkbox
 
 A box that **delivers** a symbol should name it package-qualified and put it
-first: `` - [ ] `plan.Weather` — constraint interface … ``. Written that way,
+first: `` - [ ] `plan.Wind` — wind speed limit … ``. Written that way,
 `internal/docsguard` checks the box against the code in both directions — an
 unchecked box whose symbol already exists, and a tick whose symbol has been
 deleted, both fail the build.
@@ -35,7 +35,7 @@ The qualifier is what makes it checkable. A bare `` `Horizon` `` matched a
 field in `atmosphere` and a `*Site` method in `plan`, neither of which is the
 constraint that box is about; a guard that reports three false alarms out of
 four gets switched off. Boxes that describe work rather than name a deliverable
-— "Cloud cover threshold", "Integration with `SatellitePasses`" — are skipped,
+— "Optimal slit rotation overlay", "Integration with `SatellitePasses`" — are skipped,
 deliberately, since the symbol they mention is the thing being built *on*.
 
 This is not decoration. `resolve.Target.HasRadialVelocity` sat unchecked while
@@ -165,9 +165,9 @@ Kieffer & Stone (2005), Leinert et al. (1998), ESO SkyCalc.
 Per-azimuth altitude minimums from terrain data, replacing the flat-horizon assumption.
 
 - [x] `plan.HorizonProfile` type — azimuth → altitude function (`plan.HorizonProfile`, `Site.WithHorizonProfile`/`HorizonAt`)
-- [ ] Load from CSV/JSON (azimuth, altitude pairs)
+- [x] `plan.ParseHorizonProfile` — loads a table of azimuth and altitude pairs, ASCII or CSV
 - [ ] Load from terrain raycasting (DEM/SRTM input)
-- [ ] `Horizon` constraint — rejects targets below the local terrain horizon at their azimuth
+- [x] `plan.Horizon` constraint — rejects targets below the local terrain horizon at their azimuth
 - [x] Integration with `NewSite` — optional profile per observatory (via `WithHorizonProfile`, propagated through `Site.WithHorizon`/`WithTimeZone`)
 
 **Inspiration:** astroplan's `AltitudeConstraint` with custom horizon, KStars terrain profiles.
@@ -178,31 +178,35 @@ Per-azimuth altitude minimums from terrain data, replacing the flat-horizon assu
 
 **Status:** 🔲 Not Started
 
-Real-time or forecast-based weather gating for scheduling decisions.
+Real-time or forecast-based weather gating for scheduling decisions. The caller supplies
+the weather, from OpenMeteo, Visual Crossing or a local station: astrogo fetches none. The
+design is in [designs/proactive-companion-primitives-design.md](designs/proactive-companion-primitives-design.md).
 
-- [ ] `plan.Weather` constraint interface — cloud cover, wind, humidity, dew point
-- [ ] Provider abstraction for weather data sources (OpenMeteo, Visual Crossing, local station)
-- [ ] Cloud cover threshold (reject if > N% overcast)
-- [ ] Wind speed limit (telescope safety)
-- [ ] Dew point proximity alert (condensation risk)
-- [ ] Precipitation rejection
+- [ ] `atmosphere.Conditions` — one weather sample, in which a missing reading is not a zero
+- [ ] `atmosphere.Forecast` — an immutable series of samples with their source and issue time
+- [ ] `plan.Wind` — wind speed limit, on gusts too if asked (telescope safety)
+- [ ] `plan.Precipitation` — rejects any precipitation
+- [ ] `plan.DewMargin` — least margin of the temperature over the dew point (condensation risk)
+- [ ] `plan.CloudCover` — largest cloud fraction accepted
+- [ ] `plan.Seeing` — largest seeing accepted
 - [ ] Historical weather-weighted scoring for long-term planning
 
-**Note:** Weather is inherently probabilistic. The constraint should support both
-"hard reject" (active rain) and "soft penalty" (marginal clouds) modes.
+**Note:** Each of these is a hard limit, and its own policy says whether a missing reading
+fails it or passes as unverified. A soft penalty, for marginal clouds say, is the caller's,
+through the scorer.
 
 ---
 
 ## 31. Satellite Illumination Constraint
 
-**Status:** 🔲 Not Started
+**Status:** 🟡 In Progress
 
 Visual satellite observation requires three simultaneous conditions: the satellite is
 above the observer's horizon, the observer is in darkness, and the satellite is in sunlight.
 
 - [ ] `plan.SatelliteIllumination` constraint — Earth shadow geometry
-- [ ] Cylindrical shadow model (sufficient for LEO/MEO)
-- [ ] Integration with `SatellitePasses` — filter passes by illumination status
+- [x] `plan.PassEvent.Sunlit` — Earth's shadow: a spherical Earth against the Sun's center, with no penumbra
+- [ ] Integration with `SatellitePasses` — filter passes by illumination status, which each event already carries
 - [ ] Iridium flare prediction (specular reflection geometry)
 
 ---
@@ -284,13 +288,13 @@ Tabular summary of target visibility across a night or multi-night window.
 
 ## 36. Parallactic Angle Diagram
 
-**Status:** 🔲 Not Started
+**Status:** 🟡 In Progress
 
 Parallactic angle vs. time for targets — critical for slit-spectroscopy and
 atmospheric dispersion compensator planning.
 
 - [ ] `plot.ParallacticAngle(targets, site, night)` → SVG/PNG
-- [ ] Parallactic angle calculation, from the observed place's hour angle and declination; nothing computes it yet
+- [x] `coord.Context.ParallacticAngle` — the parallactic angle of an observed position
 - [ ] Optimal slit rotation overlay
 
 **Inspiration:** astroplan `plot_parallactic`.
@@ -478,11 +482,12 @@ A limitation nobody can enumerate is a limitation nobody closes.
       quoted. See [skybrightness.md](skybrightness.md) §16.
 
 - [ ] **C. Visual limiting magnitude.** Crumey (2014) is in hand, so this is
-      unstarted rather than blocked. Needs a scotopic luminosity function —
-      `unit.LuminanceCdM2` is a type with no producer and `magnitude` carries no
-      V(λ) or V′(λ) — plus coefficient verification, since this project has had
+      unstarted rather than blocked. The luminance it takes is available:
+      `skybrightness/dataset/luminosity` fetches the CIE V(λ) and V′(λ), and
+      `magnitude.Luminance` projects a spectrum through either. What it needs is
+      the model itself, its coefficients verified, since this project has had
       three transcription errors of exactly that shape. Blocks a naked-eye or
-      eyepiece depth and `examples/21_meteor_shower_forecast`. See item 28 above.
+      eyepiece depth and a meteor-shower forecast example. See item 28 above.
 
 - [ ] **D. Artificial skyglow has no absolute validation.** Tested on the model's
       physical claims only. An absolute check needs a per-emitter inventory —
@@ -498,10 +503,13 @@ A limitation nobody can enumerate is a limitation nobody closes.
       must **not** happen instead is interpolating between the one published
       humidity and a guess.
 
-- [ ] **F. Lunar orientation.** No IAU rotation elements and no binary PCK
-      support, so `magnitude.ROLOReflectance` takes the selenographic solar
-      longitude and the libration angles as inputs rather than deriving them.
-      Archinal et al. (2018), or PCK support in `ephemeris/jpl`, would close it.
+- [ ] **F. Lunar orientation in the moonlight model.** `plan.MoonLibration` has it,
+      from the IAU rotation elements, but `plan` is a higher layer than
+      `skybrightness`. So `ScatteredMoonlight` leaves the libration terms of
+      `magnitude.ROLOReflectance` at zero and sizes the Sun's longitude by the
+      phase angle, each worth up to about 0.03 in ln A. The rotation elements in
+      a package both can import, or PCK support in `ephemeris/jpl`, would close
+      it. See [skybrightness.md](skybrightness.md) §16.
 
 None of these boxes names a deliverable symbol, so `internal/docsguard`'s
 roadmap check skips them by design — see "Writing a checkbox". They are tracked
