@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -78,8 +77,17 @@ func commandCandidates(kernel string) []string {
 	return []string{kernel, des, desCAP}
 }
 
-// CacheAPI returns readers for kernel, generating it through JPL Horizons
-// and storing it under prefix in fsys when it is not already there.
+// CacheAPI returns readers for a kernel of the small body kernel names that
+// covers startTime to endTime, generating one through JPL Horizons and storing
+// it under prefix in fsys when none there does. It is generated for the whole
+// days around the interval, whose dates are in its name, so one body may have
+// several.
+//
+// When Horizons gives none, for want of a network or of leave to download, a
+// cached kernel that covers part of the interval is returned instead, with a
+// warning logged. With a zero startTime or endTime any cached kernel of the
+// body serves, and [ErrNoInterval] says there is none.
+//
 // Horizons delivers a small-body kernel base64-encoded inside its JSON
 // response, so this is a real download, asked of the download policy and
 // logged exactly like any other.
@@ -88,20 +96,38 @@ func commandCandidates(kernel string) []string {
 // kernel lands wherever remote's cache lives, which need not be local
 // disk.
 func CacheAPI(ctx context.Context, fsys remote.FS, prefix, kernel string, startTime, endTime epoch.Time) ([]*Reader, error) {
+	cached, part := openCached(ctx, fsys, prefix, kernel, startTime, endTime)
+	if cached != nil {
+		return []*Reader{cached}, nil
+	}
+
+	if startTime.IsZero() || endTime.IsZero() {
+		return nil, fmt.Errorf("%w: kernel %q", ErrNoInterval, kernel)
+	}
+
+	readers, err := generate(ctx, fsys, prefix, kernel, startTime, endTime)
+	if err == nil || part == "" {
+		return readers, err
+	}
+
+	reader, openErr := openKernel(ctx, fsys, part)
+	if openErr != nil {
+		return nil, errors.Join(err, openErr)
+	}
+
+	logging.WarnContext(ctx, "using a cached kernel that covers part of the interval",
+		"cache_key", part, "start", startTime, "end", endTime, "err", err)
+
+	return []*Reader{reader}, nil
+}
+
+// generate has Horizons make kernel for the days around startTime to endTime
+// and stores it.
+func generate(ctx context.Context, fsys remote.FS, prefix, kernel string, startTime, endTime epoch.Time) ([]*Reader, error) {
 	var readers []*Reader
 
-	spkFile := prefix + kernel + ".bsp"
-
-	// A failed existence check just falls through to the fetch path below,
-	// same as a real miss.
-	if _, err := fs.Stat(fsys, spkFile); err == nil {
-		reader, err := openKernel(ctx, fsys, spkFile)
-		if err != nil {
-			return nil, err
-		}
-
-		return []*Reader{reader}, nil
-	}
+	days := wholeDays(startTime, endTime)
+	spkFile := generatedKey(prefix, kernel, days)
 
 	// Generating and storing a small-body SPK kernel via Horizons is a file
 	// download in effect (KB–MB delivered base64-encoded inside the JSON
@@ -152,7 +178,7 @@ func CacheAPI(ctx context.Context, fsys remote.FS, prefix, kernel string, startT
 	)
 
 	for _, command := range commandCandidates(kernel) {
-		r, err := apiHorizonsRequest(ctx, command, startTime, endTime)
+		r, err := apiHorizonsRequest(ctx, command, days)
 		if err != nil {
 			return nil, fmt.Errorf("jpl: failed to get SPK %s: %w", kernel, err)
 		}
@@ -185,8 +211,6 @@ func CacheAPI(ctx context.Context, fsys remote.FS, prefix, kernel string, startT
 	}
 
 	if resp.SpkFileID != "" && resp.Spk != "" {
-		spkFile = prefix + resp.SpkFileID + ".bsp"
-
 		// Decode base64 SPK
 		spkData, err := base64.StdEncoding.DecodeString(strings.Map(func(r rune) rune {
 			if r == '\n' || r == '\r' || r == ' ' || r == '\t' {
@@ -261,15 +285,15 @@ func CacheAPI(ctx context.Context, fsys remote.FS, prefix, kernel string, startT
 	return readers, nil
 }
 
-func apiHorizonsRequest(ctx context.Context, command string, startTime, endTime epoch.Time) (*HorizonsResponse, error) {
+func apiHorizonsRequest(ctx context.Context, command string, days daySpan) (*HorizonsResponse, error) {
 	params := url.Values{}
 	params.Set("format", "json")
 	params.Set("COMMAND", "'"+command+"'")
 	params.Set("MAKE_EPHEM", "YES")
 	params.Set("EPHEM_TYPE", "SPK")
 	params.Set("OBJ_DATA", "NO")
-	params.Set("START_TIME", "'"+startTime.Format("2006-01-02 15:04:05.000")+"'")
-	params.Set("STOP_TIME", "'"+endTime.Format("2006-01-02 15:04:05.000")+"'")
+	params.Set("START_TIME", fmt.Sprintf("'JD%d'", days.from))
+	params.Set("STOP_TIME", fmt.Sprintf("'JD%d'", days.to))
 
 	client := remote.Default()
 

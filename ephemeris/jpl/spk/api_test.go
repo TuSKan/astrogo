@@ -1,7 +1,6 @@
 package spk
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -51,6 +50,11 @@ func TestApiHorizonsRequest(t *testing.T) {
 			t.Errorf("COMMAND = %q, want '499'", got)
 		}
 
+		// Whole days of TDB, which is how Horizons reads the times.
+		if got, want := r.URL.Query().Get("START_TIME")+r.URL.Query().Get("STOP_TIME"), "'JD2451545''JD2451546'"; got != want {
+			t.Errorf("START_TIME and STOP_TIME = %s, want %s", got, want)
+		}
+
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"result":"Target body name: Mars"}`))
 	}))
@@ -60,10 +64,7 @@ func TestApiHorizonsRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	start := epoch.FromJD(2451545.0, epoch.UTC)
-	end := epoch.FromJD(2451546.0, epoch.UTC)
-
-	resp, err := apiHorizonsRequest(context.Background(), "499", start, end)
+	resp, err := apiHorizonsRequest(context.Background(), "499", daySpan{2451545, 2451546})
 	if err != nil {
 		t.Fatalf("apiHorizonsRequest: %v", err)
 	}
@@ -132,12 +133,10 @@ func TestMapHorizonsStatus(t *testing.T) {
 func TestCacheAPIReusesExistingFile(t *testing.T) {
 	fsys := tempBucket(t)
 
-	if err := remote.WriteFile(context.Background(), fsys, "433.bsp", bytes.NewReader(testDAFHeader())); err != nil {
-		t.Fatalf("seed kernel object: %v", err)
-	}
-
 	start := epoch.FromJD(2451545.0, epoch.UTC)
 	end := epoch.FromJD(2451546.0, epoch.UTC)
+
+	storeKernel(t, fsys, "433.bsp", testKernel(2451545, 2451547))
 
 	readers, err := CacheAPI(context.Background(), fsys, "", "433", start, end)
 	if err != nil {
@@ -190,7 +189,8 @@ func TestCacheAPIGeneratesFromHorizons(t *testing.T) {
 		t.Errorf("close: %v", err)
 	}
 
-	if _, err := fs.Stat(fsys, "generated433.bsp"); err != nil {
+	// Under the name it was asked for by, or it is never found again.
+	if _, err := fs.Stat(fsys, "433_2451545_2451547.bsp"); err != nil {
 		t.Error("expected the generated SPK object to be stored in the bucket")
 	}
 }

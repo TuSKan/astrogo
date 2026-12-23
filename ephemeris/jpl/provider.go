@@ -127,7 +127,9 @@ type Provider struct {
 // Option configures a Provider.
 type Option func(*Provider)
 
-// WithTimeInterval sets the time interval for which the provider is valid.
+// WithTimeInterval is the interval a small body's kernel has to cover, and what
+// JPL Horizons is asked for when no cached kernel covers it. Planet and moon
+// kernels come whole, so it says nothing to them.
 func WithTimeInterval(start, end epoch.Time) Option {
 	return func(p *Provider) {
 		p.startTime = start
