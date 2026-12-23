@@ -2,6 +2,7 @@ package plan
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -33,8 +34,8 @@ func TestPlanetConstructorsIncludesPluto(t *testing.T) {
 }
 
 // TestGatherPlanetaryMoonsSkipsWhenDownloadsAreRefused verifies
-// gatherPlanetaryMoons degrades gracefully — an empty candidate/provider
-// result, not an error or panic — when none of its kernels can actually be
+// gatherPlanetaryMoons degrades gracefully — no candidates and the reason
+// recorded, not an error or panic — when none of its kernels can actually be
 // fetched (the download policy refuses them, nothing is pre-seeded),
 // matching this package's established "skip an unavailable candidate rather
 // than fail the whole query" convention (candidateFromTarget,
@@ -50,14 +51,30 @@ func TestGatherPlanetaryMoonsSkipsWhenDownloadsAreRefused(t *testing.T) {
 	remotetest.RefuseDownloads(t, remote.NAIFSPK)
 	remote.SetDataDir(testutil.FileURL(t, t.TempDir()))
 
-	candidates, providers := gatherPlanetaryMoons(context.Background(), epoch.Date(2026, time.August, 1, 0, 0, 0, 0, time.UTC), 30, &skips{})
+	at := []epoch.Time{epoch.Date(2026, time.August, 1, 0, 0, 0, 0, time.UTC)}
 
-	if len(candidates) != 0 {
-		t.Errorf("expected no candidates with downloads refused, got %d", len(candidates))
+	var gathering skips
+	if moons := gatherPlanetaryMoons(context.Background(), screen{at, 30}, &gathering); len(moons) != 0 {
+		t.Errorf("expected no candidates with downloads refused, got %d", len(moons))
 	}
 
-	if len(providers) != 0 {
-		t.Errorf("expected no opened providers with downloads refused, got %d", len(providers))
+	if err := gathering.err(); !errors.Is(err, ErrIncomplete) || !errors.Is(err, remote.ErrOffline) {
+		t.Errorf("gathering recorded %v, want ErrIncomplete and the refusal", err)
+	}
+
+	// A search that was given its moons opens their kernels itself, and one
+	// that is no longer there costs it that kernel's moons and nothing else.
+	var opening skips
+
+	io := moonCandidate{kernel: moonSpecs["io"].kernel, target: resolve.Target{Name: "Io", Kind: resolve.KindPlanetaryMoon}}
+
+	candidates, providers := openMoons(context.Background(), []moonCandidate{io}, &opening)
+	if len(candidates) != 0 || len(providers) != 0 {
+		t.Errorf("opened %d moons and %d kernels with downloads refused, want none", len(candidates), len(providers))
+	}
+
+	if err := opening.err(); !errors.Is(err, remote.ErrOffline) {
+		t.Errorf("opening recorded %v, want the refusal", err)
 	}
 }
 
@@ -132,7 +149,7 @@ func TestCandidateFromTarget_ElementsBearingTargetIsOffline(t *testing.T) {
 	start := tgt.Epoch
 	end := start.Add(unit.Days(1))
 
-	obj, closer, err := candidateFromTarget(context.Background(), tgt, start, end, visibleTonightConfig{})
+	obj, closer, err := candidateFromTarget(context.Background(), tgt, start, end, visibleConfig{})
 	if err != nil {
 		t.Fatalf("candidateFromTarget: %v", err)
 	}
@@ -154,7 +171,7 @@ func TestCandidateFromTarget_ElementsBearingTargetIsOffline(t *testing.T) {
 	// and return a nil Observable (not the Kepler-backed one from above).
 	// Built via the real exported option (not a direct struct literal),
 	// so this also exercises WithSmallBodyKernels itself.
-	var forcedCfg visibleTonightConfig
+	var forcedCfg visibleConfig
 	WithSmallBodyKernels()(&forcedCfg)
 
 	obj2, _, err2 := candidateFromTarget(context.Background(), tgt, start, end, forcedCfg)
@@ -209,7 +226,7 @@ func TestGatherCandidates_SmallBodyPathOffline(t *testing.T) {
 	start := at
 	end := start.Add(unit.Days(1))
 
-	candidates := gatherCandidates(context.Background(), targets, start, end, visibleTonightConfig{}, &skips{})
+	candidates := gatherCandidates(context.Background(), targets, start, end, visibleConfig{}, &skips{})
 
 	if len(candidates) != 2 {
 		t.Fatalf("len(candidates) = %d, want 2", len(candidates))

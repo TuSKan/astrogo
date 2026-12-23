@@ -45,8 +45,10 @@ type SkyDepth interface {
 	// answer, and the constraint makes it an error.
 	//
 	// A model asked about a sky it does not cover returns an error wrapping
-	// [ErrSkyDomainLimit]. Any other error ends the check, and the search or
-	// the schedule it is part of.
+	// [ErrSkyDomainLimit]. Any other error ends the check, and the
+	// [ObservableWindows] search or the schedule it is part of. [VisibleDuring]
+	// goes on without the object it was checking, and reports it with
+	// [ErrIncomplete].
 	LimitingMagnitudeAt(t epoch.Time, alt, az angle.Angle) (float64, error)
 }
 

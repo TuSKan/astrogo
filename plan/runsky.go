@@ -1,10 +1,13 @@
 package plan
 
 import (
+	"context"
+
 	"github.com/TuSKan/astrogo/angle"
 	"github.com/TuSKan/astrogo/coord"
 	eph "github.com/TuSKan/astrogo/ephemeris"
 	"github.com/TuSKan/astrogo/epoch"
+	"github.com/TuSKan/astrogo/unit"
 )
 
 // runSky is what one scheduling run has worked out about the sky at each
@@ -24,8 +27,13 @@ import (
 // # What makes one record right for every target
 //
 // A run checks its constraints through one Context, the run's, so the place
-// the site sees is the same whichever target asks. A run is also one
-// goroutine, and these maps are never shared between goroutines.
+// the site sees is the same whichever target asks. A scheduling run is also
+// one goroutine, and its maps are never shared between goroutines.
+//
+// [VisibleDuring] is a run whose targets are evaluated on many. It works out
+// the instants they all share first, with warm, and then freezes the record:
+// from there it is only read, and an instant it does not hold, such as one a
+// boundary is refined through, is computed afresh each time.
 //
 // A nil *runSky keeps nothing, and every method computes its answer afresh.
 // That is how a constraint checked outside a run answers.
@@ -38,6 +46,11 @@ type runSky struct {
 	sunAlt    map[epoch.Time]angle.Angle
 	moonTopo  map[epoch.Time]coord.ICRS
 	moonIllum map[epoch.Time]float64
+
+	// frozen says that nothing is added to the last three maps any more, which
+	// is what makes a record safe to share between goroutines. The first is a
+	// score's, and no record that is shared keeps one.
+	frozen bool
 }
 
 // newRunSky starts a run's record. With moon, it keeps the score's Moon as
@@ -55,6 +68,64 @@ func newRunSky(moon bool) *runSky {
 
 	return s
 }
+
+// maxWarmInstants bounds what warm keeps, at some tens of megabytes. It is a
+// year sampled every ten minutes. A longer search computes the rest as it
+// meets it.
+const maxWarmInstants = 52_704
+
+// warm works out what cs ask of the sky at the instants a search from start to
+// end samples, moving ctxAt's Context through them, and freezes the record.
+//
+// What fails here is left out, not reported: the target that asks for it then
+// gets the error, as it would without a record. ctx ends it early.
+func (s *runSky) warm(
+	ctx context.Context, start, end epoch.Time, step unit.Duration,
+	ctxAt func(epoch.Time) *coord.Context, cs []Constraint,
+) {
+	defer s.freeze()
+
+	var sun, moonSep, moonIllum bool
+
+	for _, c := range cs {
+		switch c := c.(type) {
+		case Sun, *Sun:
+			sun = true
+		case MoonSep, *MoonSep:
+			moonSep = true
+		case MoonIllum:
+			moonIllum = moonIllum || c.Provider == nil
+		case *MoonIllum:
+			moonIllum = moonIllum || c.Provider == nil
+		}
+	}
+
+	if !sun && !moonSep && !moonIllum {
+		return
+	}
+
+	n := 0
+	for t, more := start, true; more && n < maxWarmInstants && ctx.Err() == nil; t, more = nextSample(t, end, step) {
+		at := ctxAt(t)
+		n++
+
+		if sun {
+			_, _ = s.sunAltitude(t, at)
+		}
+
+		// The Moon is asked for at the Context's own time, which is t in UTC.
+		if moonSep {
+			_, _ = s.moonTopocentric(at.Time(), at)
+		}
+
+		if moonIllum {
+			_, _ = s.moonIllumination(at.Time())
+		}
+	}
+}
+
+// freeze stops the record from growing, so that goroutines can share it.
+func (s *runSky) freeze() { s.frozen = true }
 
 // skyConstraint is a constraint whose sky term is the same for every target
 // at an instant, and so can be answered from a run's record. It is the
@@ -93,7 +164,7 @@ func (s *runSky) sunAltitude(t epoch.Time, ctx *coord.Context) (angle.Angle, err
 
 	alt := aa.Alt()
 
-	if s != nil {
+	if s != nil && !s.frozen {
 		s.sunAlt[t] = alt
 	}
 
@@ -113,7 +184,7 @@ func (s *runSky) moonTopocentric(t epoch.Time, ctx *coord.Context) (coord.ICRS, 
 		return coord.ICRS{}, err
 	}
 
-	if s != nil {
+	if s != nil && !s.frozen {
 		s.moonTopo[t] = pos
 	}
 
@@ -134,7 +205,7 @@ func (s *runSky) moonIllumination(t epoch.Time) (float64, error) {
 		return 0, err
 	}
 
-	if s != nil {
+	if s != nil && !s.frozen {
 		s.moonIllum[t] = frac
 	}
 

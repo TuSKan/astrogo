@@ -159,9 +159,38 @@ var (
 	_ ConstraintCtx = MoonIllum{}
 )
 
-// Altitude passes if the target's altitude is >= a threshold.
+// Altitude passes if the target's altitude is >= a threshold and, for one
+// [AltitudeBand] made, not above the band's top.
 type Altitude struct {
+	// Threshold is the lowest altitude that passes.
 	Threshold angle.Angle
+
+	// max is the highest, when hasMax is set. An altitude of zero is a real
+	// limit, so its presence is not read from its value.
+	max    angle.Angle
+	hasMax bool
+}
+
+// AltitudeBand returns an [Altitude] that passes from bottom to top, both
+// included: a target low in the sky, for a photograph over the skyline, or one
+// clear of the zenith an altazimuth mount cannot track through.
+//
+// A bottom above top, or an edge that is not a finite angle, is
+// [ErrInvalidAltitudeBand].
+//
+// A search samples at its step, so a target that crosses the whole band
+// between two samples is missed. Choose a step shorter than the crossing: a
+// star climbs at most 2.5° in ten minutes. One that is over the top for less
+// than a step, as a star that passes near the zenith can be, is missed by
+// [ObservableWindows] in the same way. [VisibleDuring] checks the highest point
+// of each window too, and ends it at the top.
+func AltitudeBand(bottom, top angle.Angle) (Altitude, error) {
+	lo, hi := bottom.Degrees(), top.Degrees()
+	if !finite(lo) || !finite(hi) || lo > hi {
+		return Altitude{}, fmt.Errorf("%w: [%v°, %v°]", ErrInvalidAltitudeBand, lo, hi)
+	}
+
+	return Altitude{Threshold: bottom, max: top, hasMax: true}, nil
 }
 
 // Check evaluates whether the target's altitude meets the threshold.
@@ -182,12 +211,18 @@ func (c Altitude) CheckCtx(obj Observable, _ *Site, t epoch.Time, ctx *coord.Con
 	}
 
 	val := aa.Alt().Degrees()
-	thresh := c.Threshold.Degrees()
-	pass := val >= thresh
+
+	thresh, top := c.Threshold.Degrees(), c.max.Degrees()
+	above := val >= thresh
+	pass := above && (!c.hasMax || val <= top)
 
 	reason := ""
-	if !pass {
+
+	switch {
+	case !above:
 		reason = fmt.Sprintf("altitude %.2f is below threshold %.2f", val, thresh)
+	case !pass:
+		reason = fmt.Sprintf("altitude %.2f is above maximum %.2f", val, top)
 	}
 
 	return Result{

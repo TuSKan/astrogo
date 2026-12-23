@@ -180,6 +180,7 @@ none, so a crash, or a "none" that reaches the network, fails it too.
 | [`24_optics`](examples/24_optics/) | Magnification, field of view, exit pupil, plate scale | none |
 | [`25_sky_brightness_compare`](examples/25_sky_brightness_compare/) | Does the model matter? Does the air? | sky-brightness datasets, once |
 | [`26_exoplanet`](examples/26_exoplanet/) | Find a planet in Kepler data, and check it against the NASA Exoplanet Archive | Kepler files from MAST, once; Gaia and the NASA Exoplanet Archive, live |
+| [`27_low_moon_twilight`](examples/27_low_moon_twilight/) | When does the full Moon stand just over the skyline? | none |
 
 The [Showcases](#showcases) above are the long-form versions: narrative write-ups with
 tables you can check against published references.
@@ -301,6 +302,8 @@ tables you can check against published references.
 
 ### Visibility & Planning
 - `plan.VisibleTonight` — "what's visible in the sky tonight brighter than magnitude X", across stars, deep-sky objects, planets, the Moon, asteroids, and comets in one call, each annotated with its constellation and its apparent magnitude through the site's air (`plan.WithAtmosphere`, by default a clean night at the site's height). Stars closer together than the observer resolves are one row, an observing group, at their combined magnitude with each star among its `Members`: one minute of arc by default, what the naked eye resolves, or a telescope's own limit with `plan.WithResolution`. `plan.WithPlanetaryMoons()` opts into the 21 major moons of Mars/Jupiter/Saturn/Uranus/Neptune/Pluto too (off by default — their SPK kernels run ~64 MB–1.1 GB each)
+- `plan.VisibleDuring` — the same question over any window: twilight, an afternoon, a week. Every object comes with each interval it can be seen in and that interval's own peak, magnitude, rise and set, under whatever constraints `plan.WithConstraints` adds. `plan.GatherVisibleCandidates` asks the catalogs once for a series of searches over the same nights
+- `plan.AltitudeBand`/`HorizonBand`/`NewTargetIllumination` — constraints for a target low over the skyline or at a given phase: an altitude between two limits, a clearance over the site's surveyed horizon between two margins, and the sunlit fraction of the target's own disk as the site sees it. The Moon's, Venus's and Mars's agree with JPL Horizons to 0.007% from Cerro Paranal on six dates
 - `plan.PlanetaryMoon`/`NewPlanetaryMoon` — dedicated type for natural satellites of planets other than Earth (Io, Titan, Triton, Charon, ...), embedding the same H-G reflectance model `Asteroid` uses; `Parent()` returns the NAIF ID of the planet it orbits
 - `plan.MeteorShower`/`MeteorShowerNames`/`NewMeteorShower` — the 9 IMO "Class I" annual showers (Quadrantids through Ursids); `RadiantAt`/`IsActive` key off the Sun's real ecliptic longitude, referred to the equinox J2000.0 as IMO tabulates it (year-independent, not calendar date), and `ObservedRate` predicts meteors/hour for a real site/time/sky-brightness condition via IMO's own ZHR formula
 - `plan.AngularDiameter`/`BodyEquatorialRadius` — apparent angular diameter for the Sun, Moon, and planets, auto-populating `TargetDetails.AngularSize`
@@ -509,7 +512,7 @@ can make.
 | Leap-second kernel (naif0012.tls) | `remote.NAIFLSK` | ~5 KB | always, alongside any JPL kernel |
 | Planetary constants kernel (gm_de440.tpc) | `remote.NAIFPCK` | ~12 KB | validating `constants.DE440` against NAIF |
 | Small-body SPK (Horizons-generated) | `remote.JPLHorizonsSPK` | KB–few MB | `eph.NewProvider(eph.SmallBody, "433", eph.WithTimeInterval(...))`, one for each span of days |
-| Planetary satellite SPK (Io, Titan, Triton, ...) | `remote.NAIFSPK` | ~64 MB (Mars) – ~1.1 GB (Jupiter), ~2.4 GB for all 6 kernels | `eph.NewProvider(eph.Moons, "sat441")`, or `plan.VisibleTonight(..., plan.WithPlanetaryMoons())` |
+| Planetary satellite SPK (Io, Titan, Triton, ...) | `remote.NAIFSPK` | ~64 MB (Mars) – ~1.1 GB (Jupiter), ~2.4 GB for all 6 kernels | `eph.NewProvider(eph.Moons, "sat441")`, or `plan.VisibleTonight`/`VisibleDuring(..., plan.WithPlanetaryMoons())` |
 | IERS Earth-orientation data | `remote.IERSFinals2000A` | ~3.7 MB | automatic on the first `Time.EOP()`/`.UTC()`/`.UT1()` query needing it |
 | OpenNGC catalog CSVs | `remote.OpenNGC` | ~3.9 MB combined | `catalog.NewResolver(catalog.OpenNGC, ...)` |
 | MPC observatory-code list | `remote.MPCObsCodes` | ~150 KB | `plan.NewMPCSite(ctx, "568")` / `plan.MPCObservatories(ctx)` |

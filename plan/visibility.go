@@ -78,14 +78,30 @@ func refineVisibility(
 // function may be discontinuous (unlike altitude, which is continuous
 // and uses Chandrupatla root-finding via refineVisibility).
 func refineBisect(a, b epoch.Time, aState bool, check func(epoch.Time) (bool, error)) (epoch.Time, error) {
+	a, b, err := bisect(a, b, aState, check)
+	if err != nil {
+		return epoch.Time{}, err
+	}
+
+	return middle(a, b), nil
+}
+
+// middle is the instant halfway from a to b.
+func middle(a, b epoch.Time) epoch.Time { return a.Add(b.Sub(a) / 2) }
+
+// bisect is refineBisect before it settles on an instant: it returns the last
+// bracket, at whose ends check gives aState and !aState.
+func bisect(
+	a, b epoch.Time, aState bool, check func(epoch.Time) (bool, error),
+) (before, after epoch.Time, err error) {
 	const maxBisect = 20
 
 	for range maxBisect {
-		mid := a.Add(b.Sub(a) / 2)
+		mid := middle(a, b)
 
 		state, err := check(mid)
 		if err != nil {
-			return epoch.Time{}, err
+			return epoch.Time{}, epoch.Time{}, err
 		}
 
 		if state == aState {
@@ -95,7 +111,7 @@ func refineBisect(a, b epoch.Time, aState bool, check func(epoch.Time) (bool, er
 		}
 	}
 
-	return a.Add(b.Sub(a) / 2), nil
+	return a, b, nil
 }
 
 // ── Visibility Finders ───────────────────────────────────────────────────────
@@ -245,14 +261,16 @@ func TransitEstimate(obj coord.Object, site *Site, w Window) (epoch.Time, angle.
 		return epoch.Time{}, angle.Deg(0), err
 	}
 
-	return transitEstimate(obj, site, ctxAt, start, end)
+	return transitEstimate(neverEnds, obj, site, ctxAt, start, end)
 }
 
 // transitEstimate is TransitEstimate with the Context for each scan sample and
 // solver iteration supplied by ctxAt, for the reason visibleIntervals gives.
 // The altitude it returns is still read through a full Context at the refined
-// instant, so the reported culmination carries no SetTime approximation.
+// instant, so the reported culmination carries no SetTime approximation. The
+// scan, which is over the whole window, stops once ended gives an error.
 func transitEstimate(
+	ended func() error,
 	obj coord.Object,
 	site *Site,
 	ctxAt func(epoch.Time) *coord.Context,
@@ -289,6 +307,10 @@ func transitEstimate(
 	}
 
 	for t := start; !t.After(end); t = t.Add(coarseStep) {
+		if err := ended(); err != nil {
+			return epoch.Time{}, angle.Deg(0), fmt.Errorf("visibility: search stopped: %w", err)
+		}
+
 		if err := sampleAt(t); err != nil {
 			return epoch.Time{}, angle.Deg(0), err
 		}

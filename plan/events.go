@@ -265,6 +265,15 @@ func NewEventSolver(step, tol unit.Duration) EventSolver {
 
 // Find searches for events matching the given specification within the interval.
 func (s EventSolver) Find(spec EventSpec, w Window) ([]Event, error) {
+	return s.findUntil(neverEnds, spec, w)
+}
+
+// neverEnds is the ended of a search nobody can stop.
+func neverEnds() error { return nil }
+
+// findUntil is Find, and stops looking for rises, transits and sets once ended,
+// a context's Err, gives an error.
+func (s EventSolver) findUntil(ended func() error, spec EventSpec, w Window) ([]Event, error) {
 	start, end := w.Start, w.End
 
 	if err := spec.Validate(); err != nil {
@@ -293,7 +302,7 @@ func (s EventSolver) Find(spec EventSpec, w Window) ([]Event, error) {
 
 	switch spec.Family { //nolint:exhaustive // families handled; default returns error
 	case EventFamilyVisibility:
-		events, err = s.solveVisibility(spec, start, end)
+		events, err = s.solveVisibility(ended, spec, start, end)
 	case EventFamilyRelativeGeometry:
 		events, err = s.solveGeometry(spec, start, end)
 	case EventFamilyIllumination:
@@ -348,7 +357,7 @@ func bracketedExtremum(val, lo, hi float64, isMax bool) bool {
 	return val <= lo && val <= hi
 }
 
-func (s EventSolver) solveVisibility(spec EventSpec, start, end epoch.Time) ([]Event, error) {
+func (s EventSolver) solveVisibility(ended func() error, spec EventSpec, start, end epoch.Time) ([]Event, error) {
 	var events []Event
 
 	// Build a no-refraction atmosphere for geometric altitude evaluation.
@@ -385,6 +394,10 @@ func (s EventSolver) solveVisibility(spec EventSpec, start, end epoch.Time) ([]E
 
 	// observeCenter is the target's center, geometric and observed.
 	observeCenter := func(t epoch.Time) (coord.AltAz, error) {
+		if err := ended(); err != nil {
+			return coord.AltAz{}, fmt.Errorf("events: search stopped: %w", err)
+		}
+
 		ctx := evalCtx(t)
 
 		// A solar-system body is observed from the site itself, which is
@@ -1329,8 +1342,12 @@ func GreatestElongations(target, sun Observable, w Window) ([]Event, error) {
 // The rise/set threshold is the almanac horizon for a point source: 34' of standard
 // refraction plus the dip from the site's elevation. See [Site.RiseSetThreshold].
 func VisibilityEvents(target Observable, site *Site, w Window) ([]Event, error) {
-	start, end := w.Start, w.End
+	return visibilityEventsUntil(neverEnds, target, site, w)
+}
 
+// visibilityEventsUntil is VisibilityEvents, and stops once ended gives an
+// error.
+func visibilityEventsUntil(ended func() error, target Observable, site *Site, w Window) ([]Event, error) {
 	solver := NewEventSolver(unit.Minutes(15), unit.Seconds(1))
 	spec := EventSpec{
 		Family:    EventFamilyVisibility,
@@ -1340,7 +1357,7 @@ func VisibilityEvents(target Observable, site *Site, w Window) ([]Event, error) 
 		Threshold: site.RiseSetThreshold(),
 	}
 
-	return solver.Find(spec, Window{Start: start, End: end})
+	return solver.findUntil(ended, spec, w)
 }
 
 // ── Illumination Solver ──────────────────────────────────────────────────────

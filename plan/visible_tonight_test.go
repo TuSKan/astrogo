@@ -104,6 +104,19 @@ func findByName(results []plan.VisibleObject, name string) (plan.VisibleObject, 
 	return plan.VisibleObject{}, false
 }
 
+// best returns vo's best window, failing the test if it has none: every result
+// of a search has one.
+func best(t *testing.T, vo plan.VisibleObject) plan.VisibleWindow {
+	t.Helper()
+
+	w, ok := vo.BestWindow()
+	if !ok {
+		t.Fatalf("%s has no window", vo.Target.Name)
+	}
+
+	return w
+}
+
 func TestVisibleTonight_FiltersAndReturnsVisibleStar(t *testing.T) {
 	t.Parallel()
 
@@ -119,10 +132,12 @@ func TestVisibleTonight_FiltersAndReturnsVisibleStar(t *testing.T) {
 		t.Fatalf("VisibleTonight: %v", err)
 	}
 
-	got, ok := findByName(results, "Sirius")
+	found, ok := findByName(results, "Sirius")
 	if !ok {
 		t.Fatalf("expected Sirius (VMag -1.46 < magLimit 2) in results, got %+v", results)
 	}
+
+	got := best(t, found)
 
 	if _, ok := findByName(results, "Faint Star"); ok {
 		t.Error("expected Faint Star (VMag 6.0, fainter than magLimit=2) to be excluded")
@@ -132,8 +147,8 @@ func TestVisibleTonight_FiltersAndReturnsVisibleStar(t *testing.T) {
 		t.Errorf("Constellation = %q (%q), want Canis Major (CMa)", got.Constellation, got.ConstellationAbbr)
 	}
 
-	if len(got.Windows) == 0 {
-		t.Error("expected at least one horizon-clearing window")
+	if !got.End.After(got.Start) {
+		t.Errorf("window [%v, %v] is empty", got.Start, got.End)
 	}
 
 	if got.PeakAltitude.Degrees() <= 0 {
@@ -150,7 +165,7 @@ func TestVisibleTonight_FiltersAndReturnsVisibleStar(t *testing.T) {
 }
 
 // TestVisibleTonight_PeakConsistentWithTransit is a regression test for
-// evaluateCandidate's Peak computation: an earlier version approximated
+// the search's Peak computation: an earlier version approximated
 // the "best observed" instant as either the true TransitTime or, when that
 // fell outside tonight's window, the crude midpoint of the horizon-
 // clearing window. Peak is now always a real TransitEstimate optimum. When
@@ -167,10 +182,12 @@ func TestVisibleTonight_PeakConsistentWithTransit(t *testing.T) {
 		t.Fatalf("VisibleTonight: %v", err)
 	}
 
-	got, ok := findByName(results, "Vega")
+	found, ok := findByName(results, "Vega")
 	if !ok {
 		t.Fatalf("expected Vega in results, got %+v", results)
 	}
+
+	got := best(t, found)
 
 	if got.PeakTime.IsZero() {
 		t.Fatal("expected a non-zero PeakTime")
@@ -254,10 +271,12 @@ func TestVisibleTonight_PeakBelowTheAstronomicalHorizon(t *testing.T) {
 		t.Fatalf("VisibleTonight: %v", err)
 	}
 
-	got, ok := findByName(results, "Grazer")
+	found, ok := findByName(results, "Grazer")
 	if !ok {
 		t.Fatalf("Grazer clears the site's dipped horizon and is bright enough at the horizon's airmass, but was not listed")
 	}
+
+	got := best(t, found)
 
 	if alt := got.PeakAltitude.Degrees(); alt >= 0 || alt < -site.HorizonDip().Degrees() {
 		t.Fatalf("peak altitude %.3f°, want it between the dipped horizon (%.3f°) and 0°, which is the case under test",
@@ -302,8 +321,8 @@ func TestVisibleTonight_MoonAppearsWhenBright(t *testing.T) {
 		if r.Target.Kind == resolve.KindMoon {
 			found = true
 
-			if r.ApparentMag > -5 {
-				t.Errorf("Moon ApparentMag = %v, want < -5", r.ApparentMag)
+			if m := best(t, r).ApparentMag; m > -5 {
+				t.Errorf("Moon ApparentMag = %v, want < -5", m)
 			}
 		}
 	}
@@ -350,14 +369,14 @@ func TestVisibleTonight_SortedByApparentMag(t *testing.T) {
 	}
 
 	for i := 1; i < len(results); i++ {
-		if results[i-1].ApparentMag > results[i].ApparentMag {
-			t.Errorf("results not sorted ascending by ApparentMag at index %d: %v > %v", i, results[i-1].ApparentMag, results[i].ApparentMag)
+		if a, b := best(t, results[i-1]).ApparentMag, best(t, results[i]).ApparentMag; a > b {
+			t.Errorf("results not sorted ascending by ApparentMag at index %d: %v > %v", i, a, b)
 		}
 	}
 }
 
 // TestVisibleTonight_ExtinctionCanPushBorderlineStarOverMagLimit is a
-// regression test for a real bug found via live testing: evaluateCandidate
+// regression test for a real bug found via live testing: the search
 // used to check magLimit against the raw, pre-extinction magnitude, so a
 // star cataloged just barely within magLimit could still appear in
 // results even though its real, extinction-adjusted brightness (the
@@ -396,7 +415,7 @@ func TestVisibleTonight_ExtinctionCanPushBorderlineStarOverMagLimit(t *testing.T
 // altitude excludes Sirius's low-altitude portion of its arc, while the
 // default (the visible horizon, −dip, near 0°) includes it. magLimit=2
 // (rather than something closer to Sirius's own -1.46) leaves headroom for
-// atmospheric extinction, which evaluateCandidate now checks against the
+// atmospheric extinction, which the search checks against the
 // final extinction-adjusted magnitude, not the raw catalog one — a magLimit
 // too close to Sirius's raw brightness would make this test's "loose"
 // case flaky depending on exactly how much airmass the evaluation instant
