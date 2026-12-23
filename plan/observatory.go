@@ -55,6 +55,9 @@ type Site struct {
 // WithHorizonProfile; Site.HorizonAt
 // falls back to the scalar Horizon() when none is set, so a site nobody has
 // surveyed still answers.
+//
+// NaN says that no horizon is known at that azimuth, and [Horizon] fails a
+// target there with [Result.Unknown] set.
 type HorizonProfile func(azimuth angle.Angle) angle.Angle
 
 // KnownSiteNames returns the display names of every entry in the built-in

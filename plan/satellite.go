@@ -207,6 +207,13 @@ func (s *Satellite) StaticMagnitude() (float64, bool) {
 	return s.stdMag, s.hasStdMag
 }
 
+// inShadow reports whether the satellite is in Earth's shadow at ctx's time.
+func (s *Satellite) inShadow(ctx *coord.Context) (bool, error) {
+	sunlit, _, err := sunlight(s.provider, s.id, ctx.Time(), ctx)
+
+	return !sunlit, err
+}
+
 // kmPerAU is the number of kilometers in one Astronomical Unit.
 //
 // var, not const: constants.IAU.AstronomicalUnit is a struct, and Go does not
@@ -608,12 +615,12 @@ func findCulmination(prov eph.Provider, id eph.ID, observer *coord.Geodetic,
 func sunlight(prov eph.Provider, id eph.ID, t epoch.Time, ctx *coord.Context) (sunlit bool, sunAlt angle.Angle, err error) {
 	sunSt, err := eph.At(eph.Default(), t).Geometric(eph.Sun, eph.Earth)
 	if err != nil {
-		return false, 0, fmt.Errorf("satellite pass: sun state: %w", err)
+		return false, 0, fmt.Errorf("satellite sunlight: sun state: %w", err)
 	}
 
 	satSt, err := eph.At(prov, t).Geometric(id, eph.Earth)
 	if err != nil {
-		return false, 0, fmt.Errorf("satellite pass: satellite state: %w", err)
+		return false, 0, fmt.Errorf("satellite sunlight: satellite state: %w", err)
 	}
 
 	return !satelliteEclipsed(satSt.Pos, sunSt.Pos), ctx.GeocentricToObserved(sunSt.Pos).Alt(), nil

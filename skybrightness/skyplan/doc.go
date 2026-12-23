@@ -25,4 +25,7 @@
 // tempting shortcut is the one to refuse: Schaefer's (1990) SQM-to-NELM
 // conversion consumes a single V-band number, so routing a spectrum through
 // it discards the spectrum in the first step. See docs/skybrightness.md §16.
+//
+// Twilight, daylight and cloud. [Imaging] answers for them as for a clear
+// night; see [Imaging.LimitingMagnitudeAt].
 package skyplan

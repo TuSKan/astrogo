@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"errors"
 	"fmt"
 	"math"
 
@@ -79,6 +80,10 @@ func (c SunSep) CheckCtx(obj Observable, _ *Site, _ epoch.Time, ctx *coord.Conte
 	}
 
 	val := coord.Separation(pos, sunPos).Degrees()
+	if err := checkMeasured("sun separation", val); err != nil {
+		return Result{}, err
+	}
+
 	thresh := c.Threshold.Degrees()
 	pass := val >= thresh
 
@@ -137,6 +142,10 @@ func (c GalacticLatitude) CheckCtx(
 	b := coord.ICRSToGalactic(pos).B().Degrees()
 
 	val := math.Abs(b)
+	if err := checkMeasured("galactic latitude", val); err != nil {
+		return Result{}, err
+	}
+
 	thresh := c.Threshold.Degrees()
 	pass := val >= thresh
 
@@ -176,9 +185,21 @@ func (c TimeWindow) Check(obj Observable, site *Site, t epoch.Time) (Result, err
 // Value is hours from the nearer edge: positive inside the window, negative
 // outside, so a scorer can rank "well inside" above "about to close" without a
 // second call. A window unbounded on both sides reports zero, since there is no
-// edge to measure from.
+// edge to measure from. An edge that is a NaN or infinite time, or is too far
+// off to give the hours to, is an error wrapping [ErrNonFiniteInterval]: a side
+// is left open with the zero Time.
 func (c TimeWindow) CheckCtx(_ Observable, _ *Site, _ epoch.Time, ctx *coord.Context) (Result, error) {
 	t := ctx.Time()
+
+	for _, edge := range [...]epoch.Time{c.Start, c.End} {
+		if edge.IsZero() {
+			continue
+		}
+
+		if h := t.Sub(edge).Hours(); math.IsNaN(h) || math.IsInf(h, 0) {
+			return Result{}, fmt.Errorf("constraint: time window: %w: [%v, %v]", ErrNonFiniteInterval, c.Start, c.End)
+		}
+	}
 
 	beforeStart := !c.Start.IsZero() && t.Before(c.Start)
 	afterEnd := !c.End.IsZero() && t.After(c.End)
@@ -235,9 +256,12 @@ func hoursToNearerEdge(t, from, to epoch.Time) float64 {
 type Horizon struct {
 	// Margin is added to the horizon before comparing, for the clearance a
 	// caller wants above the ridge line rather than exactly on it. Zero means
-	// the ridge itself.
+	// the ridge itself. NaN or an infinite angle is an error.
 	Margin angle.Angle
 }
+
+// errHorizonMargin marks a [Horizon] whose Margin is NaN or infinite.
+var errHorizonMargin = errors.New("the margin above the horizon is not a finite angle")
 
 // Check evaluates the terrain horizon for a given target and time.
 func (c Horizon) Check(obj Observable, site *Site, t epoch.Time) (Result, error) {
@@ -254,6 +278,11 @@ func (c Horizon) Check(obj Observable, site *Site, t epoch.Time) (Result, error)
 // The site is read here rather than captured in the struct, which is why this
 // is the one constraint in the file that uses its site parameter: two sites can
 // share a constraint set and must not share a horizon.
+//
+// A profile that returns NaN at the target's azimuth has no horizon there, as a
+// survey with a gap in it. The target fails, with Unknown set. An infinite one
+// is a direction shut in, or open, at every altitude: the target fails or
+// passes with no clearance to give, and Reason says so.
 func (c Horizon) CheckCtx(
 	obj Observable, site *Site, t epoch.Time, ctx *coord.Context,
 ) (Result, error) {
@@ -261,12 +290,28 @@ func (c Horizon) CheckCtx(
 		return Result{}, ErrNilSite
 	}
 
+	margin := c.Margin.Degrees()
+	if math.IsNaN(margin) || math.IsInf(margin, 0) {
+		return Result{}, fmt.Errorf("constraint: horizon: %w", errHorizonMargin)
+	}
+
 	aa, err := skyAltAzCtx(obj, t, ctx)
 	if err != nil {
 		return Result{}, err
 	}
 
-	terrain := site.HorizonAt(aa.Az()).Degrees() + c.Margin.Degrees()
+	az := aa.Az().Degrees()
+	terrain := site.HorizonAt(aa.Az()).Degrees() + margin
+
+	switch {
+	case math.IsNaN(terrain):
+		return Result{Unknown: true, Reason: fmt.Sprintf("no horizon is known at azimuth %.1f", az)}, nil
+	case math.IsInf(terrain, 1):
+		return Result{Reason: fmt.Sprintf("the horizon is blocked at every altitude at azimuth %.1f", az)}, nil
+	case math.IsInf(terrain, -1):
+		return Result{Pass: true, Reason: fmt.Sprintf("nothing bounds the horizon at azimuth %.1f", az)}, nil
+	}
+
 	alt := aa.Alt().Degrees()
 
 	// Clearance rather than altitude, so the value means the same thing in
@@ -277,7 +322,7 @@ func (c Horizon) CheckCtx(
 	reason := ""
 	if !pass {
 		reason = fmt.Sprintf("altitude %.2f is %.2f below the horizon at azimuth %.1f",
-			alt, -val, aa.Az().Degrees())
+			alt, -val, az)
 	}
 
 	return Result{Pass: pass, Value: val, Reason: reason}, nil

@@ -1,7 +1,9 @@
 package plan
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -31,6 +33,39 @@ var errDepth = errors.New("no depth")
 
 func (failingDepth) LimitingMagnitudeAt(_ epoch.Time, _, _ angle.Angle) (float64, error) {
 	return 0, errDepth
+}
+
+// unaskedDepth is a SkyDepth for a target whose verdict must not depend on the
+// sky: asking it is the failure.
+type unaskedDepth struct{ t *testing.T }
+
+func (d unaskedDepth) LimitingMagnitudeAt(_ epoch.Time, _, _ angle.Angle) (float64, error) {
+	d.t.Helper()
+	d.t.Error("the sky was asked about a target it has no bearing on")
+
+	return 0, errDepth
+}
+
+// domainDepth is a model asked about a sky it does not cover, wrapping the
+// sentinel under a cause of its own as a real one does.
+type domainDepth struct{}
+
+var errTwilight = errors.New("the Sun is up")
+
+func (domainDepth) LimitingMagnitudeAt(_ epoch.Time, _, _ angle.Angle) (float64, error) {
+	return 0, fmt.Errorf("%w: %w", ErrSkyDomainLimit, errTwilight)
+}
+
+// unaskedMagnitude is a Required for a target whose verdict must not depend on
+// its magnitude.
+func unaskedMagnitude(t *testing.T) func(Observable) (float64, bool) {
+	t.Helper()
+
+	return func(Observable) (float64, bool) {
+		t.Error("Required was asked about a target no magnitude would make detectable")
+
+		return -4, true
+	}
 }
 
 // skyConstraintFixture is a target well above the horizon at the evaluated
@@ -175,8 +210,8 @@ func TestLimitingMagnitudeIgnoresTargetsWithNoMagnitude(t *testing.T) {
 		t.Fatalf("CheckCtx: %v", err)
 	}
 
-	if !got.Pass {
-		t.Errorf("a target with no magnitude was rejected by a magnitude cutoff: %v", got)
+	if !got.Pass || !got.Unknown {
+		t.Errorf("a target with no magnitude met a magnitude cutoff with %+v, want an unknown pass", got)
 	}
 
 	score, err := c.ScoreMultiplier(star, ctx)
@@ -192,9 +227,9 @@ func TestLimitingMagnitudeIgnoresTargetsWithNoMagnitude(t *testing.T) {
 
 // A below-horizon target scores zero rather than winning.
 //
-// The sky is not consulted at all there, and the limit is -Inf rather than
-// some finite depth. Returning a finite number would let a target under the
-// ground out-score a visible one whenever the visible one sat under moonlight.
+// The sky is not consulted at all there. The target is reported as undetectable
+// rather than given a depth, which could out-score a visible target whenever
+// that one sat under moonlight.
 func TestLimitingMagnitudeBelowHorizonScoresZero(t *testing.T) {
 	t.Parallel()
 
@@ -274,5 +309,266 @@ func TestLimitingMagnitudeRequiredOverridesCatalogMagnitude(t *testing.T) {
 
 	if got.Pass {
 		t.Error("Required was ignored: a magnitude-2 star passed a requirement of 18")
+	}
+}
+
+// skyVerdict is a case of TestLimitingMagnitudeResults.
+type skyVerdict struct {
+	name   string
+	target Observable
+	sky    SkyDepth
+
+	// want is the result under a hard cutoff that passes what it cannot
+	// measure.
+	want Result
+
+	// short is the Reason a hard cutoff adds when the target is too faint. A
+	// soft one leaves it to Value.
+	short string
+
+	// score is ScoreMultiplier's answer, and scoreErr its error.
+	score    float64
+	scoreErr error
+}
+
+// TestLimitingMagnitudeResults holds every outcome of the constraint to its
+// contract, under every combination of Boolean and Missing: which of Pass and
+// Unknown it sets, a Value that is always finite, a reason for whatever is not
+// a plain pass, and a Result and an Evaluation that marshal to JSON.
+func TestLimitingMagnitudeResults(t *testing.T) {
+	t.Parallel()
+
+	star, site, ctx := skyConstraintFixture(t, 12)
+
+	at := func(dec float64, opts ...StarOption) *Star {
+		return NewStar("target", angle.Hour(16.5), angle.Deg(dec), opts...)
+	}
+
+	const (
+		below   = "target is below the horizon"
+		noLight = "the target sends no light to detect"
+		noMag   = "the target's magnitude is not known"
+	)
+
+	cases := []skyVerdict{
+		{
+			name: "deep enough", target: star, sky: fixedDepth(12.5),
+			want: Result{Pass: true, Value: 0.5}, score: 1 / (1 + math.Exp(-1)),
+		},
+		{
+			name: "exactly deep enough", target: star, sky: fixedDepth(12),
+			want: Result{Pass: true}, score: 0.5,
+		},
+		{
+			name: "too shallow", target: star, sky: fixedDepth(11.5),
+			want: Result{Value: -0.5}, score: 1 / (1 + math.Exp(1)),
+			short: "the sky reaches 11.50 and the target needs 12.00, short by 0.50 mag",
+		},
+		{
+			name: "a sky that shows nothing", target: star, sky: fixedDepth(math.Inf(-1)),
+			want: Result{Reason: "the sky there shows nothing"},
+		},
+		{
+			name: "a sky with no limit", target: star, sky: fixedDepth(math.Inf(1)),
+			want: Result{Pass: true, Reason: "the sky there has no limit"}, score: 1,
+		},
+		{
+			name: "below the horizon", target: at(89.9, WithStarMagnitude(2)), sky: unaskedDepth{t},
+			want: Result{Reason: below},
+		},
+		{
+			// Where it is decides before what is known of it.
+			name: "below the horizon, no magnitude", target: at(89.9), sky: unaskedDepth{t},
+			want: Result{Reason: below},
+		},
+		{
+			name: "no magnitude", target: at(-24.6272), sky: unaskedDepth{t},
+			want: Result{Pass: true, Unknown: true, Reason: noMag}, score: 1,
+		},
+		{
+			name: "a NaN magnitude", target: at(-24.6272, WithStarMagnitude(math.NaN())), sky: unaskedDepth{t},
+			want: Result{Pass: true, Unknown: true, Reason: noMag}, score: 1,
+		},
+		{
+			name: "a magnitude of -Inf", target: at(-24.6272, WithStarMagnitude(math.Inf(-1))), sky: unaskedDepth{t},
+			want: Result{Pass: true, Unknown: true, Reason: noMag}, score: 1,
+		},
+		{
+			name: "a magnitude of +Inf", target: at(-24.6272, WithStarMagnitude(math.Inf(1))), sky: unaskedDepth{t},
+			want: Result{Reason: noLight},
+		},
+		{
+			name: "a sky the model does not cover", target: star, sky: domainDepth{},
+			want: Result{
+				Pass: true, Unknown: true,
+				Reason: "the sky is outside the depth model's domain: the Sun is up",
+			},
+			scoreErr: ErrSkyDomainLimit,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			for _, boolean := range []bool{false, true} {
+				for _, missing := range []MissingDataPolicy{
+					MissingDefault, MissingFailClosed, MissingPassUnverified, MissingDataPolicy(99),
+				} {
+					want := tc.want
+
+					// Soft mode never rejects. Missing decides only for a hard
+					// cutoff with nothing to go on.
+					switch {
+					case !boolean:
+						want.Pass = true
+					case want.Unknown:
+						want.Pass = missing != MissingFailClosed
+					case tc.short != "":
+						want.Reason = tc.short
+					}
+
+					c := LimitingMagnitudeConstraint{Sky: tc.sky, Boolean: boolean, Missing: missing}
+					checkSkyVerdict(t, c, tc, want, site, ctx)
+				}
+			}
+		})
+	}
+}
+
+// checkSkyVerdict holds one constraint's answers about tc's target to want and
+// to tc's score.
+func checkSkyVerdict(
+	t *testing.T, c LimitingMagnitudeConstraint, tc skyVerdict, want Result, site *Site, ctx *coord.Context,
+) {
+	t.Helper()
+
+	eval, err := IsObservable(tc.target, site, ctx.Time(), c)
+	if err != nil {
+		t.Fatalf("Boolean %v, Missing %v: %v", c.Boolean, c.Missing, err)
+	}
+
+	got := eval.Results[0]
+
+	if math.Abs(got.Value-want.Value) < 1e-9 {
+		want.Value = got.Value
+	}
+
+	if got != want {
+		t.Errorf("Boolean %v, Missing %v: got %+v, want %+v", c.Boolean, c.Missing, got, want)
+	}
+
+	wire, err := json.Marshal(eval)
+	if err != nil {
+		t.Fatalf("Boolean %v, Missing %v: an Evaluation does not marshal: %v", c.Boolean, c.Missing, err)
+	}
+
+	var back struct{ Results []Result }
+	if err := json.Unmarshal(wire, &back); err != nil {
+		t.Fatalf("Unmarshal %s: %v", wire, err)
+	}
+
+	if len(back.Results) != 1 || back.Results[0] != got {
+		t.Errorf("%+v came back from JSON as %+v", got, back.Results)
+	}
+
+	score, err := c.ScoreMultiplier(tc.target, ctx)
+	if !errors.Is(err, tc.scoreErr) || math.Abs(score-tc.score) > 1e-12 {
+		t.Errorf("Boolean %v, Missing %v: score %v, %v; want %v, %v",
+			c.Boolean, c.Missing, score, err, tc.score, tc.scoreErr)
+	}
+}
+
+// TestLimitingMagnitudeRefusesANaNDepth keeps a defective model from passing
+// for a sky, deep or shallow, or for missing data.
+func TestLimitingMagnitudeRefusesANaNDepth(t *testing.T) {
+	t.Parallel()
+
+	star, site, ctx := skyConstraintFixture(t, 12)
+
+	for _, boolean := range []bool{false, true} {
+		c := LimitingMagnitudeConstraint{Sky: fixedDepth(math.NaN()), Boolean: boolean}
+
+		if got, err := c.CheckCtx(star, site, ctx.Time(), ctx); !errors.Is(err, errDepthNaN) {
+			t.Errorf("Boolean %v: CheckCtx = %+v, %v; want errDepthNaN", boolean, got, err)
+		}
+
+		if got, err := c.ScoreMultiplier(star, ctx); !errors.Is(err, errDepthNaN) {
+			t.Errorf("Boolean %v: ScoreMultiplier = %v, %v; want errDepthNaN", boolean, got, err)
+		}
+	}
+}
+
+// TestLimitingMagnitudeRequiredCanBeUnknown holds the hook's false to the same
+// rule as a target without photometry, and not to the target's own magnitude.
+func TestLimitingMagnitudeRequiredCanBeUnknown(t *testing.T) {
+	t.Parallel()
+
+	star, site, ctx := skyConstraintFixture(t, 30)
+
+	c := LimitingMagnitudeConstraint{
+		Sky:      unaskedDepth{t},
+		Boolean:  true,
+		Missing:  MissingFailClosed,
+		Required: func(Observable) (float64, bool) { return 0, false },
+	}
+
+	got, err := c.CheckCtx(star, site, ctx.Time(), ctx)
+	if err != nil {
+		t.Fatalf("CheckCtx: %v", err)
+	}
+
+	if got.Pass || !got.Unknown {
+		t.Errorf("a requirement the hook does not know gives %+v, want an unknown failure", got)
+	}
+
+	// The number beside a false means nothing, whatever it is.
+	c.Required = func(Observable) (float64, bool) { return math.Inf(1), false }
+
+	got, err = c.CheckCtx(star, site, ctx.Time(), ctx)
+	if err != nil {
+		t.Fatalf("CheckCtx: %v", err)
+	}
+
+	if !got.Unknown {
+		t.Errorf("a hook's (+Inf, false) gives %+v, want an unknown failure", got)
+	}
+}
+
+// TestLimitingMagnitudeBelowHorizonAsksNobody: neither the sky nor Required has
+// a say about a target that is not up.
+func TestLimitingMagnitudeBelowHorizonAsksNobody(t *testing.T) {
+	t.Parallel()
+
+	_, site, ctx := skyConstraintFixture(t, 12)
+	down := NewStar("down", angle.Hour(0), angle.Deg(89.9), WithStarMagnitude(2))
+
+	c := LimitingMagnitudeConstraint{Sky: unaskedDepth{t}, Boolean: true, Required: unaskedMagnitude(t)}
+
+	got, err := c.CheckCtx(down, site, ctx.Time(), ctx)
+	if err != nil {
+		t.Fatalf("CheckCtx: %v", err)
+	}
+
+	if want := (Result{Reason: "target is below the horizon"}); got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+// lostShadow is a satellite whose ephemeris fails when asked for the shadow.
+type lostShadow struct{ *Star }
+
+func (lostShadow) inShadow(*coord.Context) (bool, error) { return false, errDepth }
+
+// TestLimitingMagnitudePropagatesShadowErrors: failing to find out whether a
+// satellite is lit does not make it one of unknown magnitude.
+func TestLimitingMagnitudePropagatesShadowErrors(t *testing.T) {
+	t.Parallel()
+
+	star, site, ctx := skyConstraintFixture(t, 12)
+	c := LimitingMagnitudeConstraint{Sky: unaskedDepth{t}, Boolean: true}
+
+	if got, err := c.CheckCtx(lostShadow{star}, site, ctx.Time(), ctx); !errors.Is(err, errDepth) {
+		t.Errorf("got %+v, %v; want the shadow check's own error", got, err)
 	}
 }

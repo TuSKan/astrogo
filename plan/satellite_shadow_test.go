@@ -1,7 +1,9 @@
 package plan
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -243,35 +245,171 @@ func TestEclipsedSatelliteHasNoMagnitude(t *testing.T) {
 	}
 }
 
+// ownSatellite is a caller's own type around a Satellite, as one that gives it
+// a priority would be.
+type ownSatellite struct{ *Satellite }
+
+// Priority implements Prioritized.
+func (ownSatellite) Priority() float64 { return 1 }
+
+// darkBody is a target that is no Satellite and says it is in shadow through
+// its magnitude.
+type darkBody struct{ *Star }
+
+func (darkBody) ApparentMagnitude(epoch.Time) (float64, error) { return 0, ErrSatelliteEclipsed }
+
+func (darkBody) ApparentMagnitudeCtx(epoch.Time, *coord.Context) (float64, error) {
+	return 0, fmt.Errorf("own shadow: %w", ErrSatelliteEclipsed)
+}
+
 // TestLimitingMagnitudeRejectsAnEclipsedSatellite holds the constraint to the
-// difference between a target with no photometry, which passes, and a
-// satellite in Earth's shadow, which is measured and dark: no sky is deep
-// enough for it, however dark.
+// difference between a target with no photometry, which passes as unknown, and
+// a satellite in Earth's shadow, which is dark: no sky is deep enough for it.
+// That is so whatever is known of its magnitude, so a satellite with no
+// standard magnitude and one the caller has a requirement for are as dark, and
+// so is a type that embeds one.
 func TestLimitingMagnitudeRejectsAnEclipsedSatellite(t *testing.T) {
 	t.Parallel()
 
 	dark := epoch.Date(2026, 4, 20, 3, 7, 0, 0, time.UTC)
-	sat, site, ctx := issOverSaoPaulo(t, dark)
+	measured, site, ctx := issOverSaoPaulo(t, dark)
+	unmeasured := NewSatellite("ISS", measured.EphID(), measured.Provider())
 
-	hard := LimitingMagnitudeConstraint{Sky: fixedDepth(30), Boolean: true}
+	// Near the zenith of São Paulo at that instant, so the horizon has no say.
+	aa, err := observedAltAz(measured, dark, ctx, coord.ICRS{})
+	if err != nil {
+		t.Fatalf("observedAltAz: %v", err)
+	}
 
-	got, err := hard.CheckCtx(sat, site, dark, ctx)
+	overhead, err := ctx.AltAzToICRS(aa)
+	if err != nil {
+		t.Fatalf("AltAzToICRS: %v", err)
+	}
+
+	cases := []struct {
+		name     string
+		target   Observable
+		required bool
+	}{
+		{"with a standard magnitude", measured, false},
+		{"with a standard magnitude and a requirement", measured, true},
+		{"with no standard magnitude", unmeasured, false},
+		{"with only a requirement", unmeasured, true},
+		{"embedded", ownSatellite{measured}, false},
+		{"embedded, with a requirement", ownSatellite{measured}, true},
+		{"embedded, with no standard magnitude", ownSatellite{unmeasured}, false},
+		{"of another type", darkBody{NewStar("dark", overhead.RA(), overhead.Dec())}, false},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			hard := LimitingMagnitudeConstraint{Sky: unaskedDepth{t}, Boolean: true}
+			if c.required {
+				hard.Required = unaskedMagnitude(t)
+			}
+
+			got, err := hard.CheckCtx(c.target, site, dark, ctx)
+			if err != nil {
+				t.Fatalf("CheckCtx: %v", err)
+			}
+
+			if want := (Result{Reason: "the target sends no light to detect"}); got != want {
+				t.Errorf("a satellite in Earth's shadow gives %+v, want %+v", got, want)
+			}
+
+			if _, err := json.Marshal(got); err != nil {
+				t.Errorf("Marshal: %v", err)
+			}
+
+			soft := hard
+			soft.Boolean = false
+
+			score, err := soft.ScoreMultiplier(c.target, ctx)
+			if err != nil {
+				t.Fatalf("ScoreMultiplier: %v", err)
+			}
+
+			if score != 0 {
+				t.Errorf("score for a satellite in Earth's shadow is %.4f, want 0", score)
+			}
+		})
+	}
+}
+
+// TestLimitingMagnitudeAsksTheHorizonFirst: a satellite in Earth's shadow and
+// under the horizon is under the horizon, and nobody is asked for its
+// magnitude or the sky's.
+func TestLimitingMagnitudeAsksTheHorizonFirst(t *testing.T) {
+	t.Parallel()
+
+	// Between Skyfield's shadow entry at 14:27:28 and exit at 15:03:20.
+	at := epoch.Date(2026, 4, 19, 14, 45, 0, 0, time.UTC)
+	sat, site, ctx := issOverSaoPaulo(t, at)
+
+	if dark, err := sat.inShadow(ctx); err != nil || !dark {
+		t.Fatalf("inShadow = %v, %v; the case needs a satellite in shadow", dark, err)
+	}
+
+	c := LimitingMagnitudeConstraint{Sky: unaskedDepth{t}, Boolean: true, Required: unaskedMagnitude(t)}
+
+	got, err := c.CheckCtx(sat, site, at, ctx)
 	if err != nil {
 		t.Fatalf("CheckCtx: %v", err)
 	}
 
-	if got.Pass {
-		t.Errorf("a satellite in Earth's shadow passed a magnitude cutoff under a 30 mag sky: %v", got)
+	if want := (Result{Reason: "target is below the horizon"}); got != want {
+		t.Errorf("a satellite in shadow below the horizon gives %+v, want %+v", got, want)
 	}
+}
 
-	soft := LimitingMagnitudeConstraint{Sky: fixedDepth(30)}
+// TestLimitingMagnitudeOfASunlitSatellite is the other side of the shadow
+// check: in sunlight a satellite is judged like any other target, by its
+// magnitude if it has one and as unknown if not.
+func TestLimitingMagnitudeOfASunlitSatellite(t *testing.T) {
+	t.Parallel()
 
-	score, err := soft.ScoreMultiplier(sat, ctx)
+	lit := epoch.Date(2026, 4, 19, 17, 17, 0, 0, time.UTC)
+	measured, site, ctx := issOverSaoPaulo(t, lit)
+
+	c := LimitingMagnitudeConstraint{Sky: fixedDepth(30), Boolean: true}
+
+	got, err := c.CheckCtx(measured, site, lit, ctx)
 	if err != nil {
-		t.Fatalf("ScoreMultiplier: %v", err)
+		t.Fatalf("CheckCtx: %v", err)
 	}
 
-	if score != 0 {
-		t.Errorf("score for a satellite in Earth's shadow is %.4f, want 0", score)
+	mag, err := measured.ApparentMagnitudeCtx(lit, ctx)
+	if err != nil {
+		t.Fatalf("ApparentMagnitudeCtx: %v", err)
+	}
+
+	if !got.Pass || got.Unknown || math.Abs(got.Value-(30-mag)) > 1e-9 {
+		t.Errorf("a sunlit satellite of magnitude %.2f gives %+v under a 30 mag sky", mag, got)
+	}
+
+	// A caller's requirement replaces the magnitude the satellite computes.
+	c.Required = func(Observable) (float64, bool) { return 31, true }
+
+	got, err = c.CheckCtx(measured, site, lit, ctx)
+	if err != nil {
+		t.Fatalf("CheckCtx: %v", err)
+	}
+
+	if got.Pass || got.Unknown || math.Abs(got.Value+1) > 1e-9 {
+		t.Errorf("a satellite required to reach magnitude 31 gives %+v under a 30 mag sky", got)
+	}
+
+	c.Required = nil
+	c.Sky = unaskedDepth{t}
+
+	got, err = c.CheckCtx(NewSatellite("ISS", measured.EphID(), measured.Provider()), site, lit, ctx)
+	if err != nil {
+		t.Fatalf("CheckCtx: %v", err)
+	}
+
+	if !got.Pass || !got.Unknown {
+		t.Errorf("a sunlit satellite with no standard magnitude gives %+v, want an unknown pass", got)
 	}
 }

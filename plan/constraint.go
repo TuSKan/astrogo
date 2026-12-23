@@ -3,6 +3,7 @@ package plan
 import (
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/TuSKan/astrogo/angle"
 	"github.com/TuSKan/astrogo/atmosphere"
@@ -14,16 +15,51 @@ import (
 )
 
 // Result represents the outcome of a constraint check.
+//
+// It marshals to JSON, which has no NaN and no infinity, because Value is
+// always finite. A [Constraint] written elsewhere must keep to that too.
 type Result struct {
+	// Reason says why the check failed, or why its outcome is unknown. A
+	// check that passed may have one too, as for a sky with no limit.
 	Reason string
-	Value  float64
-	Pass   bool
+
+	// Value is the quantity the constraint compares, in the constraint's own
+	// unit: an altitude in degrees, an airmass, a margin in magnitudes. It is
+	// 0 when Unknown is true, and when the check has no finite number to
+	// give, such as the airmass of a target below the horizon.
+	Value float64
+
+	// Pass reports whether the target may be observed as far as this
+	// constraint is concerned.
+	Pass bool
+
+	// Unknown reports that the data to decide on was missing, so that Pass is
+	// a policy and not a finding: an unknown pass is unverified, and an
+	// unknown failure is not evidence against the target. A constraint that
+	// leaves the policy to its caller takes a [MissingDataPolicy].
+	Unknown bool
 }
 
+// String formats the result for a log line. An unknown one is marked, as
+// "PASS (unverified)" or "FAIL (unknown)", and shows no value.
 func (r Result) String() string {
 	status := "FAIL"
 	if r.Pass {
 		status = "PASS"
+	}
+
+	if r.Unknown {
+		if r.Pass {
+			status += " (unverified)"
+		} else {
+			status += " (unknown)"
+		}
+
+		if r.Reason != "" {
+			status += ": " + r.Reason
+		}
+
+		return status
 	}
 
 	if r.Reason != "" {
@@ -33,7 +69,57 @@ func (r Result) String() string {
 	return fmt.Sprintf("%s (value=%.2f)", status, r.Value)
 }
 
+// checkMeasured refuses a measurement that is NaN or infinite, as a target with
+// no real position gives, or a caller's own ephemeris or refraction model. It is an error wrapping [coord.ErrNotFinite], so
+// that a constraint neither puts it in a [Result.Value] nor rejects the target
+// for it.
+func checkMeasured(what string, v float64) error {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return fmt.Errorf("constraint: %s: %w", what, coord.ErrNotFinite)
+	}
+
+	return nil
+}
+
+// MissingDataPolicy says what a constraint does when the data it decides on is
+// missing. The [Result] has Unknown set either way.
+//
+// The zero value is [MissingDefault], and a value that is none of the three
+// constants means the same.
+type MissingDataPolicy int
+
+const (
+	// MissingDefault leaves the choice to the constraint, whose documentation
+	// says which it makes: a constraint that keeps equipment safe fails, and
+	// one about the quality of an observation passes.
+	MissingDefault MissingDataPolicy = iota
+
+	// MissingFailClosed fails a check whose data is missing.
+	MissingFailClosed
+
+	// MissingPassUnverified passes a check whose data is missing.
+	MissingPassUnverified
+)
+
+// String returns "default", "fail-closed" or "pass-unverified".
+func (p MissingDataPolicy) String() string {
+	switch p {
+	case MissingFailClosed:
+		return "fail-closed"
+	case MissingPassUnverified:
+		return "pass-unverified"
+	case MissingDefault:
+	}
+
+	return "default"
+}
+
 // Constraint defines the interface for an observing requirement.
+//
+// An error from a constraint is not a target that failed it: it ends the
+// search, the schedule or the ranking the check is part of. The constraints of
+// this package that measure from the target's position give one, wrapping
+// [coord.ErrNotFinite], for a target whose position is not finite.
 type Constraint interface {
 	// Check evaluates the constraint for a given target, time, and site.
 	Check(obj Observable, site *Site, t epoch.Time) (Result, error)
@@ -249,8 +335,11 @@ func (c MoonSep) checkSky(obj Observable, _ epoch.Time, ctx *coord.Context, sky 
 		return Result{}, fmt.Errorf("constraint: moon separation: %w", err)
 	}
 
-	sep := coord.Separation(pos, moonPos)
-	val := sep.Degrees()
+	val := coord.Separation(pos, moonPos).Degrees()
+	if err := checkMeasured("moon separation", val); err != nil {
+		return Result{}, err
+	}
+
 	thresh := c.Threshold.Degrees()
 	pass := val >= thresh
 
@@ -325,6 +414,10 @@ func (c MoonIllum) checkSky(obj Observable, _ epoch.Time, ctx *coord.Context, sk
 
 	if err != nil {
 		return Result{}, fmt.Errorf("constraint: moon illumination: %w", err)
+	}
+
+	if err := checkMeasured("moon illumination", frac); err != nil {
+		return Result{}, err
 	}
 
 	pass := frac <= c.Threshold
@@ -445,6 +538,11 @@ func skyAltAzCtx(obj Observable, t epoch.Time, ctx *coord.Context) (coord.AltAz,
 	aa, err := observedAltAz(obj, t, ctx, pos)
 	if err != nil {
 		return coord.AltAz{}, fmt.Errorf("constraint: %w", err)
+	}
+
+	// A star's place is refused before this. A moving body's vector is not.
+	if err := checkMeasured("altitude", aa.Alt().Degrees()); err != nil {
+		return coord.AltAz{}, err
 	}
 
 	return aa, nil

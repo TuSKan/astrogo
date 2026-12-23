@@ -147,6 +147,9 @@ func refusalContext(p skybrightness.Preset, err error) error {
 // order, which they must not choose. Pass nil to accept a clear atmosphere at
 // the site's own elevation.
 //
+// No preset reads a cloud layer. It is in the scene for a model of the caller's
+// own with [skybrightness.CloudySkyglow].
+//
 // # Surface conditions are yours, and easy
 //
 // A nil builder means a clear atmosphere at the site's own elevation, with
