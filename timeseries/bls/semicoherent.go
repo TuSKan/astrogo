@@ -52,11 +52,10 @@ const maxPhase = 1 << 51
 // Semicoherent spreads the periods over up to GOMAXPROCS goroutines, and its
 // result does not depend on how many; each works in memory proportional to the
 // longest period's bins. Concurrent searches can share inputs. Semicoherent
-// neither mutates nor retains them. Built with GOEXPERIMENT=simd, it bins the
-// measurements and scores the boxes with vectors, in the same bins, to the same
-// powers but for rounding: on amd64 those of AVX-512 or AVX2, if the processor
-// has them and whatever GODEBUG's simd setting, and elsewhere the simd
-// package's, unless it only emulates them.
+// neither mutates nor retains them. Built with GOEXPERIMENT=simd on amd64, it
+// bins the measurements and scores the boxes with the vectors of AVX-512 or
+// AVX2, if the processor has them and whatever GODEBUG's simd setting, in the
+// same bins, to the same powers but for rounding.
 func Semicoherent(curve timeseries.LightCurve, grid Grid) ([][]float64, error) {
 	step, err := phaseStep(grid, 3)
 	if err != nil {

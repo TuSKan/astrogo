@@ -80,10 +80,10 @@ jobs:
         run: go test -v ./...
 
       # timeseries/bls has vector kernels only when the toolchain has
-      # GOEXPERIMENT=simd. The steps above build the scalar kernel alone, so
-      # these build, vet and test the vector ones: simd/archsimd's AVX-512 and
-      # AVX2, where the processor has them, on the Linux and Windows runners,
-      # and the simd package's NEON on the macOS one.
+      # GOEXPERIMENT=simd, and on amd64. The steps above build the scalar kernel
+      # alone, so these build, vet and test the vector ones: simd/archsimd's
+      # AVX-512 and AVX2, where the processor has them. On the macOS runner the
+      # first checks that arm64 still builds, with the scalar kernel.
       - name: Vet and test the simd build
         env:
           GOEXPERIMENT: simd
@@ -96,6 +96,7 @@ jobs:
       # scalar one can read too slow here. A step of its own, since PowerShell
       # ends a step with the last command's status alone.
       - name: Time the simd build's kernels
+        if: matrix.os != 'macos-latest'
         env:
           GOEXPERIMENT: simd
         run: go test -run='^$' -bench=BenchmarkScan -benchtime=100ms -count=5 ./timeseries/bls
