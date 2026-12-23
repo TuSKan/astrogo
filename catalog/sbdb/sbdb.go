@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/TuSKan/astrogo/angle"
 	"github.com/TuSKan/astrogo/catalog/resolve"
@@ -25,6 +26,11 @@ var ErrAPIError = errors.New("sbdb: API error")
 type Provider struct {
 	client *remote.Client
 	cache  resolve.Cache
+
+	// bulk holds SBDB's answers to the queries dated searches make, which are
+	// the same whatever the date is.
+	bulkMu sync.Mutex
+	bulk   map[string]*sbdbQueryResponse
 }
 
 // New creates a new SBDB catalog provider.
@@ -34,6 +40,7 @@ func New() *Provider {
 	return &Provider{
 		client: client,
 		cache:  resolve.NewMapCache(),
+		bulk:   map[string]*sbdbQueryResponse{},
 	}
 }
 
@@ -446,7 +453,9 @@ func cellString(v any) string {
 // trans-Neptunian, and Juno, Hebe and Iris would be cut at every bound.
 func (p *Provider) SearchBright(ctx context.Context, req resolve.BrightRequest) resolve.SeqIterator[resolve.Target] {
 	cacheKey := fmt.Sprintf("bright:%f:%d", req.MaxVMag, req.Limit)
-	if dated := !req.At.IsZero(); dated {
+
+	dated := !req.At.IsZero()
+	if dated {
 		cacheKey += ":" + strconv.FormatFloat(req.At.TT().JD(), 'f', -1, 64)
 	}
 
@@ -470,7 +479,7 @@ func (p *Provider) SearchBright(ctx context.Context, req resolve.BrightRequest) 
 	}
 
 	return func(yield func(resolve.Target, error) bool) {
-		asteroids, asteroidRows, err := p.queryBright(ctx, "a", "H", req.MaxVMag, epoch.Time{}, ask)
+		asteroids, asteroidRows, err := p.queryBright(ctx, "a", "H", req.MaxVMag, epoch.Time{}, ask, dated)
 		if err != nil {
 			yield(resolve.Target{}, err)
 			return
@@ -480,13 +489,13 @@ func (p *Provider) SearchBright(ctx context.Context, req resolve.BrightRequest) 
 		// which SBDB cannot select, so it is asked for every comet the
 		// undated bound admits and the date is applied to each row here. It
 		// holds about two thousand comets with a total magnitude, so that is
-		// one answer of a few hundred kilobytes.
+		// one answer of a few hundred kilobytes, kept for the next date.
 		cometAsk := ask
-		if !req.At.IsZero() {
+		if dated {
 			cometAsk = datedCometRows
 		}
 
-		comets, cometRows, err := p.queryBright(ctx, "c", "M1", req.MaxVMag, req.At, cometAsk)
+		comets, cometRows, err := p.queryBright(ctx, "c", "M1", req.MaxVMag, req.At, cometAsk, dated)
 		if err != nil {
 			yield(resolve.Target{}, err)
 			return
@@ -504,7 +513,7 @@ func (p *Provider) SearchBright(ctx context.Context, req resolve.BrightRequest) 
 		}
 
 		cometsCut := cometRows > limit
-		if !req.At.IsZero() {
+		if dated {
 			cometsCut = cometRows >= datedCometRows || (req.Limit <= 0 && len(comets) > limit)
 		}
 
@@ -632,7 +641,7 @@ func (p *Provider) lookup(ctx context.Context, key, value string) (lookupPayload
 //
 // A nonzero at bounds each comet by where its orbit has it around that date
 // rather than by its perihelion alone; see sunDistanceAround.
-func (p *Provider) queryBright(ctx context.Context, sbKind, magField string, maxVMag float64, at epoch.Time, limit int) ([]resolve.Target, int, error) {
+func (p *Provider) queryBright(ctx context.Context, sbKind, magField string, maxVMag float64, at epoch.Time, limit int, keep bool) ([]resolve.Target, int, error) {
 	fields := "full_name,spkid,H,G,class" + elementFields
 	if magField == "M1" {
 		fields = "full_name,spkid,M1,K1,class" + elementFields
@@ -650,8 +659,8 @@ func (p *Provider) queryBright(ctx context.Context, sbKind, magField string, max
 	// ResolveObject's own full-prec comment for what rounding costs.
 	params.Set("full-prec", "true")
 
-	var resp sbdbQueryResponse
-	if err := p.client.GetJSON(ctx, remote.JPLSBDBQuery, "", params, &resp); err != nil {
+	resp, err := p.askBulk(ctx, params, keep)
+	if err != nil {
 		return nil, 0, fmt.Errorf("sbdb: bulk query (sb-kind=%s): %w", sbKind, err)
 	}
 
@@ -804,6 +813,36 @@ func (p *Provider) queryBright(ctx context.Context, sbKind, magField string, max
 	}
 
 	return targets, len(resp.Data), nil
+}
+
+// askBulk sends one query to SBDB. With keep it answers from what SBDB said to
+// the same query before, and remembers what it says now. The answer is shared,
+// and only read.
+func (p *Provider) askBulk(ctx context.Context, params url.Values, keep bool) (*sbdbQueryResponse, error) {
+	key := params.Encode()
+
+	if keep {
+		p.bulkMu.Lock()
+		resp, ok := p.bulk[key]
+		p.bulkMu.Unlock()
+
+		if ok {
+			return resp, nil
+		}
+	}
+
+	resp := new(sbdbQueryResponse)
+	if err := p.client.GetJSON(ctx, remote.JPLSBDBQuery, "", params, resp); err != nil {
+		return nil, err //nolint:wrapcheck // the caller says which query it was
+	}
+
+	if keep {
+		p.bulkMu.Lock()
+		p.bulk[key] = resp
+		p.bulkMu.Unlock()
+	}
+
+	return resp, nil
 }
 
 // earthAphelionAU is the farthest the Earth gets from the Sun, (1 + e)·a

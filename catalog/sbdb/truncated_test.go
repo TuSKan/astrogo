@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/TuSKan/astrogo/catalog/resolve"
+	"github.com/TuSKan/astrogo/epoch"
 	"github.com/TuSKan/astrogo/remote"
 )
 
@@ -154,5 +155,58 @@ func TestSearchBrightKeepsTheCallersLimit(t *testing.T) {
 
 	if lastLimit.Load() != 5 {
 		t.Errorf("asked for %d rows per kind, want the caller's 5", lastLimit.Load())
+	}
+}
+
+// TestDatedSearchesShareOneAnswer: SBDB is sent the same queries whatever the
+// date is, so asking about another day costs it nothing. A cut list still says
+// it is cut each time, and a failure is not remembered.
+func TestDatedSearchesShareOneAnswer(t *testing.T) {
+	var (
+		lastLimit atomic.Int64
+		requests  kindCounts
+	)
+
+	manyBodies(t, 120, 3, &lastLimit, &requests)
+
+	prov := New()
+	search := func(ctx context.Context, day int) (n int, err error) {
+		at := epoch.FromJD(2461309+float64(day), epoch.UTC)
+
+		for _, e := range prov.SearchBright(ctx, resolve.BrightRequest{MaxVMag: 9, At: at}) {
+			if e != nil {
+				return n, e
+			}
+
+			n++
+		}
+
+		return n, nil
+	}
+
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if _, err := search(ended, 0); !errors.Is(err, context.Canceled) {
+		t.Fatalf("on an ended context: %v, want context.Canceled", err)
+	}
+
+	first, err := search(t.Context(), 0)
+	if !errors.Is(err, resolve.ErrTruncated) || first < 50 {
+		t.Fatalf("the first day: %d bodies and %v, want 50 or more and ErrTruncated", first, err)
+	}
+
+	// Counted from here: a request that times out under load is sent again.
+	asteroids, comets := requests.asteroids.Load(), requests.comets.Load()
+
+	for day := 1; day < 5; day++ {
+		n, err := search(t.Context(), day)
+		if n != first || !errors.Is(err, resolve.ErrTruncated) {
+			t.Errorf("day %d: %d bodies and %v, want %d and ErrTruncated", day, n, err, first)
+		}
+	}
+
+	if a, c := requests.asteroids.Load()-asteroids, requests.comets.Load()-comets; a != 0 || c != 0 {
+		t.Errorf("four more days sent %d asteroid and %d comet queries, want none", a, c)
 	}
 }
