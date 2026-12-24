@@ -1987,24 +1987,28 @@ func TestACallersConstraintIsNotTheOneInsideIt(t *testing.T) {
 			},
 			"VisibleDuring": func() (ws []plan.Window, err error) {
 				got, err := plan.VisibleDuring(t.Context(), site, w, stars(sirius), nil, 2, plan.WithConstraints(c))
+				if err != nil {
+					return nil, fmt.Errorf("VisibleDuring: %w", err)
+				}
+
 				if vo, ok := findByName(got, "Sirius"); ok {
 					for _, vw := range vo.Windows {
 						ws = append(ws, vw.Window)
 					}
 				}
 
-				return ws, err
+				return ws, nil
 			},
 			"a schedule": func() (ws []plan.Window, err error) {
 				planner, err := plan.NewPlanner(site, []plan.Constraint{c})
 				if err != nil {
-					return nil, err
+					return nil, fmt.Errorf("NewPlanner: %w", err)
 				}
 
 				got, err := plan.NewScheduler(planner, &plan.GreedyStrategy{}, nil).
 					BuildSchedule(w, []*plan.Block{{ID: "B1", Target: star, Duration: unit.Minutes(30)}})
 				if err != nil {
-					return nil, err
+					return nil, fmt.Errorf("BuildSchedule: %w", err)
 				}
 
 				for range got.Blocks {
