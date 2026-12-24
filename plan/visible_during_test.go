@@ -278,6 +278,8 @@ func TestVisibleDuringRefusesWhatNoSearchCouldAnswer(t *testing.T) {
 		{"a step that skips a pass", site, w, []plan.VisibleOption{plan.WithStep(unit.Hours(1))}, plan.ErrStepTooLarge},
 		{"no constraint", site, w, []plan.VisibleOption{plan.WithConstraints(plan.Sun{}, nil)}, plan.ErrNilConstraint},
 		{"a nil pointer", site, w, []plan.VisibleOption{plan.WithConstraints((*plan.MoonSep)(nil))}, plan.ErrNilConstraint},
+		{"no lowest altitude", site, w, []plan.VisibleOption{plan.WithMinAltitude(angle.Deg(math.NaN()))}, plan.ErrInvalidThreshold},
+		{"no threshold", site, w, []plan.VisibleOption{plan.WithConstraints(plan.TimeWindow{}, &plan.MoonSep{Threshold: angle.Deg(math.NaN())})}, plan.ErrInvalidThreshold},
 	} {
 		src := &countingBrightSource{}
 
@@ -816,14 +818,76 @@ func TestObservableWindowsAsksInOrder(t *testing.T) {
 	site := siteAtLat(t, 40)
 	noon := hours(epoch.Date(2026, time.June, 1, 10, 0, 0, 0, time.UTC), 2)
 	star := plan.NewStar("Star", angle.Deg(60), angle.Deg(30))
-	dark, broken := plan.Sun{Threshold: angle.Deg(-18)}, plan.Horizon{Margin: angle.Deg(math.NaN())}
+	dark, broken := plan.Sun{Threshold: angle.Deg(-18)}, unanswerable{}
 
 	if got, err := plan.ObservableWindows(star, site, noon, unit.Minutes(10), dark, broken); err != nil || len(got) != 0 {
 		t.Errorf("after a Sun ceiling at noon: %d windows and %v, want none", len(got), err)
 	}
 
-	if _, err := plan.ObservableWindows(star, site, noon, unit.Minutes(10), broken, dark); err == nil {
-		t.Error("before a Sun ceiling: no error from a margin that is not a number")
+	if _, err := plan.ObservableWindows(star, site, noon, unit.Minutes(10), broken, dark); !errors.Is(err, errUnanswerable) {
+		t.Errorf("before a Sun ceiling: %v, want errUnanswerable", err)
+	}
+}
+
+// unanswerable is a constraint that gives an error whenever it is asked.
+type unanswerable struct{}
+
+var errUnanswerable = errors.New("visible_during_test: no answer")
+
+func (unanswerable) Check(plan.Observable, *plan.Site, epoch.Time) (plan.Result, error) {
+	return plan.Result{}, errUnanswerable
+}
+
+// optional and unset are constraints of a caller's own around one of the
+// package's, with two ways to say that there is no limit. Neither may be judged
+// by what it embeds.
+type (
+	optional struct{ *plan.Altitude }
+	unset    struct{ plan.Altitude }
+)
+
+func (c optional) Check(obj plan.Observable, site *plan.Site, t epoch.Time) (plan.Result, error) {
+	if c.Altitude == nil {
+		return plan.Result{Pass: true}, nil
+	}
+
+	return c.Altitude.Check(obj, site, t) //nolint:wrapcheck // a test's constraint
+}
+
+func (c optional) CheckCtx(obj plan.Observable, site *plan.Site, t epoch.Time, _ *coord.Context) (plan.Result, error) {
+	return c.Check(obj, site, t)
+}
+
+func (c unset) Check(obj plan.Observable, site *plan.Site, t epoch.Time) (plan.Result, error) {
+	if math.IsNaN(c.Threshold.Degrees()) {
+		return plan.Result{Pass: true}, nil
+	}
+
+	return c.Altitude.Check(obj, site, t) //nolint:wrapcheck // a test's constraint
+}
+
+func (c unset) CheckCtx(obj plan.Observable, site *plan.Site, t epoch.Time, _ *coord.Context) (plan.Result, error) {
+	return c.Check(obj, site, t)
+}
+
+// TestACallersConstraintAnswersForItself: a type that embeds one of the
+// package's constraints has its own idea of what is wrong with it.
+func TestACallersConstraintAnswersForItself(t *testing.T) {
+	t.Parallel()
+
+	site := quintaCalixtoSite(t)
+	w := hours(testNight, 12)
+	star := plan.NewStar("Sirius", sirius.Coord.RA(), sirius.Coord.Dec())
+
+	for _, c := range []plan.Constraint{optional{}, unset{plan.Altitude{Threshold: angle.Deg(math.NaN())}}} {
+		if got, err := plan.ObservableWindows(star, site, w, unit.Minutes(10), c); err != nil || len(got) != 1 {
+			t.Errorf("ObservableWindows with %T: %v and %v, want the whole window", c, got, err)
+		}
+
+		got, err := plan.VisibleDuring(t.Context(), site, w, stars(sirius), nil, 2, plan.WithConstraints(c))
+		if _, ok := findByName(got, "Sirius"); err != nil || !ok {
+			t.Errorf("VisibleDuring with %T: Sirius listed %v, and %v", c, ok, err)
+		}
 	}
 }
 

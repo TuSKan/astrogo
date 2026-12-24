@@ -79,6 +79,10 @@ func (s *SwapOptimizedStrategy) schedule(
 		return nil, fmt.Errorf("strategy: window: %w", err)
 	}
 
+	if err := checkScheduleSetup(planner, blocks); err != nil {
+		return nil, fmt.Errorf("strategy: %w", err)
+	}
+
 	base := s.Base
 	if base == nil {
 		base = &PriorityStrategy{Step: s.Step}
@@ -245,8 +249,17 @@ func (s *SwapOptimizedStrategy) swapPass(
 		// Plateau moves (>=) allow escape from local maxima; oscillation is bounded
 		// by the convergence check in Schedule() which stops after two idle passes.
 		oldScore := bi.Score + bj.Score
-		newJScore := scoreBlockPlacement(bj.Block, newJStart, newJEnd, planner, ctxAt, sky)
-		newIScore := scoreBlockPlacement(bi.Block, newIStart, newIEnd, planner, ctxAt, sky)
+
+		newJScore, err := scoreBlockPlacement(bj.Block, newJStart, newJEnd, planner, ctxAt, sky)
+		if err != nil {
+			return false, fmt.Errorf("plan: swap: block %s: %w", bj.Block.ID, err)
+		}
+
+		newIScore, err := scoreBlockPlacement(bi.Block, newIStart, newIEnd, planner, ctxAt, sky)
+		if err != nil {
+			return false, fmt.Errorf("plan: swap: block %s: %w", bi.Block.ID, err)
+		}
+
 		newScore := newJScore + newIScore
 
 		if newScore >= oldScore {
@@ -369,11 +382,15 @@ func (s *SwapOptimizedStrategy) insertPass(
 			}
 
 			if ok {
+				score, err := scoreBlockPlacement(ub.Block, startTime, endTime, planner, ctxAt, sky)
+				if err != nil {
+					return false, fmt.Errorf("plan: insert: block %s: %w", ub.Block.ID, err)
+				}
+
 				if gap.next >= 0 {
 					sched.Blocks[gap.next].SetupTime = setupNext
 				}
 
-				score := scoreBlockPlacement(ub.Block, startTime, endTime, planner, ctxAt, sky)
 				sched.Blocks = append(sched.Blocks, ScheduledBlock{
 					Block:     ub.Block,
 					Window:    Window{Start: startTime, End: endTime},
@@ -434,23 +451,20 @@ func mergeConstraints(a, b []Constraint) []Constraint {
 // Moon again (#959), nor the Sun and Moon its constraints read (#913). nil
 // computes them, with the score's Moon from the process-wide cache.
 //
-// Falls back to static block priority if scoring fails.
+// A placement that cannot be scored is an error, which ends the schedule as an
+// error from a constraint does. The midpoint need not be one of the instants
+// the constraints were checked at, so it can be the first to fail.
 func scoreBlockPlacement(
 	block *Block, start, end epoch.Time, planner *Planner, ctxAt func(epoch.Time) *coord.Context, sky *runSky,
-) float64 {
+) (float64, error) {
 	mid := start.Add(end.Sub(start) / 2)
 
-	score, err := Scorer{
+	return Scorer{
 		Site:        planner.Site,
 		Context:     ctxAt(mid),
 		Constraints: planner.Constraints,
 		sky:         sky,
 	}.Score(block.Target, mid)
-	if err != nil {
-		return block.Priority
-	}
-
-	return score
 }
 
 // gapInfo describes a gap in the schedule.

@@ -794,17 +794,18 @@ func TestWarmAsksOnlyForWhatIsUsed(t *testing.T) {
 	}
 }
 
-// computedMagnitude is a star whose magnitude is computed for the instant.
-type computedMagnitude struct {
+// variable is a star whose magnitude is computed for the instant.
+type variable struct {
 	*Star
 
 	mag float64
+	err error
 }
 
-func (m computedMagnitude) ApparentMagnitude(epoch.Time) (float64, error) { return m.mag, nil }
+func (v variable) ApparentMagnitude(epoch.Time) (float64, error) { return v.mag, v.err }
 
-func (m computedMagnitude) ApparentMagnitudeCtx(epoch.Time, *coord.Context) (float64, error) {
-	return m.mag, nil
+func (v variable) ApparentMagnitudeCtx(epoch.Time, *coord.Context) (float64, error) {
+	return v.mag, v.err
 }
 
 // TestASearchRefusesAMagnitudeThatIsNotANumber: a NaN is under no limit and
@@ -826,16 +827,18 @@ func TestASearchRefusesAMagnitudeThatIsNotANumber(t *testing.T) {
 	var dropped skips
 
 	got := search.run(t.Context(), []visibleCandidate{
-		{obj: computedMagnitude{up, math.NaN()}},
-		{obj: computedMagnitude{up, math.Inf(1)}},
-		{obj: computedMagnitude{up, 3}},
+		{obj: variable{up, math.NaN(), nil}},
+		{obj: variable{up, math.Inf(1), nil}},
+		{obj: variable{up, 0, ErrNoMagnitude}},
+		{obj: variable{up, 3, nil}},
 	}, &dropped)
 
 	if len(got) != 1 {
 		t.Errorf("%d objects are visible, want the one with a magnitude", len(got))
 	}
 
-	// A body that sends no light is a finding, not a failure.
+	// A body that sends no light is a finding, and so is one with no magnitude to
+	// compute. Neither is a failure.
 	if n, _ := dropped.summary(); n != 1 || !errors.Is(dropped.err(), coord.ErrNotFinite) {
 		t.Errorf("recorded %v, want coord.ErrNotFinite, once", dropped.err())
 	}

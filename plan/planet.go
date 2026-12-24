@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/TuSKan/astrogo/coord"
@@ -126,7 +127,7 @@ func (p *Planet) EphID() eph.ID {
 func (p *Planet) Position(t epoch.Time) (coord.ICRS, error) {
 	icrs, err := apparentICRS(p.provider, p.id, t)
 	if err != nil {
-		return coord.ICRS{}, fmt.Errorf("planet %s: %w", p.name, err)
+		return coord.ICRS{}, namedError{fmt.Errorf("planet %s: %w", p.name, err), p.name}
 	}
 
 	return icrs, nil
@@ -138,7 +139,7 @@ func (p *Planet) Position(t epoch.Time) (coord.ICRS, error) {
 func (p *Planet) GeocentricVec(t epoch.Time) (vector.Vec3, error) {
 	v, err := apparentVec(p.provider, p.id, t)
 	if err != nil {
-		return vector.Vec3{}, fmt.Errorf("planet %s: %w", p.name, err)
+		return vector.Vec3{}, namedError{fmt.Errorf("planet %s: %w", p.name, err), p.name}
 	}
 
 	return v, nil
@@ -149,9 +150,15 @@ func (p *Planet) GetDetails(ctx *coord.Context, over DetailOverrides) (*TargetDe
 	return computeDetails(p, ctx, over)
 }
 
-// ApparentMagnitude returns the Mallama & Hilton (2018) apparent magnitude.
+// ApparentMagnitude returns the Mallama & Hilton (2018) apparent magnitude. A
+// body that model does not cover, such as the Earth, is an error wrapping both
+// [ErrNoMagnitude] and [github.com/TuSKan/astrogo/magnitude.ErrUnsupportedBody].
 func (p *Planet) ApparentMagnitude(t epoch.Time) (float64, error) {
 	m, err := mag.PlanetApparent(p.provider, p.id, t)
+	if errors.Is(err, mag.ErrUnsupportedBody) {
+		return 0, fmt.Errorf("planet: apparent magnitude: %w: %w", ErrNoMagnitude, err)
+	}
+
 	if err != nil {
 		return 0, fmt.Errorf("planet: apparent magnitude: %w", err)
 	}

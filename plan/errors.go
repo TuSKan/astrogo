@@ -93,6 +93,20 @@ var (
 	// which MeasuredRadialVelocity reports as a value with ok true.
 	ErrNoRadialVelocity = errors.New("target has no radial velocity")
 
+	// ErrNoMagnitude indicates a target with no magnitude to compute: an
+	// [Asteroid] built without an absolute magnitude, a [Satellite] without a
+	// standard one, or a [Planet] whose body has no brightness model. Distinct
+	// from a magnitude that could not be computed, as when its ephemeris
+	// fails, which is that failure's own error, and from a satellite in
+	// Earth's shadow, which is ErrSatelliteEclipsed.
+	ErrNoMagnitude = errors.New("target has no magnitude")
+
+	// ErrInvalidThreshold indicates a constraint whose Threshold is NaN, which
+	// would reject every target, a [WithMinAltitude] of NaN, or a [Horizon]
+	// whose Margin is NaN or infinite. An infinite Threshold is valid, and is
+	// compared like any other.
+	ErrInvalidThreshold = errors.New("plan: invalid constraint threshold")
+
 	// ErrSlewTime marks a slew whose time is not a number of seconds: a NaN
 	// slew rate, a NaN slew distance, or a rate so small the time overflows.
 	ErrSlewTime = errors.New("plan: slew time is not finite")
@@ -128,8 +142,8 @@ var (
 	// a constraint's Check, or the Horizon constraint, which reads the site's
 	// horizon.
 	ErrNilSite = errors.New("plan: site must not be nil")
-	// ErrNilConstraint indicates a nil [Constraint] among those
-	// [WithConstraints] was given.
+	// ErrNilConstraint indicates a nil [Constraint] among those a search or a
+	// schedule was given.
 	ErrNilConstraint = errors.New("plan: constraint must not be nil")
 	// ErrNilTarget indicates a nil Observable where a constraint or
 	// IsObservable needs a target's position.

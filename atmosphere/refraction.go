@@ -14,6 +14,10 @@ import (
 // RefractionModel computes atmospheric refraction in either direction: the
 // amount it raises a true altitude to the observed one, and the amount to
 // take off an observed altitude to recover the true one. Both are positive.
+//
+// For valid air ([Refraction.Validate]) both must be finite at every altitude,
+// also below the horizon, where 0 is a fair answer: package plan returns an
+// error for a target whose altitude is not finite.
 type RefractionModel interface {
 	// RefractFromTrue is the refraction that carries the true (geometric)
 	// altitude trueAlt to the observed one: observed = true + this.

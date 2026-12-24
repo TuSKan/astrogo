@@ -112,10 +112,53 @@ func TestAsteroid_HG_OppositionMagnitude(t *testing.T) {
 	}
 }
 
-// TestAsteroid_PhysicalRadius covers the three PhysicalRadius states:
-// neither WithDiameter nor WithAlbedo set (ok=false), WithAlbedo-only (the
-// H+albedo estimate), and both set (WithDiameter, the real measurement,
-// wins). Reference numbers are 433 Eros's real, live-verified SBDB
+// TestAsteroid_WithoutAnHHasNoMagnitude: an H nobody gave is not an H of 0,
+// which is brighter than any asteroid. Neither an albedo nor the field on its
+// own gives one, and the ephemeris is not asked.
+func TestAsteroid_WithoutAnHHasNoMagnitude(t *testing.T) {
+	const asteroidID eph.ID = 2000001
+
+	prov := &failingOnceProvider{Provider: newOppositionProvider(asteroidID), on: -1}
+	ctx := testContext(t)
+
+	bare := NewAsteroid("Ceres", asteroidID, prov, WithAlbedo(0.09))
+	field := NewAsteroid("Ceres", asteroidID, prov)
+	field.H = 3.34
+
+	for _, a := range []*Asteroid{bare, field} {
+		if m, err := a.ApparentMagnitude(ctx.Time()); !errors.Is(err, ErrNoMagnitude) {
+			t.Errorf("ApparentMagnitude with no H = %.2f, %v; want ErrNoMagnitude", m, err)
+		}
+
+		if m, err := a.ApparentMagnitudeCtx(ctx.Time(), ctx); !errors.Is(err, ErrNoMagnitude) {
+			t.Errorf("ApparentMagnitudeCtx with no H = %.2f, %v; want ErrNoMagnitude", m, err)
+		}
+	}
+
+	if prov.calls != 0 {
+		t.Errorf("the ephemeris was asked %d times for a magnitude there is none of", prov.calls)
+	}
+
+	d, err := bare.GetDetails(ctx, DetailOverrides{})
+	if err != nil {
+		t.Fatalf("GetDetails: %v", err)
+	}
+
+	if d.Magnitude != "" {
+		t.Errorf("details with no H give magnitude %q, want none", d.Magnitude)
+	}
+
+	// An H of 0 that was given is one.
+	if _, err := NewAsteroid("Ceres", asteroidID, prov, WithHG(0, 0.12)).ApparentMagnitude(ctx.Time()); err != nil {
+		t.Errorf("ApparentMagnitude with an H of 0: %v", err)
+	}
+}
+
+// TestAsteroid_PhysicalRadius covers the four PhysicalRadius states:
+// neither WithDiameter nor WithAlbedo set (ok=false), WithAlbedo with no H
+// to estimate from (ok=false), WithAlbedo-only (the H+albedo estimate), and
+// both set (WithDiameter, the real measurement, wins). Reference numbers are
+// 433 Eros's real, live-verified SBDB
 // phys_par values (H=10.40, diameter=16.84 km, albedo=0.25) -- the
 // estimate formula doesn't reproduce Eros's real (markedly non-spherical,
 // 34.4x11.2x11.2 km) diameter exactly, so the assertion is a loose
@@ -128,6 +171,35 @@ func TestAsteroid_PhysicalRadius(t *testing.T) {
 
 		if _, ok := a.PhysicalRadius(); ok {
 			t.Error("expected ok=false with neither WithDiameter nor WithAlbedo set")
+		}
+	})
+
+	t.Run("albedo without an H", func(t *testing.T) {
+		a := NewAsteroid("Eros", 2000433, prov, WithAlbedo(0.25))
+
+		if got, ok := a.PhysicalRadius(); ok {
+			t.Errorf("PhysicalRadius = %.0f m, estimated from an H nobody gave", got.Meters())
+		}
+
+		// Nor is the field on its own an H that was given.
+		a.H = 10.40
+
+		if got, ok := a.PhysicalRadius(); ok {
+			t.Errorf("PhysicalRadius = %.0f m, estimated from the H field alone", got.Meters())
+		}
+
+		// An H of 0 that was given is one: 1329/√0.25 km across.
+		a = NewAsteroid("Eros", 2000433, prov, WithHG(0, 0.15), WithAlbedo(0.25))
+
+		if got, ok := a.PhysicalRadius(); !ok || math.Abs(got.Km()-1329) > 1e-6 {
+			t.Errorf("PhysicalRadius with an H of 0 = %v km, %v; want 1329", got.Km(), ok)
+		}
+
+		// A measured diameter needs no H.
+		a = NewAsteroid("Eros", 2000433, prov, WithAlbedo(0.25), WithDiameter(unit.Km(16.84)))
+
+		if _, ok := a.PhysicalRadius(); !ok {
+			t.Error("expected ok=true with WithDiameter set")
 		}
 	})
 

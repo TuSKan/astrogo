@@ -3,10 +3,10 @@ package plan
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
-	"reflect"
 	"slices"
 	"time"
 
@@ -229,10 +229,11 @@ type VisibleTonightOption = VisibleOption
 // included, so the default is the visible horizon, minus the site's dip.
 // That is the bar VisibilityEvents uses for rise and set, seen from the
 // other side: its threshold, site.RiseSetThreshold(), is the same horizon
-// on the geometric altitude, 34′ of refraction lower.
+// on the geometric altitude, 34′ of refraction lower. NaN is
+// [ErrInvalidThreshold], and fails the call before any catalog is asked.
 //
-// It has no effect when [WithConstraints] gives an [Altitude] or a [Horizon],
-// which then says where the horizon is.
+// Any other value has no effect when [WithConstraints] gives an [Altitude] or a
+// [Horizon], which then says where the horizon is.
 func WithMinAltitude(alt angle.Angle) VisibleOption {
 	return func(c *visibleConfig) { c.minAltitude = alt }
 }
@@ -248,7 +249,8 @@ func WithMinAltitude(alt angle.Angle) VisibleOption {
 // Objects are evaluated on several goroutines at once, and share these values:
 // a constraint of the caller's own must be safe to check from all of them. One
 // that returns an error costs the object it was checking, which is reported as
-// skipped.
+// skipped. One of this package's that is set up wrong, with a threshold of NaN
+// say, fails the call before any catalog is asked.
 func WithConstraints(cs ...Constraint) VisibleOption {
 	return func(c *visibleConfig) { c.constraints = append(c.constraints, cs...) }
 }
@@ -1245,10 +1247,15 @@ func newVisibleSearch(site *Site, w Window, planets eph.Provider, magLimit float
 		return nil, err
 	}
 
-	// Checked here, since a constraint is evaluated on another goroutine, where
-	// a caller's recover does not reach.
-	if slices.ContainsFunc(cfg.constraints, isNil) {
-		return nil, ErrNilConstraint
+	// A mistake in a constraint is the caller's and not every object's. A nil one
+	// would also panic on another goroutine, where a caller's recover does not
+	// reach.
+	if err := checkThreshold("minimum altitude", cfg.minAltitude.Degrees()); err != nil {
+		return nil, err
+	}
+
+	if err := checkSetup(cfg.constraints); err != nil {
+		return nil, err
 	}
 
 	air := cfg.air
@@ -1281,18 +1288,6 @@ func newVisibleSearch(site *Site, w Window, planets eph.Provider, magLimit float
 		step:        cfg.step,
 		magLimit:    magLimit,
 	}, nil
-}
-
-// isNil reports whether calling c would dereference a nil pointer: c is nil
-// itself, or a nil pointer to a type whose methods take its value.
-func isNil(c Constraint) bool {
-	if c == nil {
-		return true
-	}
-
-	v := reflect.ValueOf(c)
-
-	return v.Kind() == reflect.Pointer && v.IsNil() && v.Type().Elem().Implements(reflect.TypeFor[Constraint]())
 }
 
 // run evaluates every candidate and returns the visible ones, recording in
@@ -1782,13 +1777,18 @@ func catalogMagnitude(obj Observable) (m float64, fixed, has bool) {
 //
 // The three outcomes are distinct and stay distinct: a magnitude; ok false
 // with a nil error, meaning obj publishes none (it exposes neither interface,
-// or its catalog row carried no VMag); and a non-nil error, meaning it has one
+// its catalog row carried no VMag, or it computes magnitudes and has none to
+// compute, ErrNoMagnitude); and a non-nil error, meaning it has one
 // but the photometry could not be computed — an ephemeris lookup that failed
 // under it. Returning that last case as a bare false would drop the object
 // exactly like one too faint to make the cut, which is how it read before.
 func rawMagnitude(obj Observable, t epoch.Time) (mag float64, ok bool, err error) {
 	if mc, isMC := obj.(MagnitudeComputer); isMC {
 		m, err := mc.ApparentMagnitude(t)
+		if errors.Is(err, ErrNoMagnitude) {
+			return 0, false, nil
+		}
+
 		if err != nil {
 			return 0, false, fmt.Errorf("plan: apparent magnitude of %q: %w", obj.Name(), err)
 		}

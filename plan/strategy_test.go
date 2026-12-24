@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -216,7 +217,8 @@ func TestSwapOptimizedWithNilBase(t *testing.T) {
 	}
 }
 
-// TestScoreBlockPlacement verifies that scoring uses altitude + priority.
+// TestScoreBlockPlacement verifies that scoring uses altitude + priority, and
+// that a block which cannot be scored is an error and not its priority.
 func TestScoreBlockPlacement(t *testing.T) {
 	loc, _ := coord.NewGeodetic(angle.Latitude{}, angle.Longitude{}, 0)
 	site, _ := NewSite("Test", loc.Lat(), loc.Lon(), loc.Height())
@@ -230,12 +232,24 @@ func TestScoreBlockPlacement(t *testing.T) {
 	}
 
 	start := epoch.ZeroTime()
-	score := scoreBlockPlacement(b, start, start.Add(unit.Minutes(20)), planner, plannerContexts(t, planner, start), nil)
+
+	score, err := scoreBlockPlacement(b, start, start.Add(unit.Minutes(20)), planner, plannerContexts(t, planner, start), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	t.Logf("Score for mock block: %.2f", score)
 
 	// Score should be non-negative
 	if score < 0 {
 		t.Errorf("score should be non-negative, got %.2f", score)
+	}
+
+	b.Target = unreachableTarget{}
+
+	score, err = scoreBlockPlacement(b, start, start.Add(unit.Minutes(20)), planner, plannerContexts(t, planner, start), nil)
+	if !errors.Is(err, errPositionUnavailable) {
+		t.Errorf("a target with no position scores %v, %v; want errPositionUnavailable", score, err)
 	}
 }
 

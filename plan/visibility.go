@@ -2,7 +2,6 @@ package plan
 
 import (
 	"fmt"
-	"time"
 
 	"github.com/TuSKan/astrogo/angle"
 	"github.com/TuSKan/astrogo/coord"
@@ -12,7 +11,8 @@ import (
 )
 
 // IsVisible returns true if the object is currently above the specified
-// altitude threshold at the given site and time.
+// altitude threshold at the given site and time. An object with no finite
+// altitude there is an error wrapping [coord.ErrNotFinite].
 func IsVisible(obj coord.Object, site *Site, t epoch.Time, minAlt angle.Angle) (bool, error) {
 	pos, err := obj.ICRS(t)
 	if err != nil {
@@ -68,29 +68,15 @@ func refineVisibility(
 	return refined
 }
 
-// refineBisect uses binary search to locate the precise time when a boolean
-// state transition occurs within [a, b].
-//
-// check(a) must return aState, and check(b) must return !aState.
-// After 20 bisections on a typical 5-minute bracket, precision is ~0.3 ms.
-//
-// This is used for constraint-based observability where the underlying
-// function may be discontinuous (unlike altitude, which is continuous
-// and uses Chandrupatla root-finding via refineVisibility).
-func refineBisect(a, b epoch.Time, aState bool, check func(epoch.Time) (bool, error)) (epoch.Time, error) {
-	a, b, err := bisect(a, b, aState, check)
-	if err != nil {
-		return epoch.Time{}, err
-	}
-
-	return middle(a, b), nil
-}
-
 // middle is the instant halfway from a to b.
 func middle(a, b epoch.Time) epoch.Time { return a.Add(b.Sub(a) / 2) }
 
-// bisect is refineBisect before it settles on an instant: it returns the last
-// bracket, at whose ends check gives aState and !aState.
+// bisect narrows [a, b], at whose ends check gives aState and !aState, around the
+// instant where the state changes, and returns the last bracket, at whose ends
+// it still does. Twenty halvings bring a 5-minute bracket to about 0.3 ms.
+//
+// It is for a check that may be discontinuous, as a constraint can be. An
+// altitude is continuous, and refineVisibility finds its root instead.
 func bisect(
 	a, b epoch.Time, aState bool, check func(epoch.Time) (bool, error),
 ) (before, after epoch.Time, err error) {
@@ -125,7 +111,8 @@ func bisect(
 // The step must be positive and at most 15 minutes. Larger steps risk missing
 // short visibility windows entirely and will return an error. A window that
 // ends before it starts is ErrReversedInterval, and one whose Start or End is
-// not a finite time is ErrNonFiniteInterval.
+// not a finite time is ErrNonFiniteInterval. An object with no finite altitude
+// at a sample is an error wrapping [coord.ErrNotFinite].
 func VisibleIntervals(
 	obj coord.Object,
 	site *Site,
@@ -253,6 +240,9 @@ func visibleIntervals(
 // It uses a two-stage approach:
 //  1. Coarse 10-min grid scan to bracket the maximum.
 //  2. Brent's minimization (via Solver) within the bracket for sub-second precision.
+//
+// An object with no finite altitude at a sample is an error wrapping
+// [coord.ErrNotFinite], since the maximum may be there.
 func TransitEstimate(obj coord.Object, site *Site, w Window) (epoch.Time, angle.Angle, error) {
 	start, end := w.Start, w.End
 
@@ -469,13 +459,9 @@ func MaxAltitudeInWindow(obj coord.Object, site *Site, w Window) (angle.Angle, e
 	return alt, err
 }
 
-// Find scans w in steps of step, returning every window during which obj
-// satisfies all constraints from site.
-//
-// Transition boundaries are refined using binary search (sub-second precision).
-//
-// The step must be positive and at most 15 minutes. Larger steps risk missing
-// short visibility windows entirely and will return an error.
+// Find is [ObservableWindows] for an [Observable] held as a [coord.Object]. One
+// that is not an Observable is ErrNotObservable, and a step that is not positive
+// is 5 minutes.
 func Find(
 	obj coord.Object,
 	site *Site,
@@ -495,11 +481,6 @@ func Find(
 
 // find is Find with the Context for each instant supplied by ctxAt, for the
 // reason visibleIntervals gives.
-//
-// It also shares that Context across the constraints, through ConstraintCtx,
-// as IsObservable and the scheduler do. Find called Check, and every built-in
-// Check builds its own full Context, so a sample cost one Apco13 per
-// constraint rather than one.
 func find(
 	obj coord.Object,
 	site *Site,
@@ -508,10 +489,6 @@ func find(
 	start, end epoch.Time,
 	step unit.Duration,
 ) ([]Window, error) {
-	if err := checkInterval(start, end); err != nil {
-		return nil, err
-	}
-
 	if err := checkFinite("step", step); err != nil {
 		return nil, err
 	}
@@ -520,89 +497,10 @@ func find(
 		step = unit.Minutes(5)
 	}
 
-	if step > unit.Minutes(15) {
-		return nil, fmt.Errorf("%w: %v", ErrStepTooLarge, step)
-	}
-
 	obs, ok := obj.(Observable)
 	if !ok {
 		return nil, ErrNotObservable
 	}
 
-	// Constraint check function for bisection refinement.
-	checkObs := func(t epoch.Time) (bool, error) {
-		ctx := ctxAt(t)
-
-		for _, c := range constraints {
-			var (
-				res Result
-				err error
-			)
-			if cc, ok := c.(ConstraintCtx); ok {
-				res, err = cc.CheckCtx(obs, site, t, ctx)
-			} else {
-				res, err = c.Check(obs, site, t)
-			}
-
-			if err != nil {
-				return false, fmt.Errorf("plan: constraint at %s: %w",
-					t.Format(time.RFC3339), err)
-			}
-
-			if !res.Pass {
-				return false, nil
-			}
-		}
-
-		return true, nil
-	}
-
-	intervals := make([]Window, 0, 4)
-	inWindow := false
-
-	var (
-		winStart epoch.Time
-		prevT    epoch.Time
-	)
-
-	hasPrev := false
-	prevOK := false
-
-	for t, more := start, !start.After(end); more; t, more = nextSample(t, end, step) {
-		allOK, err := checkObs(t)
-		if err != nil {
-			return nil, err
-		}
-
-		if allOK && !inWindow {
-			if hasPrev {
-				winStart, err = refineBisect(prevT, t, prevOK, checkObs)
-				if err != nil {
-					return nil, err
-				}
-			} else {
-				winStart = t
-			}
-
-			inWindow = true
-		} else if !allOK && inWindow {
-			winEnd, err := refineBisect(prevT, t, prevOK, checkObs)
-			if err != nil {
-				return nil, err
-			}
-
-			intervals = append(intervals, Window{Start: winStart, End: winEnd})
-			inWindow = false
-		}
-
-		prevT = t
-		prevOK = allOK
-		hasPrev = true
-	}
-
-	if inWindow {
-		intervals = append(intervals, Window{Start: winStart, End: end})
-	}
-
-	return intervals, nil
+	return observableWindows(obs, start, end, step, site, ctxAt, constraints...)
 }

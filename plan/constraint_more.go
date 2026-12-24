@@ -1,7 +1,6 @@
 package plan
 
 import (
-	"errors"
 	"fmt"
 	"math"
 
@@ -62,6 +61,10 @@ func (c SunSep) Check(obj Observable, site *Site, t epoch.Time) (Result, error) 
 
 // CheckCtx evaluates Sun separation using a pre-built coord.Context.
 func (c SunSep) CheckCtx(obj Observable, _ *Site, _ epoch.Time, ctx *coord.Context) (Result, error) {
+	if err := c.setupErr(); err != nil {
+		return Result{}, err
+	}
+
 	if obj == nil {
 		return Result{}, ErrNilTarget
 	}
@@ -94,6 +97,10 @@ func (c SunSep) CheckCtx(obj Observable, _ *Site, _ epoch.Time, ctx *coord.Conte
 	}
 
 	return Result{Pass: pass, Value: val, Reason: reason}, nil
+}
+
+func (c SunSep) setupErr() error {
+	return checkThreshold("sun separation", c.Threshold.Degrees())
 }
 
 // GalacticLatitude passes if the target lies at least Threshold from the
@@ -131,6 +138,10 @@ func (c GalacticLatitude) Check(obj Observable, site *Site, t epoch.Time) (Resul
 func (c GalacticLatitude) CheckCtx(
 	obj Observable, _ *Site, _ epoch.Time, ctx *coord.Context,
 ) (Result, error) {
+	if err := c.setupErr(); err != nil {
+		return Result{}, err
+	}
+
 	if obj == nil {
 		return Result{}, ErrNilTarget
 	}
@@ -156,6 +167,10 @@ func (c GalacticLatitude) CheckCtx(
 	}
 
 	return Result{Pass: pass, Value: val, Reason: reason}, nil
+}
+
+func (c GalacticLatitude) setupErr() error {
+	return checkThreshold("galactic latitude", c.Threshold.Degrees())
 }
 
 // TimeWindow passes while the evaluated instant lies within [Start, End],
@@ -197,8 +212,8 @@ func (c TimeWindow) CheckCtx(_ Observable, _ *Site, _ epoch.Time, ctx *coord.Con
 			continue
 		}
 
-		if h := t.Sub(edge).Hours(); math.IsNaN(h) || math.IsInf(h, 0) {
-			return Result{}, fmt.Errorf("constraint: time window: %w: [%v, %v]", ErrNonFiniteInterval, c.Start, c.End)
+		if !finite(t.Sub(edge).Hours()) {
+			return Result{}, c.edgeErr()
 		}
 	}
 
@@ -220,6 +235,20 @@ func (c TimeWindow) CheckCtx(_ Observable, _ *Site, _ epoch.Time, ctx *coord.Con
 	}
 
 	return Result{Pass: true, Value: hoursToNearerEdge(t, c.Start, c.End)}, nil
+}
+
+func (c TimeWindow) setupErr() error {
+	for _, edge := range [...]epoch.Time{c.Start, c.End} {
+		if !edge.IsZero() && !finiteTime(edge) {
+			return c.edgeErr()
+		}
+	}
+
+	return nil
+}
+
+func (c TimeWindow) edgeErr() error {
+	return fmt.Errorf("constraint: time window: %w: [%v, %v]", ErrNonFiniteInterval, c.Start, c.End)
 }
 
 // hoursToNearerEdge is how much of the window is left on the tighter side.
@@ -257,7 +286,7 @@ func hoursToNearerEdge(t, from, to epoch.Time) float64 {
 type Horizon struct {
 	// Margin is added to the horizon before comparing, for the clearance a
 	// caller wants above the ridge line rather than exactly on it. Zero means
-	// the ridge itself. NaN or an infinite angle is an error.
+	// the ridge itself. NaN or an infinite angle is [ErrInvalidThreshold].
 	Margin angle.Angle
 
 	// maxMargin is the most clearance that passes, when hasMax is set.
@@ -282,9 +311,6 @@ func HorizonBand(minMargin, maxMargin angle.Angle) (Horizon, error) {
 
 	return Horizon{Margin: minMargin, maxMargin: maxMargin, hasMax: true}, nil
 }
-
-// errHorizonMargin marks a [Horizon] whose Margin is NaN or infinite.
-var errHorizonMargin = errors.New("the margin above the horizon is not a finite angle")
 
 // Check evaluates the terrain horizon for a given target and time.
 func (c Horizon) Check(obj Observable, site *Site, t epoch.Time) (Result, error) {
@@ -315,9 +341,8 @@ func (c Horizon) CheckCtx(
 		return Result{}, ErrNilSite
 	}
 
-	margin := c.Margin.Degrees()
-	if math.IsNaN(margin) || math.IsInf(margin, 0) {
-		return Result{}, fmt.Errorf("constraint: horizon: %w", errHorizonMargin)
+	if err := c.setupErr(); err != nil {
+		return Result{}, err
 	}
 
 	aa, err := skyAltAzCtx(obj, t, ctx)
@@ -326,6 +351,7 @@ func (c Horizon) CheckCtx(
 	}
 
 	az := aa.Az().Degrees()
+	margin := c.Margin.Degrees()
 	terrain := site.HorizonAt(aa.Az()).Degrees() + margin
 
 	switch {
@@ -360,6 +386,14 @@ func (c Horizon) CheckCtx(
 	}
 
 	return Result{Pass: pass, Value: val, Reason: reason}, nil
+}
+
+func (c Horizon) setupErr() error {
+	if !finite(c.Margin.Degrees()) {
+		return fmt.Errorf("constraint: horizon: %w: the margin is not a finite angle", ErrInvalidThreshold)
+	}
+
+	return nil
 }
 
 // TargetIllumination passes while the sunlit fraction of the target's own disk,
@@ -440,7 +474,7 @@ func (c TargetIllumination) CheckCtx(obj Observable, _ *Site, _ epoch.Time, ctx 
 
 	frac, err := c.fraction(mb, ctx)
 	if err != nil {
-		return Result{}, fmt.Errorf("constraint: illumination of %s: %w", obj.Name(), err)
+		return Result{}, fmt.Errorf("constraint: target illumination: %w", err)
 	}
 
 	if err := checkMeasured("target illumination", frac); err != nil {

@@ -1341,6 +1341,7 @@ func GreatestElongations(target, sun Observable, w Window) ([]Event, error) {
 // VisibilityEvents returns all rise, transit, and set events for a target at the given site.
 // The rise/set threshold is the almanac horizon for a point source: 34' of standard
 // refraction plus the dip from the site's elevation. See [Site.RiseSetThreshold].
+// A target with no finite altitude is an error wrapping [coord.ErrNotFinite].
 func VisibilityEvents(target Observable, site *Site, w Window) ([]Event, error) {
 	return visibilityEventsUntil(neverEnds, target, site, w)
 }

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"container/list"
 	"context"
+	"errors"
 	"fmt"
 	"iter"
 	"math"
@@ -83,6 +84,14 @@ type RankedObject struct {
 func (p *Planner) RankObservable(objects []Observable, w Window) ([]RankedObject, error) {
 	start, end := w.Start, w.End
 
+	// A window or a site that no target can be ranked in is not the fault of
+	// the first target to meet it, so its error names none.
+	if len(objects) > 0 {
+		if _, err := siteContexts(start, end, p.Site); err != nil {
+			return nil, fmt.Errorf("plan: rank: %w", err)
+		}
+	}
+
 	type scored struct {
 		obj   Observable
 		score float64
@@ -90,6 +99,10 @@ func (p *Planner) RankObservable(objects []Observable, w Window) ([]RankedObject
 	}
 
 	results, err := parallel.Map(objects, 0, func(_ int, obj Observable) (scored, error) {
+		if obj == nil {
+			return scored{}, ErrNilTarget
+		}
+
 		// TransitEstimate only needs coord.Object's ICRS(t). No concrete
 		// Observable in this package (Star, Planet, Asteroid, Satellite, ...)
 		// implements coord.Object directly, so asObject wraps it, keeping
@@ -97,7 +110,7 @@ func (p *Planner) RankObservable(objects []Observable, w Window) ([]RankedObject
 		// satellite it is only right from the observer's position (#483).
 		transitTime, peakAlt, err := TransitEstimate(asObject(obj), p.Site, Window{Start: start, End: end})
 		if err != nil {
-			return scored{}, err
+			return scored{}, targetError(obj, "peak altitude", err)
 		}
 
 		observable, err := p.Observable(obj, transitTime)
@@ -122,22 +135,9 @@ func (p *Planner) RankObservable(objects []Observable, w Window) ([]RankedObject
 		}
 	}
 
-	// Sort by score descending.
-	//
-	// slices.SortFunc rather than sort.Slice with `>`, and here the
-	// difference is not stylistic: this loop admits a row on r.ok alone, so a
-	// non-finite peak altitude reaches the sort. Every `>` comparison against
-	// a NaN is false, so sort.Slice treats it as equal to everything and
-	// orders the rest *around* it — measured on a descending sort of n
-	// numbers with one NaN, the NaN lands at index n/2 and the result is not
-	// correctly ordered, at n = 4, 8, 16 and 40 alike. cmp.Compare orders NaN
-	// below every number, so it sorts last, which is where a target nobody
-	// could rank belongs.
-	//
-	// (Reversed arguments rather than a negated result is convention, not
-	// necessity: -cmp.Compare(a, b) and cmp.Compare(b, a) are identical, NaN
-	// included. Checked, because the first draft of this comment claimed
-	// otherwise.)
+	// Sort by score descending. No NaN reaches the sort: a target with no
+	// finite altitude has already ended the ranking with TransitEstimate's
+	// error.
 	slices.SortFunc(ranked, func(a, b RankedObject) int {
 		return cmp.Compare(b.Score, a.Score)
 	})
@@ -146,6 +146,9 @@ func (p *Planner) RankObservable(objects []Observable, w Window) ([]RankedObject
 }
 
 // Evaluation represents the aggregated result of multiple constraint checks.
+//
+// Only Results and Observable survive JSON: Position and AltAz have no JSON
+// form, and come out as empty objects.
 type Evaluation struct {
 	Results    []Result
 	Position   coord.ICRS
@@ -161,8 +164,9 @@ type Evaluation struct {
 // shared, avoiding redundant SOFA matrix computations (~91 µs each). This
 // reduces cost from O(N) Context allocations to O(1) for N constraints.
 //
-// It only returns an error if a constraint check fails due to a technical error
-// (e.g., ephemeris lookup failure), not if a constraint is simply not satisfied.
+// It returns an error when the target cannot be placed in the sky, for lack of a
+// position or of a finite altitude ([coord.ErrNotFinite]), or when a constraint
+// cannot be evaluated, and not when a constraint is simply not satisfied.
 func IsObservable(
 	obj Observable,
 	site *Site,
@@ -171,6 +175,31 @@ func IsObservable(
 ) (Evaluation, error) {
 	eval, err := isObservableCtx(obj, t, site, nil, nil, constraints...)
 	return eval, err
+}
+
+// namedError is an error whose text gives the name of the target it is about,
+// as the Position errors of this package's own bodies do, so that targetError
+// does not give it again. The text alone does not say so: "status 503: " is
+// not about a target called 3, nor one called 503.
+type namedError struct {
+	error
+
+	target string
+}
+
+func (e namedError) Unwrap() error { return e.error }
+
+// targetError wraps err, met doing what for obj, with obj's name, unless err is
+// a namedError that gives it already. obj must not be nil.
+func targetError(obj Observable, what string, err error) error {
+	name := obj.Name()
+
+	var named namedError
+	if errors.As(err, &named) && named.target == name {
+		return fmt.Errorf("plan: %s: %w", what, err)
+	}
+
+	return fmt.Errorf("plan: %s: %s: %w", name, what, err)
 }
 
 // isObservableCtx is the internal implementation of IsObservable that also
@@ -195,7 +224,7 @@ func isObservableCtx(
 
 	pos, err := obj.Position(t)
 	if err != nil {
-		return Evaluation{}, fmt.Errorf("plan: evaluate position: %w", err)
+		return Evaluation{}, targetError(obj, "evaluate position", err)
 	}
 
 	if ctx == nil {
@@ -206,7 +235,7 @@ func isObservableCtx(
 
 	altAz, err := observedAltAz(obj, t, ctx, pos)
 	if err != nil {
-		return Evaluation{}, fmt.Errorf("plan: %s: evaluate AltAz: %w", obj.Name(), err)
+		return Evaluation{}, targetError(obj, "evaluate AltAz", err)
 	}
 
 	eval := Evaluation{
@@ -219,7 +248,7 @@ func isObservableCtx(
 	for _, c := range constraints {
 		res, err := checkConstraint(c, obj, t, site, ctx, sky)
 		if err != nil {
-			return Evaluation{}, fmt.Errorf("plan: %s: constraint check: %w", obj.Name(), err)
+			return Evaluation{}, targetError(obj, "constraint check", err)
 		}
 
 		eval.Results = append(eval.Results, res)
@@ -654,11 +683,9 @@ func RankObservables(
 
 	// Sort by score descending.
 	//
-	// Unlike Planner.RankObservable, the NaN argument for slices.SortFunc
-	// does not apply here: the `s > 0` filter above already drops a
-	// non-finite score, since every comparison against a NaN is false. This
-	// is the same rewrite for consistency and for the 1.7x it measures, not
-	// for a behavior change.
+	// No NaN reaches the sort: the `s > 0` filter above already drops one,
+	// since every comparison against a NaN is false. slices.SortFunc rather
+	// than sort.Slice is for the 1.7x it measures, not for a behavior change.
 	//
 	// That filter is worth a second look on its own account — it discards an
 	// unscoreable target silently, indistinguishably from one that scored
@@ -692,7 +719,8 @@ var maxObservableStep = unit.Minutes(15)
 // [LimitingMagnitudeConstraint], which is asked last. An instant that one of
 // them rejects is not put to the ones after it, so one that returns an error
 // ends the search only where every constraint before it passed. With no such
-// instant in w there is no error.
+// instant in w there is no error. One of this package's constraints that is set
+// up wrong, with a threshold of NaN say, is an error wherever it stands.
 func ObservableWindows(
 	obj Observable,
 	site *Site,
@@ -839,7 +867,7 @@ func (c *constraintCheck) holdsTo(cs []Constraint, t epoch.Time) (bool, error) {
 	for _, con := range cs {
 		res, err := checkConstraint(con, c.obj, t, c.site, at, c.sky)
 		if err != nil {
-			return false, fmt.Errorf("plan: %s at %s: constraint check: %w", c.obj.Name(), t.Format(time.RFC3339), err)
+			return false, targetError(c.obj, "constraint check at "+t.Format(time.RFC3339), err)
 		}
 
 		if !res.Pass {
@@ -883,6 +911,12 @@ func (c *constraintCheck) windows(
 		return nil, ErrNilSite
 	}
 
+	for _, cs := range [][]Constraint{c.cheap, c.costly} {
+		if err := checkSetup(cs); err != nil {
+			return nil, fmt.Errorf("plan: %w", err)
+		}
+	}
+
 	grid := func(yield func(epoch.Time) bool) {
 		for t, more := start, true; more; t, more = nextSample(t, end, step) {
 			if !yield(t) {
@@ -924,11 +958,11 @@ func byCost(constraints []Constraint) (cheap, costly []Constraint, placed bool) 
 func checkPlace(obj Observable, t epoch.Time, at *coord.Context) error {
 	pos, err := obj.Position(t)
 	if err != nil {
-		return fmt.Errorf("plan: evaluate position: %w", err)
+		return targetError(obj, "evaluate position", err)
 	}
 
 	if _, err := observedAltAz(obj, t, at, pos); err != nil {
-		return fmt.Errorf("plan: %s: evaluate AltAz: %w", obj.Name(), err)
+		return targetError(obj, "evaluate AltAz", err)
 	}
 
 	return nil

@@ -3,6 +3,7 @@ package plan
 import (
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -161,5 +162,23 @@ func TestTargetIlluminationReportsWhatItCannotRead(t *testing.T) {
 
 	if res, err := restored.Check(NewMoon(nil), site, at); err != nil || !res.Pass {
 		t.Errorf("the default provider: %+v, %v; want a pass", res, err)
+	}
+}
+
+// TestAnIlluminationErrorNamesItsTargetOnce: what calls a constraint adds the
+// target's name to its error.
+func TestAnIlluminationErrorNamesItsTargetOnce(t *testing.T) {
+	t.Parallel()
+
+	_, site, ctx := skyConstraintFixture(t, 12)
+
+	c, err := NewTargetIllumination(0, 1, WithIlluminationProvider(errStateProvider{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = IsObservable(NewMoon(eph.Default()), site, ctx.Time(), c)
+	if !errors.Is(err, errMoonPhaseTestProvider) || strings.Count(err.Error(), "Moon") != 1 {
+		t.Errorf("with no Sun: %v, want errMoonPhaseTestProvider naming the Moon once", err)
 	}
 }

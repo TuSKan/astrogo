@@ -2,6 +2,7 @@ package plan_test
 
 import (
 	"context"
+	"errors"
 	"math"
 	"testing"
 	"time"
@@ -446,6 +447,20 @@ func TestVisibleTonight_WithMinAltitude(t *testing.T) {
 
 	if _, ok := findByName(tight, "Sirius"); ok {
 		t.Fatalf("expected an 80°-minimum-altitude threshold to exclude Sirius (never that high from Quinta Calixto), got %+v", tight)
+	}
+
+	// A minimum that is no number is the caller's mistake, found before a
+	// source is asked, and not a night with every candidate missing from it.
+	src := &recordingBrightSource{}
+
+	got, err := plan.VisibleTonight(context.Background(), site, testNight, []resolve.BrightObjectSearcher{src}, ephemeris.Default(), 2,
+		plan.WithMinAltitude(angle.Deg(math.NaN())))
+	if !errors.Is(err, plan.ErrInvalidThreshold) || errors.Is(err, plan.ErrIncomplete) || got != nil {
+		t.Errorf("VisibleTonight (NaN threshold): %+v, %v; want ErrInvalidThreshold and no result", got, err)
+	}
+
+	if !src.req.At.IsZero() {
+		t.Error("VisibleTonight asked a source before it refused the NaN threshold")
 	}
 }
 

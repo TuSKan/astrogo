@@ -20,9 +20,12 @@ type spinAxis struct {
 
 // Asteroid represents a minor planet with phase-curve photometry parameters.
 type Asteroid struct {
-	provider    eph.Provider
-	spin        *spinAxis
-	name        string
+	provider eph.Provider
+	spin     *spinAxis
+	name     string
+	// H is the absolute magnitude [WithHG] or [WithHG1G2] gave. An asteroid
+	// built with neither has none, whatever is in this field: its magnitude is
+	// [ErrNoMagnitude], and its size is not estimated.
 	H           float64
 	G           float64
 	G1          float64
@@ -31,6 +34,7 @@ type Asteroid struct {
 	diameter    unit.Length
 	albedo      float64
 	id          eph.ID
+	hasH        bool
 	hasG1G2     bool
 	hasDiameter bool
 	hasAlbedo   bool
@@ -41,7 +45,7 @@ type AsteroidOption func(*Asteroid)
 
 // WithHG sets the classic H,G parameters.
 func WithHG(absH, slopeG float64) AsteroidOption {
-	return func(a *Asteroid) { a.H = absH; a.G = slopeG }
+	return func(a *Asteroid) { a.H = absH; a.G = slopeG; a.hasH = true }
 }
 
 // WithDiameter sets a measured physical diameter (e.g. SBDB's "diameter"
@@ -57,7 +61,8 @@ func WithDiameter(d unit.Length) AsteroidOption {
 
 // WithAlbedo sets the geometric albedo (SBDB's "albedo" phys_par entry),
 // enabling PhysicalRadius to estimate a diameter from H via
-// D = 1329/√p_V · 10^(-0.2H) km when no measured WithDiameter is set.
+// D = 1329/√p_V · 10^(-0.2H) km when no measured WithDiameter is set. It
+// needs the H of WithHG or WithHG1G2, and without one estimates nothing.
 func WithAlbedo(pV float64) AsteroidOption {
 	return func(a *Asteroid) { a.albedo = pV; a.hasAlbedo = true }
 }
@@ -68,6 +73,7 @@ func WithHG1G2(absH, g1, g2 float64) AsteroidOption {
 		a.H = absH
 		a.G1 = g1
 		a.G2 = g2
+		a.hasH = true
 		a.hasG1G2 = true
 	}
 }
@@ -121,13 +127,14 @@ func (a *Asteroid) EphID() eph.ID { return a.id }
 // plan/observable.go): a measured WithDiameter always wins over the
 // WithAlbedo-enabled H+albedo estimate when both are set, since a real
 // occultation/thermal/radar measurement is strictly better than a
-// magnitude-derived one. ok is false when neither was ever set.
+// magnitude-derived one. ok is false when neither was ever set, and when
+// there is an albedo but no H to go with it.
 func (a *Asteroid) PhysicalRadius() (unit.Length, bool) {
 	if a.hasDiameter {
 		return a.diameter / 2, true
 	}
 
-	if a.hasAlbedo {
+	if a.hasAlbedo && a.hasH {
 		// D = 1329/sqrt(p_V) * 10^(-0.2H) km -- the standard absolute-
 		// magnitude/albedo diameter relation (Fowler & Chillemi 1992,
 		// as adopted by the Minor Planet Center).
@@ -144,7 +151,7 @@ func (a *Asteroid) PhysicalRadius() (unit.Length, bool) {
 func (a *Asteroid) Position(t epoch.Time) (coord.ICRS, error) {
 	icrs, err := apparentICRS(a.provider, a.id, t)
 	if err != nil {
-		return coord.ICRS{}, fmt.Errorf("asteroid %s: %w", a.name, err)
+		return coord.ICRS{}, namedError{fmt.Errorf("asteroid %s: %w", a.name, err), a.name}
 	}
 
 	return icrs, nil
@@ -155,7 +162,7 @@ func (a *Asteroid) Position(t epoch.Time) (coord.ICRS, error) {
 func (a *Asteroid) GeocentricVec(t epoch.Time) (vector.Vec3, error) {
 	v, err := apparentVec(a.provider, a.id, t)
 	if err != nil {
-		return vector.Vec3{}, fmt.Errorf("asteroid %s: %w", a.name, err)
+		return vector.Vec3{}, namedError{fmt.Errorf("asteroid %s: %w", a.name, err), a.name}
 	}
 
 	return v, nil
@@ -167,8 +174,13 @@ func (a *Asteroid) GetDetails(ctx *coord.Context, over DetailOverrides) (*Target
 }
 
 // ApparentMagnitude computes the apparent magnitude using the best available
-// model: sHG1G2 → HG1G2 → HG.
+// model: sHG1G2 → HG1G2 → HG. It returns [ErrNoMagnitude] for an asteroid
+// built with neither [WithHG] nor [WithHG1G2].
 func (a *Asteroid) ApparentMagnitude(t epoch.Time) (float64, error) {
+	if !a.hasH {
+		return 0, fmt.Errorf("asteroid %s: %w: no absolute magnitude H", a.name, ErrNoMagnitude)
+	}
+
 	r, delta, alpha, st, err := a.helioGeometry(t)
 	if err != nil {
 		return 0, err

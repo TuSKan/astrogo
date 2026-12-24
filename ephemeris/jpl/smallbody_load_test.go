@@ -75,12 +75,13 @@ func TestLoadSmallBodyKernelsClosesWhatItDoesNotAdd(t *testing.T) {
 		order.PutUint32(summary[40+4*i:], v)
 	}
 
-	var (
-		closed  int
-		readers []*spk.Reader
-	)
+	const kernels = 2
 
-	for range 2 {
+	var closed int
+
+	readers := make([]*spk.Reader, 0, kernels)
+
+	for range kernels {
 		r, err := spk.NewReader(closedKernel{bytes.NewReader(kernel), &closed})
 		if err != nil {
 			t.Fatal(err)

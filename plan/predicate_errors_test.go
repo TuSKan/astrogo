@@ -82,38 +82,53 @@ func predicateSite(t *testing.T) *Site {
 //
 // A schedule silently missing a block is the worst version of this, because
 // nothing about the result invites suspicion.
+//
+// The block's score is one more check of the constraints, at its midpoint. A
+// failure met there alone ends the schedule like any other, and does not leave
+// the block placed with its priority for a score.
 func TestSchedulerReportsAConstraintThatCannotBeEvaluated(t *testing.T) {
 	t.Parallel()
 
 	site := predicateSite(t)
-
-	planner, err := NewPlanner(site, []Constraint{failingConstraint{}})
-	if err != nil {
-		t.Fatalf("NewPlanner: %v", err)
-	}
-
 	start := fixedEpoch()
 	window := Window{Start: start, End: start.Add(unit.Hours(1))}
 	block := &Block{ID: "B1", Target: NewStar("T", angle.Zero(), angle.Zero()), Duration: unit.Minutes(10)}
 
+	// The step is the block's length, so its midpoint is not checked before it
+	// is scored. With no transition model the block starts with the window.
+	step := unit.Minutes(10)
+	atMidpoint := endOnlyFailingConstraint{at: start.Add(unit.Minutes(5))}
+
 	for _, tc := range []struct {
-		name     string
-		strategy Strategy
+		name       string
+		constraint Constraint
+		strategy   Strategy
 	}{
-		{"greedy", &GreedyStrategy{}},
-		{"swap-optimized", &SwapOptimizedStrategy{}},
+		{"greedy", failingConstraint{}, &GreedyStrategy{Step: step}},
+		{"priority", failingConstraint{}, &PriorityStrategy{Step: step}},
+		{"swap-optimized", failingConstraint{}, &SwapOptimizedStrategy{Step: step}},
+		{"greedy, at the midpoint", atMidpoint, &GreedyStrategy{Step: step}},
+		{"priority, at the midpoint", atMidpoint, &PriorityStrategy{Step: step}},
+		{"swap-optimized, at the midpoint", atMidpoint, &SwapOptimizedStrategy{Step: step}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			scheduler := NewScheduler(planner, tc.strategy, &BasicTransitionModel{BaseSetup: 0})
+			planner, err := NewPlanner(site, []Constraint{tc.constraint})
+			if err != nil {
+				t.Fatalf("NewPlanner: %v", err)
+			}
 
-			sched, err := scheduler.BuildSchedule(window, []*Block{block})
+			sched, err := NewScheduler(planner, tc.strategy, nil).BuildSchedule(window, []*Block{block})
 			if !errors.Is(err, errConstraintUnavailable) {
 				t.Fatalf("BuildSchedule returned %v (schedule %v), want it to wrap the "+
 					"constraint's error.\n  A constraint that cannot be evaluated is not "+
 					"a constraint the target failed; dropping the block leaves the "+
 					"caller a schedule that looks complete.", err, sched)
+			}
+
+			if !strings.Contains(err.Error(), "block B1: ") {
+				t.Errorf("BuildSchedule returned %q, want it to name block B1", err)
 			}
 		})
 	}
@@ -145,7 +160,7 @@ func TestFindReportsAConstraintThatCannotBeEvaluated(t *testing.T) {
 // TestObservableWindowsReportsAFailureDuringRefinement covers the subtler half.
 //
 // ObservableWindows already propagated the error from its sampling loop. The
-// closure handed to refineBisect did not — so a check that failed *during*
+// closure handed to the bisection did not — so a check that failed *during*
 // bisection did not drop the window, it moved the refined boundary, and the
 // caller got a rise or set time that was quietly wrong rather than absent.
 func TestObservableWindowsReportsAFailureDuringRefinement(t *testing.T) {
@@ -236,42 +251,77 @@ func TestVisibleTonightReportsWhyACandidateWasSkipped(t *testing.T) {
 // unexecuted. Calling them with a schedule built by hand is the only way to
 // exercise the paths this change added, and they are unexported, so an
 // in-package test can.
+//
+// A constraint fails in the check of the whole placement, or for the first
+// time at the placement's midpoint, where only its score is taken.
 func TestSwapAndInsertPassesReportAConstraintFailure(t *testing.T) {
 	t.Parallel()
 
 	site := predicateSite(t)
-
-	planner, err := NewPlanner(site, []Constraint{failingConstraint{}})
-	if err != nil {
-		t.Fatalf("NewPlanner: %v", err)
-	}
-
 	start := fixedEpoch()
 	window := Window{Start: start, End: start.Add(unit.Hours(2))}
 
 	b1 := &Block{ID: "B1", Target: NewStar("A", angle.Zero(), angle.Zero()), Duration: unit.Minutes(10)}
 	b2 := &Block{ID: "B2", Target: NewStar("B", angle.Zero(), angle.Zero()), Duration: unit.Minutes(10)}
+	b3 := &Block{ID: "B3", Target: NewStar("C", angle.Zero(), angle.Zero()), Duration: unit.Minutes(10)}
 
 	strategy := &SwapOptimizedStrategy{}
-	transition := &BasicTransitionModel{BaseSetup: 0}
 
-	// Two adjacent scheduled blocks, so a swap is actually considered, plus one
-	// unscheduled so the insert pass has something to place.
-	sched := &Schedule{
-		Window: window,
-		Blocks: []ScheduledBlock{
-			{Block: b1, Window: Window{Start: start, End: start.Add(unit.Minutes(10))}},
-			{Block: b2, Window: Window{Start: start.Add(unit.Minutes(10)), End: start.Add(unit.Minutes(20))}},
-		},
-		Unscheduled: []UnscheduledBlock{{Block: b1}},
-	}
+	// The step is the blocks' length, so each placement is checked at its ends
+	// alone and scored at an instant nothing has looked at. With no transition
+	// model the blocks follow one another at once.
+	step := unit.Minutes(10)
 
-	if _, err := strategy.swapPass(sched, planner, transition, unit.Minutes(1), plannerContexts(t, planner, start), nil, newTabuList(2), 0); !errors.Is(err, errConstraintUnavailable) {
-		t.Errorf("swapPass returned %v, want it to wrap the constraint's error", err)
-	}
+	for _, tc := range []struct {
+		name       string
+		constraint Constraint
+		insert     bool
+		block      string
+	}{
+		{"swap, the check", failingConstraint{}, false, "B2"},
+		{"swap, the first score", endOnlyFailingConstraint{at: start.Add(unit.Minutes(5))}, false, "B2"},
+		{"swap, the second score", endOnlyFailingConstraint{at: start.Add(unit.Minutes(15))}, false, "B1"},
+		{"insert, the check", failingConstraint{}, true, "B3"},
+		{"insert, the score", endOnlyFailingConstraint{at: start.Add(unit.Minutes(15))}, true, "B3"},
+	} {
+		planner, err := NewPlanner(site, []Constraint{tc.constraint})
+		if err != nil {
+			t.Fatalf("NewPlanner: %v", err)
+		}
 
-	if _, err := strategy.insertPass(sched, planner, window, transition, unit.Minutes(1), plannerContexts(t, planner, start), nil); !errors.Is(err, errConstraintUnavailable) {
-		t.Errorf("insertPass returned %v, want it to wrap the constraint's error", err)
+		// Two adjacent scheduled blocks, so a swap is actually considered. For
+		// the insert pass, the same two with room between them for the
+		// unscheduled one.
+		second := start.Add(unit.Minutes(10))
+		if tc.insert {
+			second = start.Add(unit.Minutes(20))
+		}
+
+		const setup = unit.Duration(42)
+
+		sched := &Schedule{
+			Window: window,
+			Blocks: []ScheduledBlock{
+				{Block: b1, Window: Window{Start: start, End: start.Add(unit.Minutes(10))}},
+				{Block: b2, Window: Window{Start: second, End: second.Add(unit.Minutes(10))}, SetupTime: setup},
+			},
+			Unscheduled: []UnscheduledBlock{{Block: b3}},
+		}
+
+		if tc.insert {
+			_, err = strategy.insertPass(sched, planner, window, nil, step, plannerContexts(t, planner, start), nil)
+		} else {
+			_, err = strategy.swapPass(sched, planner, nil, step, plannerContexts(t, planner, start), nil, newTabuList(2), 0)
+		}
+
+		if !errors.Is(err, errConstraintUnavailable) || !strings.Contains(err.Error(), "block "+tc.block+": ") {
+			t.Errorf("%s: returned %v, want it to wrap the constraint's error and name block %s", tc.name, err, tc.block)
+		}
+
+		// A placement that failed has not touched the block after it.
+		if got := sched.Blocks[1].SetupTime; got != setup {
+			t.Errorf("%s: the second block's setup time is %v after the error, want the %v it had", tc.name, got, setup)
+		}
 	}
 }
 
