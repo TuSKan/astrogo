@@ -264,6 +264,109 @@ func TransitEstimate(obj coord.Object, site *Site, w Window) (epoch.Time, angle.
 	return transitEstimate(neverEnds, obj, site, ctxAt, start, end)
 }
 
+// altitudeSample is how high an object stands at an instant, in degrees.
+type altitudeSample struct {
+	t   epoch.Time
+	alt float64
+}
+
+// altitudeOf returns the altitude of obj as a function of time, in degrees, from
+// the site of the Contexts ctxAt supplies.
+func altitudeOf(obj coord.Object, ctxAt func(epoch.Time) *coord.Context) Evaluator {
+	return func(t epoch.Time) (float64, error) {
+		pos, err := obj.ICRS(t)
+		if err != nil {
+			return 0, fmt.Errorf("visibility: transit ICRS: %w", err)
+		}
+
+		aa, err := observedAltAz(obj, t, ctxAt(t), pos)
+		if err != nil {
+			return 0, fmt.Errorf("visibility: transit AltAz: %w", err)
+		}
+
+		return aa.Alt().Degrees(), nil
+	}
+}
+
+// scanAltitude reads altAt every 10 minutes from start to end, and at end. It
+// stops once ended gives an error.
+func scanAltitude(ended func() error, altAt Evaluator, start, end epoch.Time) ([]altitudeSample, error) {
+	coarseStep := unit.Minutes(10)
+	samples := make([]altitudeSample, 0, int(end.Sub(start)/coarseStep)+2)
+
+	// The last sample is the window's end, whenever the steps do not land on it.
+	// Until #540 a window that was not a whole number of steps never evaluated
+	// it, so a target still rising at the end — the common case for a window that
+	// closes at dawn — was reported at the last step before, up to 10 min early
+	// and 2.3° low. A window shorter than one step sampled only start.
+	for t, more := start, true; more; t, more = nextSample(t, end, coarseStep) {
+		// Steps are added up, so the one that should land on end can fall short
+		// of it by their rounding. It is the same instant twice, as high the
+		// second time as the first, and the top just before it would be neither's.
+		if short := end.Sub(t); t.After(start) && short > 0 && short < edgeMargin {
+			continue
+		}
+
+		if err := ended(); err != nil {
+			return nil, fmt.Errorf("visibility: search stopped: %w", err)
+		}
+
+		alt, err := altAt(t)
+		if err != nil {
+			return nil, err
+		}
+
+		samples = append(samples, altitudeSample{t, alt})
+	}
+
+	return samples, nil
+}
+
+// refineTop finds, by Brent's method, the highest point between the neighbors
+// of samples[i], which is no lower than they are.
+func refineTop(altAt Evaluator, samples []altitudeSample, i int) (altitudeSample, error) {
+	bracket := Window{Start: samples[max(0, i-1)].t, End: samples[min(len(samples)-1, i+1)].t}
+
+	t, alt, err := DefaultSolver().FindExtremum(altAt, bracket, true)
+	if err != nil {
+		return altitudeSample{}, err
+	}
+
+	return altitudeSample{t, alt}, nil
+}
+
+// culminations returns, in order, every highest point altAt has between start
+// and end: each instant it is lower on both sides of. One within the solver's
+// tolerance of start or end may be that edge of a path that has no top there. It
+// stops once ended gives an error.
+func culminations(ended func() error, altAt Evaluator, start, end epoch.Time) ([]altitudeSample, error) {
+	samples, err := scanAltitude(ended, altAt, start, end)
+	if err != nil {
+		return nil, err
+	}
+
+	var tops []altitudeSample
+
+	for i, s := range samples {
+		if i > 0 && samples[i-1].alt > s.alt || i < len(samples)-1 && samples[i+1].alt >= s.alt {
+			continue
+		}
+
+		if err := ended(); err != nil {
+			return nil, fmt.Errorf("visibility: search stopped: %w", err)
+		}
+
+		top, err := refineTop(altAt, samples, i)
+		if err != nil {
+			return nil, err
+		}
+
+		tops = append(tops, top)
+	}
+
+	return tops, nil
+}
+
 // transitEstimate is TransitEstimate with the Context for each scan sample and
 // solver iteration supplied by ctxAt, for the reason visibleIntervals gives.
 // The altitude it returns is still read through a full Context at the refined
@@ -280,54 +383,14 @@ func transitEstimate(
 		return epoch.Time{}, angle.Deg(0), err
 	}
 
-	coarseStep := unit.Minutes(10)
+	altAt := altitudeOf(obj, ctxAt)
 
-	// Stage 1: coarse scan to locate the bracket [tLeft, tRight] around the peak.
-	type sample struct {
-		t   epoch.Time
-		alt float64
+	// Stage 1: coarse scan to locate the bracket around the peak.
+	samples, err := scanAltitude(ended, altAt, start, end)
+	if err != nil {
+		return epoch.Time{}, angle.Deg(0), err
 	}
 
-	samples := make([]sample, 0, int(end.Sub(start)/coarseStep)+2)
-
-	sampleAt := func(t epoch.Time) error {
-		pos, err := obj.ICRS(t)
-		if err != nil {
-			return fmt.Errorf("visibility: transit ICRS: %w", err)
-		}
-
-		aa, err := observedAltAz(obj, t, ctxAt(t), pos)
-		if err != nil {
-			return err
-		}
-
-		samples = append(samples, sample{t, aa.Alt().Degrees()})
-
-		return nil
-	}
-
-	for t := start; !t.After(end); t = t.Add(coarseStep) {
-		if err := ended(); err != nil {
-			return epoch.Time{}, angle.Deg(0), fmt.Errorf("visibility: search stopped: %w", err)
-		}
-
-		if err := sampleAt(t); err != nil {
-			return epoch.Time{}, angle.Deg(0), err
-		}
-	}
-
-	// The window's end, whenever the steps did not land on it. Until #540 a
-	// window that was not a whole number of steps never evaluated it, so a
-	// target still rising at the end — the common case for a window that
-	// closes at dawn — was reported at the last step before, up to 10 min
-	// early and 2.3° low. A window shorter than one step sampled only start.
-	if samples[len(samples)-1].t.Before(end) {
-		if err := sampleAt(end); err != nil {
-			return epoch.Time{}, angle.Deg(0), err
-		}
-	}
-
-	// Find index of maximum.
 	maxIdx := 0
 	for i, s := range samples {
 		if s.alt > samples[maxIdx].alt {
@@ -336,29 +399,12 @@ func transitEstimate(
 	}
 
 	// Stage 2: Brent's minimization on altitude within the surrounding bracket.
-	a := samples[max(0, maxIdx-1)].t
-	b := samples[min(len(samples)-1, maxIdx+1)].t
-
-	altAt := func(t epoch.Time) (float64, error) {
-		pos, err := obj.ICRS(t)
-		if err != nil {
-			return 0, fmt.Errorf("visibility: transit ICRS: %w", err)
-		}
-
-		aa, err := observedAltAz(obj, t, ctxAt(t), pos)
-		if err != nil {
-			return 0, fmt.Errorf("visibility: transit AltAz: %w", err)
-		}
-
-		return aa.Alt().Degrees(), nil
-	}
-
-	solver := DefaultSolver()
-
-	resTime, _, err := solver.FindExtremum(Evaluator(altAt), Window{Start: a, End: b}, true)
+	top, err := refineTop(altAt, samples, maxIdx)
 	if err != nil {
 		return epoch.Time{}, angle.Deg(0), err
 	}
+
+	resTime := top.t
 
 	fullAlt := func(t epoch.Time) (angle.Angle, error) {
 		pos, err := obj.ICRS(t)

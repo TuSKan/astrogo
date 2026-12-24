@@ -682,7 +682,9 @@ var maxObservableStep = unit.Minutes(15)
 // eliminating the ±step quantization error of pure grid search.
 //
 // The step must be positive and at most 15 minutes. Larger steps risk missing
-// short visibility windows entirely and will return an error. A window that
+// short visibility windows entirely and will return an error. What lasts less
+// than a step can fall between two samples at any step: an interval that holds is
+// then missed, and a break in one is not seen. A window that
 // ends before it starts is ErrReversedInterval, and one whose Start or End is
 // not a finite time is ErrNonFiniteInterval.
 //
@@ -936,7 +938,8 @@ func checkPlace(obj Observable, t epoch.Time, at *coord.Context) error {
 // found with. A [SkyDepth] places the Sun for itself, and a search's Sun is
 // interpolated, up to 0.007″ from there (see [coord.Context.SetTime]). So at the
 // very edge of a night the two can disagree that it is night, and a model of the
-// night has no answer. In a second the Sun moves a thousand times that.
+// night has no answer. A second further in, the Sun is lower by up to 15″, and by
+// 0.011″ at the pole, where it sets most slowly.
 var edgeMargin = unit.Seconds(1)
 
 // narrow returns the parts of windows, found by sampling [start, end], where

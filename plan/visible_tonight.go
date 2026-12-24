@@ -107,7 +107,8 @@ type VisibleWindow struct {
 	// not inside the interval searched: a circumpolar object never sets, and
 	// one already up at the start has no rise. An object that crosses the
 	// meridian more than once in a pass, as a circumpolar one does, has the
-	// crossing nearest PeakTime.
+	// crossing nearest PeakTime. One that is under that horizon at PeakTime, as
+	// a [WithMinAltitude] below it allows, is in no pass and has none of them.
 	RiseTime    epoch.Time
 	TransitTime epoch.Time
 	SetTime     epoch.Time
@@ -255,16 +256,24 @@ func WithConstraints(cs ...Constraint) VisibleOption {
 // WithCandidates searches among candidates that [GatherVisibleCandidates]
 // found earlier, instead of asking the catalogs again.
 //
-// The search ignores its bright sources, and candidates carry the choice of
-// [WithPlanetaryMoons] and [WithSmallBodyKernels] they were gathered with. They
-// answer for any window inside the one they were gathered for and any magnitude
-// limit no fainter; beyond either is [ErrCandidateEnvelope].
+// The search ignores its bright sources. It can have any window inside the one
+// the candidates were gathered for, with an hour to spare on either side, and any
+// magnitude limit no fainter. Beyond either is [ErrCandidateEnvelope].
+//
+// So one gathering over the night [NightOf] gives serves [VisibleTonight] for
+// that night, whichever instant of it each call is given. The edges found from
+// two instants differ, by a fraction of a second.
+//
+// The candidates carry the choice of [WithPlanetaryMoons] and
+// [WithSmallBodyKernels] they were gathered with. Asking for either in a search
+// among candidates gathered without it is ErrCandidateEnvelope too.
 func WithCandidates(candidates VisibleCandidates) VisibleOption {
 	return func(c *visibleConfig) { c.candidates = &candidates }
 }
 
-// WithStep overrides the sampling cadence ObservableWindows uses to find
-// horizon-clearing intervals. Default: 10 minutes.
+// WithStep overrides how often each object is looked at to find the intervals
+// it can be seen in. Default: 10 minutes, and 15 at most. An interval shorter
+// than the step can fall between two looks and be missed.
 func WithStep(d unit.Duration) VisibleOption {
 	return func(c *visibleConfig) { c.step = d }
 }
@@ -370,24 +379,38 @@ type bodyCandidate struct {
 // zero value holds nothing, and a search refuses it with
 // [ErrCandidateEnvelope].
 type VisibleCandidates struct {
-	window           Window
+	window           Window // what they were asked for: the caller's, widened by gatherMargin
 	targets          []resolve.Target
 	bodies           []bodyCandidate
 	moons            []moonCandidate
 	skipped          []skip
 	magLimit         float64
+	planetaryMoons   bool
 	smallBodyKernels bool
 	valid            bool
 }
 
-// covers returns an error unless every object a search over w down to magLimit
-// could find was asked for when vc was gathered.
-func (vc VisibleCandidates) covers(w Window, magLimit float64) error {
+// gatherMargin is how much further than the caller's window candidates are
+// gathered, at either end. A night's edges are found from the instant the caller
+// gives, and come out up to half a second apart from one instant of the night to
+// the next. A caller who gathers over a night has no other window to ask for.
+var gatherMargin = unit.Hours(1)
+
+// covers returns an error unless everything a search over w down to magLimit
+// with cfg could find was asked for when vc was gathered.
+func (vc VisibleCandidates) covers(w Window, magLimit float64, cfg visibleConfig) error {
+	at := func(t epoch.Time) string { return t.Format(time.RFC3339) }
+
 	switch {
 	case !vc.valid:
 		return fmt.Errorf("%w: none were gathered", ErrCandidateEnvelope)
 	case w.Start.Before(vc.window.Start) || w.End.After(vc.window.End):
-		return fmt.Errorf("%w: it reaches outside [%v, %v]", ErrCandidateEnvelope, vc.window.Start, vc.window.End)
+		return fmt.Errorf("%w: it is from %s to %s, and they are good from %s to %s", ErrCandidateEnvelope,
+			at(w.Start), at(w.End), at(vc.window.Start), at(vc.window.End))
+	case cfg.includeMoons && !vc.planetaryMoons:
+		return fmt.Errorf("%w: they were gathered without WithPlanetaryMoons", ErrCandidateEnvelope)
+	case cfg.forceSmallBodyKernels && !vc.smallBodyKernels:
+		return fmt.Errorf("%w: they were gathered without WithSmallBodyKernels", ErrCandidateEnvelope)
 	case magLimit <= vc.magLimit:
 		return nil
 	}
@@ -396,8 +419,9 @@ func (vc VisibleCandidates) covers(w Window, magLimit float64) error {
 }
 
 // GatherVisibleCandidates asks the catalogs, once, for everything a
-// [VisibleDuring] over w down to magLimit could find, from any site. Pass the
-// result to it with [WithCandidates]:
+// [VisibleDuring] over w down to magLimit could find, from any site. It asks for
+// an hour more at either end, so that the night [NightOf] gives can be searched
+// again from another instant of it. Pass the result to it with [WithCandidates]:
 //
 //	week, err := plan.GatherVisibleCandidates(ctx, w, sources, planets, 6)
 //	if err != nil && !errors.Is(err, plan.ErrIncomplete) {
@@ -430,6 +454,7 @@ func GatherVisibleCandidates(
 	}
 
 	cfg := newVisibleConfig(nil, opts)
+	w = Window{Start: w.Start.Add(-gatherMargin), End: w.End.Add(gatherMargin)}
 
 	var dropped skips
 
@@ -462,6 +487,7 @@ func gatherVisible(
 	vc := VisibleCandidates{
 		window:           w,
 		magLimit:         magLimit,
+		planetaryMoons:   cfg.includeMoons,
 		smallBodyKernels: cfg.forceSmallBodyKernels,
 		valid:            true,
 		targets:          gatherBrightTargets(ctx, brightSources, magLimit, ask, dropped),
@@ -537,8 +563,9 @@ func (s screen) passes(body MagnitudeComputer) (bool, error) {
 
 // VisibleDuring finds every known object brighter than magLimit that can be
 // seen from site at some point in w: twilight, a night, an afternoon, a week.
-// Each object comes with every interval it can be seen in, and the peak,
-// magnitude and rise and set of each.
+// Each object comes with the intervals it can be seen in, and the peak,
+// magnitude and rise and set of each. It is looked at every [WithStep], and an
+// interval between two looks can be missed.
 //
 // The objects are sorted by their best window ([VisibleObject.BestWindow]),
 // brightest first, then highest, then earliest, then by name.
@@ -585,9 +612,10 @@ func (s screen) passes(body MagnitudeComputer) (bool, error) {
 //
 // A source is asked for what is bright enough in the middle of w. Over a window
 // longer than a day it is asked about every day of it instead, but for a source
-// of fixed objects alone ([resolve.CapFixedObjects]), which is asked once. To
-// ask more than one question of the same nights, gather the candidates once with
-// [GatherVisibleCandidates].
+// of fixed objects alone ([resolve.CapFixedObjects]), which is asked once. A
+// source that gives an object another magnitude on another day is taken at the
+// brightest, for all of w. To ask more than one question of the same nights,
+// gather the candidates once with [GatherVisibleCandidates].
 //
 // # One row for each point of light
 //
@@ -652,7 +680,7 @@ func VisibleDuring(
 
 	if cfg.candidates != nil {
 		found = *cfg.candidates
-		if err := found.covers(w, magLimit); err != nil {
+		if err := found.covers(w, magLimit, cfg); err != nil {
 			return nil, fmt.Errorf("plan: visible objects: %w", err)
 		}
 
@@ -763,9 +791,10 @@ func logSearch(
 //
 // A source is asked about one date after another, never at once, so one that
 // keeps its answers can use them. What an earlier date already gave is kept
-// once, and so is what an earlier date already complained of. A source with
-// nothing to give but an error is not asked about the dates left: a service
-// that is down is not helped by thirty more requests.
+// once, at its brightest, and what an earlier date already complained of is
+// reported once. A source with nothing to give but an error is not asked about
+// the dates left: a service that is down is not helped by thirty more requests.
+// Nor is one asked for a caller who has given up.
 //
 // The sources' records then go through [catalog.Consolidate], so an object
 // two sources both carry is one target, SIMBAD's Alnilam with OpenNGC's
@@ -782,19 +811,19 @@ func gatherBrightTargets(
 		var records []catalog.Record
 
 		name := brightSourceName(src)
-		known, reported := map[string]bool{}, map[string]bool{}
+		known, reported := map[string]int{}, map[string]bool{}
 
 		at, limit := ask.at, ask.limit
 		if slices.Contains(src.Capabilities(), resolve.CapFixedObjects) {
 			at, limit = at[:1], magLimit
 		}
 
-		for _, t := range at {
+		for day := 0; day < len(at) && ctx.Err() == nil; day++ {
 			var failures []error
 
 			before, answered := len(records), false
 
-			iter := src.SearchBright(ctx, resolve.BrightRequest{MaxVMag: limit, At: t})
+			iter := src.SearchBright(ctx, resolve.BrightRequest{MaxVMag: limit, At: at[day]})
 			iter(func(tgt resolve.Target, err error) bool {
 				if err != nil {
 					// One bad row does not end the source, but the caller is told
@@ -807,15 +836,24 @@ func gatherBrightTargets(
 				answered = true
 
 				// A copy, since the record is the source's, which may keep it.
-				if key := sourceKey(tgt); key == "" || !known[key] {
+				i, seen := known[sourceKey(tgt)]
+
+				switch {
+				case !seen:
 					records = append(records, catalog.Record{Provider: name, Target: cloneTarget(tgt)})
+				case tgt.HasVMag && (!records[i].Target.HasVMag || tgt.VMag < records[i].Target.VMag):
+					records[i].Target = cloneTarget(tgt)
 				}
 
 				return true
 			})
 
-			for _, r := range records[before:] {
-				known[sourceKey(r.Target)] = true
+			// The first of two with one key in one answer is the one a later
+			// answer can better, since it is the one Consolidate keeps.
+			for i, r := range slices.Backward(records[before:]) {
+				if key := sourceKey(r.Target); key != "" {
+					known[key] = before + i
+				}
 			}
 
 			for _, err := range failures {
@@ -1395,7 +1433,16 @@ func (s *visibleSearch) evaluate(
 	}
 
 	for i := range placed.vo.Windows {
-		placed.vo.Windows[i].placeInPass(events)
+		w := &placed.vo.Windows[i]
+
+		up, err := isAboveHorizon(obj, s.site, w.PeakTime)
+		if err != nil {
+			return placedObject{}, false, fmt.Errorf("altitude at peak: %w", err)
+		}
+
+		if up {
+			w.placeInPass(events)
+		}
 	}
 
 	return placed, true, nil
@@ -1410,66 +1457,115 @@ type peakedWindow struct {
 
 // peaks finds when check's object is highest in each of windows. It is an
 // instant the constraints hold at: where they do not, the window is cut in two
-// there.
+// there, and so it is at every other top of the object's path in the window.
 //
 // A search sees only its samples, and nothing of a constraint that fails for
 // less than a step between two of them. At the top of an object's path that
 // would matter most. A star that passes near the zenith is above an
 // [AltitudeBand]'s top for minutes, and the best moment to look at it would be
-// one the band rules out.
+// one the band rules out. A circumpolar star does so once a day, in one window.
 //
 // ended stops it, with its error.
 func (s *visibleSearch) peaks(ended func() error, check *constraintCheck, windows []heldWindow) ([]peakedWindow, error) {
+	altAt := altitudeOf(asObject(check.obj), check.ctxAt)
+
 	var out []peakedWindow
 
-	// A window for each sample is as many as there could be, unless a
-	// constraint does not give the same answer twice.
-	cuts := int(s.window.Duration()/s.step) + 1
-
-	for len(windows) > 0 {
-		w := windows[0]
-		windows = windows[1:]
-
-		// The real maximum-altitude instant within the window — a genuine
-		// numerical optimum (Brent's method via TransitEstimate), not the crude
-		// window-midpoint approximation an earlier version of this function used.
-		// Unlike a transit, which can fall outside, every window has one.
-		peak, _, err := transitEstimate(ended, asObject(check.obj), s.site, check.ctxAt, w.first, w.last)
+	for _, w := range windows {
+		tops, err := culminations(ended, altAt, w.first, w.last)
 		if err != nil {
 			return nil, fmt.Errorf("transit estimate: %w", err)
 		}
 
-		if cuts > 0 && peak.Sub(w.first) > edgeMargin && w.last.Sub(peak) > edgeMargin {
-			ok, err := check.holds(peak)
-			if err != nil {
-				return nil, fmt.Errorf("constraints at the peak: %w", err)
+		// w is what no top has cut off yet, and best the highest point of it so
+		// far. Its edges count: an object can rise or set through all of it.
+		best, err := pointAt(altAt, w.first)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, top := range tops {
+			if err := ended(); err != nil {
+				return nil, fmt.Errorf("constraints at the peak: search stopped: %w", err)
 			}
 
-			if !ok {
-				before, after, err := w.cut(peak, s.step, check.holds)
+			if top.t.Before(w.first) {
+				continue
+			}
+
+			if top.t.Sub(w.first) > edgeMargin && w.last.Sub(top.t) > edgeMargin {
+				ok, err := check.holds(top.t)
 				if err != nil {
-					return nil, fmt.Errorf("constraints near the peak: %w", err)
+					return nil, fmt.Errorf("constraints at the peak: %w", err)
 				}
 
-				windows = append([]heldWindow{before, after}, windows...)
-				cuts--
+				if !ok {
+					before, after, err := w.cut(top.t, s.samplesAround(top.t), check.holds)
+					if err != nil {
+						return nil, fmt.Errorf("constraints near the peak: %w", err)
+					}
 
-				continue
+					if best, err = higher(altAt, best, before.last); err != nil {
+						return nil, err
+					}
+
+					out = append(out, peakedWindow{heldWindow: before, peak: best.t})
+
+					w = after
+					if best, err = pointAt(altAt, w.first); err != nil {
+						return nil, err
+					}
+
+					continue
+				}
+			}
+
+			if top.alt > best.alt {
+				best = top
 			}
 		}
 
-		out = append(out, peakedWindow{heldWindow: w, peak: peak})
+		if best, err = higher(altAt, best, w.last); err != nil {
+			return nil, err
+		}
+
+		out = append(out, peakedWindow{heldWindow: w, peak: best.t})
 	}
 
 	return out, nil
 }
 
+// pointAt is where altAt is at t.
+func pointAt(altAt Evaluator, t epoch.Time) (altitudeSample, error) {
+	alt, err := altAt(t)
+
+	return altitudeSample{t, alt}, err
+}
+
+// higher is best, or where altAt is at t when that is higher.
+func higher(altAt Evaluator, best altitudeSample, t epoch.Time) (altitudeSample, error) {
+	at, err := pointAt(altAt, t)
+	if err != nil || at.alt <= best.alt {
+		return best, err
+	}
+
+	return at, nil
+}
+
+// samplesAround returns the samples of the search on either side of t.
+func (s *visibleSearch) samplesAround(t epoch.Time) Window {
+	before := s.window.Start.Add(s.step * unit.Duration(math.Floor(float64(t.Sub(s.window.Start)/s.step))))
+
+	return Window{Start: before, End: before.Add(s.step)}
+}
+
 // cut returns the parts of w before and after the interval around at that holds
-// fails in. That interval is shorter than step, or a sample would have found it.
+// fails in. That interval is between two samples, or one would have found it, and
+// holds passes at both: at another instant near at it could be failing again.
 func (w heldWindow) cut(
-	at epoch.Time, step unit.Duration, holds func(epoch.Time) (bool, error),
+	at epoch.Time, samples Window, holds func(epoch.Time) (bool, error),
 ) (before, after heldWindow, err error) {
-	from, to := at.Add(-step), at.Add(step)
+	from, to := samples.Start, samples.End
 	if from.Before(w.first) {
 		from = w.first
 	}
@@ -1576,15 +1672,15 @@ func (s *visibleSearch) look(obj Observable, w peakedWindow) (vw VisibleWindow, 
 // placeInPass gives w the rise, transit and set of the pass over the site it
 // belongs to, from all the events of the interval searched.
 //
-// A pass ends when the object sets, so the sets divide the interval into
-// passes, and w is in the one its peak is in. A pass whose rise comes after w
-// ends has not begun: w is then the end of one that set before the interval
-// did begin, by the seconds between the geometric horizon and the refracted
-// one, or it is below the horizon altogether. None of those events are its
-// own.
+// The object is over the geometric horizon at w's peak, as it need not be: a
+// caller can look below it, and refraction lifts the end of one pass into an
+// interval that begins seconds after it. Such a window is in no pass, and none of
+// the events are its own.
 //
-// Nor is a transit before the rise. The object crosses the meridian every day,
-// and at a high latitude it can do so below the horizon, days before the pass.
+// A pass ends when the object sets, so the sets divide the interval into
+// passes, and w is in the one its peak is in. A transit before the rise is not of
+// that pass. The object crosses the meridian every day, and at a high latitude it
+// can do so below the horizon, days before.
 func (w *VisibleWindow) placeInPass(events []Event) {
 	var before, rise, transit, set epoch.Time
 
@@ -1610,10 +1706,6 @@ func (w *VisibleWindow) placeInPass(events []Event) {
 		if e.Kind == EventRise && inPass(e) {
 			rise = e.Time // the only one: a second would need a set between them
 		}
-	}
-
-	if !rise.IsZero() && rise.After(w.End) {
-		return
 	}
 
 	for _, e := range events {

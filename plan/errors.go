@@ -66,9 +66,10 @@ var (
 	// that is not 0 <= min <= max <= 1.
 	ErrInvalidIlluminationRange = errors.New("plan: illuminated fractions must be 0 <= min <= max <= 1")
 	// ErrCandidateEnvelope indicates [VisibleCandidates] that do not cover the
-	// search they were given to: a window that reaches outside the one they
-	// were gathered for, a fainter magnitude limit, or a zero value nothing
-	// was gathered into.
+	// search they were given to: a window that reaches more than an hour outside
+	// the one they were gathered for, a fainter magnitude limit, bodies or
+	// kernels they were gathered without, or a zero value nothing was gathered
+	// into.
 	ErrCandidateEnvelope = errors.New("plan: the gathered candidates do not cover this search")
 
 	// ErrNoCoordinates indicates a catalog target that resolves to no

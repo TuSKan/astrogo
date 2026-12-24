@@ -8,6 +8,7 @@ import (
 
 	eph "github.com/TuSKan/astrogo/ephemeris"
 	"github.com/TuSKan/astrogo/epoch"
+	"github.com/TuSKan/astrogo/vector"
 )
 
 // TestTargetIlluminationOfASatellite: a satellite is lit by its phase while
@@ -55,6 +56,79 @@ func TestTargetIlluminationOfASatellite(t *testing.T) {
 
 	if want := (1 + cosI) / 2; math.Abs(res.Value-want) > 1e-4 {
 		t.Errorf("in sunlight it is %.5f lit, want %.5f", res.Value, want)
+	}
+}
+
+// noMoon is the default ephemeris without the Moon.
+type noMoon struct{ eph.Provider }
+
+var errNoMoon = errors.New("noMoon: no Moon here")
+
+func (p noMoon) Locate(id eph.ID, t epoch.Time) (eph.State, error) {
+	if id == eph.Moon {
+		return eph.State{}, errNoMoon
+	}
+
+	return p.Provider.Locate(id, t) //nolint:wrapcheck // the provider's own answer
+}
+
+// TestTargetIlluminationReadsATargetWithoutAProviderFromItsOwn: a body that
+// brings no ephemeris is placed by the one the constraint was given.
+func TestTargetIlluminationReadsATargetWithoutAProviderFromItsOwn(t *testing.T) {
+	t.Parallel()
+
+	site := runSkySite(t)
+	at := runSkyStart()
+
+	c, err := NewTargetIllumination(0, 1, WithIlluminationProvider(noMoon{eph.Default()}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := c.Check(NewGenericBody("Moon", eph.Moon, nil), site, at); !errors.Is(err, errNoMoon) {
+		t.Errorf("a Moon with no provider: %v, want the constraint's own provider to be asked", err)
+	}
+
+	if res, err := c.Check(NewGenericBody("Moon", eph.Moon, eph.Default()), site, at); err != nil || !res.Pass {
+		t.Errorf("a Moon with one: %+v, %v; want a pass", res, err)
+	}
+}
+
+// ownBody is a caller's own body: it says where it is, and nothing else knows.
+type ownBody struct {
+	*Planet
+
+	at vector.Vec3
+}
+
+func (b ownBody) GeocentricVec(epoch.Time) (vector.Vec3, error) { return b.at, nil }
+
+// TestTargetIlluminationAsksABodyWhereItIs: a body of the caller's own is where
+// its GeocentricVec says, and not where a body with its ID would be. Halfway to
+// the Sun it is dark, and as far on the other side of us it is lit.
+func TestTargetIlluminationAsksABodyWhereItIs(t *testing.T) {
+	t.Parallel()
+
+	site := runSkySite(t)
+	at := runSkyStart()
+
+	sun, err := eph.At(eph.Default(), at).Geometric(eph.Sun, eph.Earth)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c, err := NewTargetIllumination(0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct{ along, want float64 }{{0.5, 0}, {-0.5, 1}} {
+		body := ownBody{NewVenus(eph.Default()), sun.Pos.MulScalar(tc.along)}
+
+		res, err := c.Check(body, site, at)
+		if err != nil || math.Abs(res.Value-tc.want) > 1e-4 {
+			t.Errorf("at %g of the way to the Sun: %+v, %v; want it %g lit", tc.along, res, err, tc.want)
+		}
 	}
 }
 

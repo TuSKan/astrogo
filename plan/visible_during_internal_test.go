@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TuSKan/astrogo/angle"
 	"github.com/TuSKan/astrogo/catalog/resolve"
@@ -132,7 +133,6 @@ func TestPlaceInPass(t *testing.T) {
 		{"a transit before the rise", []Event{ev(EventTransit, 23), ev(EventRise, 46)}, 46, 48, 48, [3]float64{46, -1, -1}},
 		{"a transit before the rise and one after", []Event{ev(EventTransit, 23), ev(EventRise, 46), ev(EventTransit, 70)}, 46, 46, 47, [3]float64{46, 70, -1}},
 		{"sets at its peak", []Event{ev(EventRise, 1), ev(EventSet, 4)}, 1, 4, 4, [3]float64{1, -1, 4}},
-		{"before the first rise", twoPasses, 0, 0, 0.01, [3]float64{-1, -1, -1}},
 		{"no events", nil, 0, 3, 6, [3]float64{-1, -1, -1}},
 	} {
 		w := VisibleWindow{Start: at(c.start), End: at(c.end), PeakTime: at(c.peak)}
@@ -368,6 +368,137 @@ func TestAnAltitudeBandHoldsBothItsEdges(t *testing.T) {
 
 	if res, err := band.CheckCtx(star, site, at, ctx); err != nil || !res.Pass {
 		t.Errorf("%+v and %v, want a pass", res, err)
+	}
+}
+
+// TestCulminationsFindsATopJustBeforeTheEnd: over a whole number of steps the
+// last one can fall short of the end by the rounding of the steps before it. The
+// two samples are then equally high, and a top minutes before them has to be
+// found all the same.
+func TestCulminationsFindsATopJustBeforeTheEnd(t *testing.T) {
+	t.Parallel()
+
+	for _, hour := range []int{0, 3, 6, 9, 12, 15, 18, 21} {
+		start := epoch.Date(2026, time.August, 1, hour, 0, 0, 0, time.UTC)
+
+		for _, hours := range []float64{1, 6, 12} {
+			end := start.Add(unit.Hours(hours))
+
+			for before := 20.0; before < 600; before += 20 {
+				top := end.Add(unit.Seconds(-before))
+
+				// About as a star culminates 65° up.
+				altAt := func(at epoch.Time) (float64, error) {
+					turned := at.Sub(top).Hours() * 15 * math.Pi / 180
+
+					return 65 - 44*turned*turned, nil
+				}
+
+				tops, err := culminations(neverEnds, altAt, start, end)
+				if err != nil || len(tops) != 1 || math.Abs(tops[0].t.Sub(top).Seconds()) > 5 {
+					t.Errorf("%g hours from %v, a top %g s before the end: %v and %v", hours, start, before, tops, err)
+				}
+			}
+		}
+	}
+}
+
+// TestAPeakIsWhereTheConstraintsHold: a star culminates behind a mast, with a
+// building a few minutes before it, each too narrow for a sample to see. The mast
+// is found, since the constraints are asked at the top. What is left before it
+// ends at the mast and not inside the building, where nothing may be seen.
+func TestAPeakIsWhereTheConstraintsHold(t *testing.T) {
+	t.Parallel()
+
+	site := runSkySite(t)
+	star := NewStar("S", angle.Deg(150), angle.Deg(20), WithStarMagnitude(1))
+
+	top, _, err := TransitEstimate(asObject(star), site, Window{Start: runSkyStart(), End: runSkyStart().Add(unit.Hours(12))})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	minutes := func(m float64) epoch.Time { return top.Add(unit.Minutes(m)) }
+
+	mast := Window{Start: minutes(-1), End: minutes(1)}
+	behind := func(w Window, t epoch.Time) bool { return t.After(w.Start) && t.Before(w.End) }
+
+	for name, building := range map[string]Window{
+		"a building before the mast": {Start: minutes(-11), End: minutes(-4)},
+		"a building after the mast":  {Start: minutes(9), End: minutes(17)},
+	} {
+		skyline := probe{holds: func(t epoch.Time) Result { return Result{Pass: !behind(building, t) && !behind(mast, t)} }}
+
+		// The samples are at -12, -2 and 8 minutes, and at 18.
+		w := Window{Start: minutes(-122), End: minutes(98)}
+
+		search, err := newVisibleSearch(site, w, eph.Default(), 6, newVisibleConfig(site, []VisibleOption{WithConstraints(skyline)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got := search.run(t.Context(), []visibleCandidate{{obj: star}}, &skips{})
+		if len(got) != 1 || len(got[0].vo.Windows) != 2 {
+			t.Fatalf("%s: %d objects, want one in two windows", name, len(got))
+		}
+
+		before, after := got[0].vo.Windows[0], got[0].vo.Windows[1]
+		if d := before.End.Sub(mast.Start).Seconds(); math.Abs(d) > 1 {
+			t.Errorf("%s: the first window ends %.1f s after the mast begins", name, d)
+		}
+
+		if d := after.Start.Sub(mast.End).Seconds(); math.Abs(d) > 1 {
+			t.Errorf("%s: the second window begins %.1f s after the mast ends", name, d)
+		}
+
+		for _, v := range got[0].vo.Windows {
+			if behind(building, v.PeakTime) || behind(mast, v.PeakTime) {
+				t.Errorf("%s: it peaks at %v, where it cannot be seen", name, v.PeakTime)
+			}
+		}
+	}
+}
+
+// TestAHorizonBandHoldsBothItsEdges: so does one of the one clearance a target
+// has over the terrain.
+func TestAHorizonBandHoldsBothItsEdges(t *testing.T) {
+	t.Parallel()
+
+	site := runSkySite(t)
+	at := runSkyStart()
+	star := NewStar("S", angle.Deg(150), angle.Deg(80))
+
+	ctx, err := siteContext(at, site)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	over, err := Horizon{}.CheckCtx(star, site, at, ctx)
+	if err != nil || !over.Pass {
+		t.Fatalf("precondition: %+v and %v, want a clearance", over, err)
+	}
+
+	for _, c := range []struct {
+		lo, hi float64
+		pass   bool
+	}{
+		// To a billionth of a degree: where a multiplication and a subtraction are
+		// one instruction, as on ARM64, the clearance is not this value to the bit.
+		{over.Value - 1e-9, over.Value + 1e-9, true},
+		{over.Value - 1, over.Value + 1e-9, true},
+		{over.Value - 1e-9, over.Value + 1, true},
+		{over.Value - 1, over.Value - 1e-9, false},
+		{over.Value + 1e-9, over.Value + 1, false},
+	} {
+		band, err := HorizonBand(angle.Deg(c.lo), angle.Deg(c.hi))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if res, err := band.CheckCtx(star, site, at, ctx); err != nil || res.Pass != c.pass {
+			t.Errorf("%.9f° over the terrain, in a band from %.9f° to %.9f°: %+v and %v, want pass %v",
+				over.Value, c.lo, c.hi, res, err, c.pass)
+		}
 	}
 }
 

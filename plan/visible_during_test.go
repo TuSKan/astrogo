@@ -18,7 +18,10 @@ import (
 	"github.com/TuSKan/astrogo/coord"
 	"github.com/TuSKan/astrogo/ephemeris"
 	"github.com/TuSKan/astrogo/epoch"
+	"github.com/TuSKan/astrogo/internal/remotetest"
+	"github.com/TuSKan/astrogo/internal/testutil"
 	"github.com/TuSKan/astrogo/plan"
+	"github.com/TuSKan/astrogo/remote"
 	"github.com/TuSKan/astrogo/unit"
 )
 
@@ -569,6 +572,156 @@ func testWindowsEndBelow(t *testing.T, top float64, constraints ...plan.Constrai
 	}
 }
 
+// TestVisibleDuringEndsAWindowAtEveryTop: a circumpolar star passes the zenith
+// once a day, all in one window. Each time is a top of its path, however little
+// lower than the highest of them, and none of them is in the band.
+func TestVisibleDuringEndsAWindowAtEveryTop(t *testing.T) {
+	t.Parallel()
+
+	const top, days = 89.5, 7
+
+	site := siteAtLat(t, 50)
+	star := starAt("s", 30, 49.9, 1)
+
+	// From here no sample falls in the first pass, so the window that rises to it
+	// is cut and not found cut.
+	w := hours(epoch.Date(2026, time.March, 20, 12, 4, 0, 0, time.UTC), 24*days)
+
+	band, err := plan.AltitudeBand(angle.Deg(2), angle.Deg(top))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := plan.VisibleDuring(t.Context(), site, w, stars(star), nil, 3, plan.WithConstraints(band))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	vo, ok := findByName(got, star.Name)
+	if !ok || len(vo.Windows) != days+1 {
+		t.Fatalf("listed: %v, with %d windows; want one before each of %d passes and one after the last", ok, len(vo.Windows), days)
+	}
+
+	for i, v := range vo.Windows {
+		if v.PeakAltitude.Degrees() > top+1e-5 || v.PeakTime.Before(v.Start) || v.PeakTime.After(v.End) {
+			t.Errorf("[%v, %v] peaks at %v, %.4f° up; want an instant of it no higher than the band", v.Start, v.End, v.PeakTime, v.PeakAltitude.Degrees())
+		}
+
+		// Each is highest where it meets the top of the band.
+		if v.PeakAltitude.Degrees() < top-1e-3 {
+			t.Errorf("[%v, %v] peaks %.4f° up, want the top of the band", v.Start, v.End, v.PeakAltitude.Degrees())
+		}
+
+		for at := v.Start.Add(unit.Seconds(1)); at.Before(v.End); at = at.Add(unit.Minutes(2)) {
+			if alt := altitudeAt(t, site, star, at); alt > top {
+				t.Errorf("[%v, %v] holds %v, %.4f° up", v.Start, v.End, at, alt)
+
+				break
+			}
+		}
+
+		if i == 0 {
+			continue
+		}
+
+		// The angle it turns through above the top is the same every day.
+		if gap := v.Start.Sub(vo.Windows[i-1].End).Minutes(); gap < 1 || gap > 10 {
+			t.Errorf("%.2f minutes pass between windows %d and %d", gap, i, i+1)
+		}
+	}
+}
+
+// TestVisibleDuringPeaksAtAnEdge: an object that rises all through the window is
+// highest at its end, and one that sets at its start: there, and not a second
+// inside it.
+func TestVisibleDuringPeaksAtAnEdge(t *testing.T) {
+	t.Parallel()
+
+	site := siteAtLat(t, 45)
+	star := starAt("s", 30, 20, 1)
+	day := hours(epoch.Date(2026, time.August, 1, 12, 0, 0, 0, time.UTC), 24)
+
+	peak := func(w plan.Window) epoch.Time {
+		got, err := plan.VisibleDuring(t.Context(), site, w, stars(star), nil, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		vo, ok := findByName(got, star.Name)
+		if !ok {
+			t.Fatalf("from %v to %v it is not listed", w.Start, w.End)
+		}
+
+		best, _ := vo.BestWindow()
+
+		return best.PeakTime
+	}
+
+	top := peak(day)
+
+	for _, w := range []plan.Window{hours(top.Add(unit.Hours(-4)), 2.03), hours(top.Add(unit.Hours(-3)), 0.1)} {
+		if got := peak(w); got != w.End {
+			t.Errorf("rising from %v to %v it peaks at %v, want the end", w.Start, w.End, got)
+		}
+	}
+
+	for _, w := range []plan.Window{hours(top.Add(unit.Hours(2)), 2.03), hours(top.Add(unit.Hours(3)), 0.1)} {
+		if got := peak(w); got != w.Start {
+			t.Errorf("setting from %v to %v it peaks at %v, want the start", w.Start, w.End, got)
+		}
+	}
+
+	// And a top less than a step inside an edge is a top still.
+	for _, w := range []plan.Window{hours(top.Add(unit.Minutes(-3)), 2.03), hours(top.Add(unit.Minutes(-125)), 128./60)} {
+		if got := peak(w); math.Abs(got.Sub(top).Seconds()) > 5 {
+			t.Errorf("from %v to %v it peaks at %v, want %v", w.Start, w.End, got, top)
+		}
+	}
+}
+
+// TestVisibleDuringGivesNoPassToWhatIsNotUp: a search can look below the
+// horizon. What it finds there crosses the meridian every day, and is in no pass
+// over the site, however long the search and whether or not there is one later.
+func TestVisibleDuringGivesNoPassToWhatIsNotUp(t *testing.T) {
+	t.Parallel()
+
+	site := siteAtLat(t, 45)
+	start := epoch.Date(2026, time.August, 1, 12, 0, 0, 0, time.UTC)
+	down, up := starAt("down", 30, -60, 1), starAt("up", 30, 10, 1)
+
+	for _, days := range []float64{1, 12} {
+		got, err := plan.VisibleDuring(t.Context(), site, hours(start, 24*days), stars(down, up), nil, 9,
+			plan.WithMinAltitude(angle.Deg(-40)))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		vo, ok := findByName(got, down.Name)
+		if !ok {
+			t.Fatalf("over %g days the star under the horizon is not listed", days)
+		}
+
+		for _, v := range vo.Windows {
+			if v.PeakAltitude.Degrees() > -10 {
+				t.Fatalf("precondition: it is %.1f° up", v.PeakAltitude.Degrees())
+			}
+
+			if !v.RiseTime.IsZero() || !v.TransitTime.IsZero() || !v.SetTime.IsZero() {
+				t.Errorf("over %g days, under the horizon: rise %v, transit %v, set %v; want none", days, v.RiseTime, v.TransitTime, v.SetTime)
+			}
+		}
+
+		// The same search gives a star that does rise all three.
+		if vo, ok = findByName(got, up.Name); !ok {
+			t.Fatalf("over %g days the star that rises is not listed", days)
+		}
+
+		if v, _ := vo.BestWindow(); v.TransitTime.IsZero() || v.RiseTime.IsZero() && v.SetTime.IsZero() {
+			t.Errorf("over %g days, a star that is up: rise %v, transit %v, set %v", days, v.RiseTime, v.TransitTime, v.SetTime)
+		}
+	}
+}
+
 // TestVisibleDuringAddsConstraints: a second WithConstraints adds to the first.
 func TestVisibleDuringAddsConstraints(t *testing.T) {
 	t.Parallel()
@@ -829,15 +982,27 @@ func TestVisibleDuringAsksASourceOnceADay(t *testing.T) {
 		t.Errorf("60 hours were asked about at %v to magnitude %g, want %v to 3", asked, long.limit, want)
 	}
 
-	// Candidates have to do for a search of any part of the day.
+	// Candidates have to do for a search of any part of the day, and an hour more.
 	kept := &countingBrightSource{}
 	if _, err := plan.GatherVisibleCandidates(t.Context(), hours(start, 24), []resolve.BrightObjectSearcher{kept}, nil, 2); err != nil {
 		t.Fatalf("GatherVisibleCandidates over a day: %v", err)
 	}
 
-	want = []epoch.Time{start, start.Add(unit.Hours(24))}
+	early := start.Add(unit.Hours(-1))
+
+	want = []epoch.Time{early, early.Add(unit.Days(1)), start.Add(unit.Hours(24)).Add(unit.Hours(1))}
 	if asked := kept.asked(); !slices.Equal(asked, want) || kept.limit != 3 {
 		t.Errorf("a day's candidates were asked about at %v to magnitude %g, want %v to 3", asked, kept.limit, want)
+	}
+
+	kept = &countingBrightSource{}
+	if _, err := plan.GatherVisibleCandidates(t.Context(), hours(start, 6), []resolve.BrightObjectSearcher{kept}, nil, 2); err != nil {
+		t.Fatalf("GatherVisibleCandidates over six hours: %v", err)
+	}
+
+	want = []epoch.Time{early, start.Add(unit.Hours(6)).Add(unit.Hours(1))}
+	if asked := kept.asked(); !slices.Equal(asked, want) || kept.limit != 3 {
+		t.Errorf("six hours' candidates were asked about at %v to magnitude %g, want %v to 3", asked, kept.limit, want)
 	}
 
 	for _, name := range []string{"Sirius", "Vega"} {
@@ -881,6 +1046,82 @@ func TestVisibleDuringAsksForFixedObjectsOnce(t *testing.T) {
 		if _, ok := findByName(got, "Sirius"); !ok {
 			t.Error("Sirius is not listed")
 		}
+	}
+}
+
+// TestVisibleDuringTakesTheBrightestRecord: a source can give a nova as too
+// faint on the first day and bright on the third. It is one object, and one that
+// can be seen.
+func TestVisibleDuringTakesTheBrightestRecord(t *testing.T) {
+	t.Parallel()
+
+	start := epoch.Date(2026, time.August, 1, 15, 0, 0, 0, time.UTC)
+
+	unseen := math.Inf(1)
+
+	for name, mags := range map[string][]float64{
+		"brightens": {6.5, 6.5, 2}, "fades": {2, 6.5, 6.5}, "flares": {6.5, 2, 6.5},
+		"appears and brightens": {unseen, 6.5, 2},
+	} {
+		src := &countingBrightSource{targets: func(at epoch.Time) []resolve.Target {
+			day := int(math.Round(at.Sub(start).Days()))
+			nova := vega
+			nova.VMag = mags[min(day, len(mags)-1)]
+
+			// The same star with no magnitude on it is not a brighter one.
+			bare := nova
+			bare.VMag, bare.HasVMag = 0, false
+
+			if nova.VMag == unseen {
+				return []resolve.Target{sirius}
+			}
+
+			return []resolve.Target{sirius, nova, bare}[:2+day%2]
+		}}
+
+		got, err := plan.VisibleDuring(t.Context(), quintaCalixtoSite(t), hours(start, 72), []resolve.BrightObjectSearcher{src}, nil, 6)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		vo, ok := findByName(got, vega.Name)
+		if !ok {
+			t.Errorf("%s: it is not listed", name)
+
+			continue
+		}
+
+		if vo.Target.VMag != 2 {
+			t.Errorf("%s: it is listed at magnitude %g, want 2", name, vo.Target.VMag)
+		}
+
+		if _, ok := findByName(got, sirius.Name); !ok {
+			t.Errorf("%s: Sirius, which the source gives every day, is not listed", name)
+		}
+	}
+}
+
+// TestVisibleDuringStopsAskingOnceItIsStopped: a source need not look at the
+// context. One that does not is asked about the day it was on, and no other.
+func TestVisibleDuringStopsAskingOnceItIsStopped(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	src := &countingBrightSource{targets: func(epoch.Time) []resolve.Target {
+		cancel()
+
+		return []resolve.Target{vega}
+	}}
+
+	w := hours(epoch.Date(2026, time.August, 1, 15, 0, 0, 0, time.UTC), 24*30)
+
+	got, err := plan.VisibleDuring(ctx, quintaCalixtoSite(t), w, []resolve.BrightObjectSearcher{src}, nil, 2)
+	if !errors.Is(err, context.Canceled) || got != nil {
+		t.Errorf("%d objects and %v, want none and context.Canceled", len(got), err)
+	}
+
+	if n := len(src.asked()); n != 1 {
+		t.Errorf("the source was asked %d times, want once", n)
 	}
 }
 
@@ -949,8 +1190,8 @@ func TestVisibleDuringStopsAskingASourceThatIsDown(t *testing.T) {
 		t.Fatalf("GatherVisibleCandidates: %v, want ErrIncomplete and the source's error", err)
 	}
 
-	if a, b := len(down.asked()), len(ragged.asked()); a != 1 || b != 5 {
-		t.Errorf("the source that is down was asked %d times and the other %d, want 1 and 5", a, b)
+	if a, b := len(down.asked()), len(ragged.asked()); a != 1 || b != 6 {
+		t.Errorf("the source that is down was asked %d times and the other %d, want 1 and 6", a, b)
 	}
 
 	if joined := errorCount(err, errSourceUnreachable); joined != 2 {
@@ -1255,6 +1496,99 @@ func (noPlanets) Locate(ephemeris.ID, epoch.Time) (ephemeris.State, error) {
 	return ephemeris.State{}, errNoPlanets
 }
 
+// TestCandidatesOfANightServeItFromAnyInstant: the edges of a night are found
+// from the instant the caller gives, and differ by a fraction of a second from
+// one to the next. What was gathered over the night found from one instant has to
+// do for the night found from any other.
+func TestCandidatesOfANightServeItFromAnyInstant(t *testing.T) {
+	t.Parallel()
+
+	for _, lat := range []float64{-22, 45} {
+		t.Run(fmt.Sprintf("%g", lat), func(t *testing.T) {
+			t.Parallel()
+
+			site := siteAtLat(t, lat)
+			noon := epoch.Date(2026, time.August, 1, 12, 0, 0, 0, time.UTC)
+
+			dark, err := plan.NightOf(site, noon, nil, plan.AstronomicalTwilight)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			night := plan.Window{Start: dark.Dusk, End: dark.Dawn}
+
+			vc, err := plan.GatherVisibleCandidates(t.Context(), night, stars(sirius, vega, polaris), nil, 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			moved := 0
+
+			// Every instant whose night reaches past the first one would do, and
+			// the first few are enough.
+			for i := 0; i < 60 && moved < 4; i++ {
+				at := noon.Add(unit.Minutes(23 * float64(i)))
+
+				other, err := plan.NightOf(site, at, nil, plan.AstronomicalTwilight)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if math.Abs(other.Dusk.Sub(night.Start).Hours()) > 1 {
+					break // the next night
+				}
+
+				if !other.Dusk.Before(night.Start) && !other.Dawn.After(night.End) {
+					continue
+				}
+
+				moved++
+
+				got, err := plan.VisibleTonight(t.Context(), site, at, nil, nil, 3, plan.WithCandidates(vc))
+				if err != nil {
+					t.Errorf("from %v: %v", at, err)
+
+					continue
+				}
+
+				want, err := plan.VisibleTonight(t.Context(), site, at, stars(sirius, vega, polaris), nil, 3)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if len(want) == 0 || !reflect.DeepEqual(got, want) {
+					t.Errorf("from %v: %d objects among the candidates and %d without, or they differ", at, len(got), len(want))
+				}
+			}
+
+			if moved == 0 {
+				t.Error("precondition: no other instant gives a night that reaches past the first one")
+			}
+		})
+	}
+}
+
+// TestCandidatesGatheredWithMoonsServeASearchForThem, with every moon's kernel
+// refused: they are gigabytes, and that they are missing is reported and is no
+// reason to refuse the rest.
+func TestCandidatesGatheredWithMoonsServeASearchForThem(t *testing.T) {
+	t.Cleanup(remote.Capture(remote.NAIFSPK).Restore)
+	remotetest.RefuseDownloads(t, remote.NAIFSPK)
+	remote.SetDataDir(testutil.FileURL(t, t.TempDir()))
+
+	w := hours(testNight, 12)
+
+	moons, err := plan.GatherVisibleCandidates(t.Context(), w, stars(sirius), nil, 3, plan.WithPlanetaryMoons())
+	if !errors.Is(err, plan.ErrIncomplete) {
+		t.Fatalf("GatherVisibleCandidates with moons: %v, want the refused kernels", err)
+	}
+
+	got, err := plan.VisibleDuring(t.Context(), quintaCalixtoSite(t), w, nil, nil, 3, plan.WithPlanetaryMoons(), plan.WithCandidates(moons))
+	if _, ok := findByName(got, sirius.Name); !ok || !errors.Is(err, plan.ErrIncomplete) {
+		t.Errorf("Sirius listed: %v, %v; want it listed, and the kernels reported", ok, err)
+	}
+}
+
 // TestVisibleDuringRefusesCandidatesThatDoNotCoverIt: a search that could find
 // something the candidates were never asked for is refused, not answered short.
 func TestVisibleDuringRefusesCandidatesThatDoNotCoverIt(t *testing.T) {
@@ -1268,30 +1602,51 @@ func TestVisibleDuringRefusesCandidatesThatDoNotCoverIt(t *testing.T) {
 		t.Fatalf("GatherVisibleCandidates: %v", err)
 	}
 
-	second := unit.Seconds(1)
+	kernels, err := plan.GatherVisibleCandidates(t.Context(), w, stars(sirius), nil, 3, plan.WithSmallBodyKernels())
+	if err != nil {
+		t.Fatalf("GatherVisibleCandidates with kernels: %v", err)
+	}
+
+	hour, second := unit.Hours(1), unit.Seconds(1)
 
 	for _, c := range []struct {
 		name  string
 		vc    plan.VisibleCandidates
 		w     plan.Window
 		limit float64
+		opts  []plan.VisibleOption
 		ok    bool
 	}{
-		{"the same window and limit", vc, w, 3, true},
-		{"a window inside, a brighter limit", vc, plan.Window{Start: w.Start.Add(second), End: w.End.Add(-second)}, 1, true},
-		{"nothing gathered", plan.VisibleCandidates{}, w, 3, false},
-		{"a fainter limit", vc, w, 3.01, false},
-		{"a limit that is not a number", vc, w, math.NaN(), false},
-		{"an earlier start", vc, plan.Window{Start: w.Start.Add(-second), End: w.End}, 3, false},
-		{"a later end", vc, plan.Window{Start: w.Start, End: w.End.Add(second)}, 3, false},
+		{"the same window and limit", vc, w, 3, nil, true},
+		{"a window inside, a brighter limit", vc, plan.Window{Start: w.Start.Add(second), End: w.End.Add(-second)}, 1, nil, true},
+		{"an hour more", vc, plan.Window{Start: w.Start.Add(-hour), End: w.End.Add(hour)}, 3, nil, true},
+		{"nothing gathered", plan.VisibleCandidates{}, w, 3, nil, false},
+		{"a fainter limit", vc, w, 3.01, nil, false},
+		{"a limit that is not a number", vc, w, math.NaN(), nil, false},
+		{"an earlier start", vc, plan.Window{Start: w.Start.Add(-hour - second), End: w.End}, 3, nil, false},
+		{"a later end", vc, plan.Window{Start: w.Start, End: w.End.Add(hour + second)}, 3, nil, false},
+		{"moons nobody asked for", vc, w, 3, []plan.VisibleOption{plan.WithPlanetaryMoons()}, false},
+		{"kernels nobody asked for", vc, w, 3, []plan.VisibleOption{plan.WithSmallBodyKernels()}, false},
+		{"the kernels asked for", kernels, w, 3, []plan.VisibleOption{plan.WithSmallBodyKernels()}, true},
+		{"no word on the kernels asked for", kernels, w, 3, nil, true},
 	} {
-		got, err := plan.VisibleDuring(t.Context(), site, c.w, nil, nil, c.limit, plan.WithCandidates(c.vc))
+		got, err := plan.VisibleDuring(t.Context(), site, c.w, nil, nil, c.limit, append(c.opts, plan.WithCandidates(c.vc))...)
 
 		switch {
 		case c.ok && err != nil:
 			t.Errorf("%s: %v", c.name, err)
 		case !c.ok && (!errors.Is(err, plan.ErrCandidateEnvelope) || got != nil):
 			t.Errorf("%s: %d objects and %v, want none and ErrCandidateEnvelope", c.name, len(got), err)
+		}
+	}
+
+	// Both windows are in the error, to the second they differ by.
+	late := plan.Window{Start: w.Start, End: w.End.Add(hour + second)}
+
+	_, err = plan.VisibleDuring(t.Context(), site, late, nil, nil, 3, plan.WithCandidates(vc))
+	for _, at := range []epoch.Time{late.Start, late.End, w.Start.Add(-hour), w.End.Add(hour)} {
+		if s := at.Format(time.RFC3339); err == nil || !strings.Contains(err.Error(), s) {
+			t.Errorf("the error is %v, want it to give %s", err, s)
 		}
 	}
 
