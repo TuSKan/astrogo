@@ -53,12 +53,17 @@ func TestGatherPlanetaryMoonsSkipsWhenDownloadsAreRefused(t *testing.T) {
 
 	at := []epoch.Time{epoch.Date(2026, time.August, 1, 0, 0, 0, 0, time.UTC)}
 
+	// An untagged build is offline, and refuses before the policy is asked.
+	refused := func(err error) bool {
+		return errors.Is(err, remote.ErrOffline) || errors.Is(err, remote.ErrDownloadDenied)
+	}
+
 	var gathering skips
 	if moons := gatherPlanetaryMoons(context.Background(), screen{at, 30}, &gathering); len(moons) != 0 {
 		t.Errorf("expected no candidates with downloads refused, got %d", len(moons))
 	}
 
-	if err := gathering.err(); !errors.Is(err, ErrIncomplete) || !errors.Is(err, remote.ErrOffline) {
+	if err := gathering.err(); !errors.Is(err, ErrIncomplete) || !refused(err) {
 		t.Errorf("gathering recorded %v, want ErrIncomplete and the refusal", err)
 	}
 
@@ -73,7 +78,7 @@ func TestGatherPlanetaryMoonsSkipsWhenDownloadsAreRefused(t *testing.T) {
 		t.Errorf("opened %d moons and %d kernels with downloads refused, want none", len(candidates), len(providers))
 	}
 
-	if err := opening.err(); !errors.Is(err, remote.ErrOffline) {
+	if err := opening.err(); !refused(err) {
 		t.Errorf("opening recorded %v, want the refusal", err)
 	}
 }
