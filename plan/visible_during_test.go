@@ -594,41 +594,45 @@ func TestVisibleDuringEndsAWindowAtEveryTop(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := plan.VisibleDuring(t.Context(), site, w, stars(star), nil, 3, plan.WithConstraints(band))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	vo, ok := findByName(got, star.Name)
-	if !ok || len(vo.Windows) != days+1 {
-		t.Fatalf("listed: %v, with %d windows; want one before each of %d passes and one after the last", ok, len(vo.Windows), days)
-	}
-
-	for i, v := range vo.Windows {
-		if v.PeakAltitude.Degrees() > top+1e-5 || v.PeakTime.Before(v.Start) || v.PeakTime.After(v.End) {
-			t.Errorf("[%v, %v] peaks at %v, %.4f° up; want an instant of it no higher than the band", v.Start, v.End, v.PeakTime, v.PeakAltitude.Degrees())
+	// At fifteen minutes a pass can fall whole between two samples, and at ten
+	// each has one near its top.
+	for _, step := range []unit.Duration{unit.Minutes(10), unit.Minutes(15)} {
+		got, err := plan.VisibleDuring(t.Context(), site, w, stars(star), nil, 3, plan.WithConstraints(band), plan.WithStep(step))
+		if err != nil {
+			t.Fatal(err)
 		}
 
-		// Each is highest where it meets the top of the band.
-		if v.PeakAltitude.Degrees() < top-1e-3 {
-			t.Errorf("[%v, %v] peaks %.4f° up, want the top of the band", v.Start, v.End, v.PeakAltitude.Degrees())
+		vo, ok := findByName(got, star.Name)
+		if !ok || len(vo.Windows) != days+1 {
+			t.Fatalf("listed: %v, with %d windows; want one before each of %d passes and one after the last", ok, len(vo.Windows), days)
 		}
 
-		for at := v.Start.Add(unit.Seconds(1)); at.Before(v.End); at = at.Add(unit.Minutes(2)) {
-			if alt := altitudeAt(t, site, star, at); alt > top {
-				t.Errorf("[%v, %v] holds %v, %.4f° up", v.Start, v.End, at, alt)
-
-				break
+		for i, v := range vo.Windows {
+			if v.PeakAltitude.Degrees() > top+1e-5 || v.PeakTime.Before(v.Start) || v.PeakTime.After(v.End) {
+				t.Errorf("[%v, %v] peaks at %v, %.4f° up; want an instant of it no higher than the band", v.Start, v.End, v.PeakTime, v.PeakAltitude.Degrees())
 			}
-		}
 
-		if i == 0 {
-			continue
-		}
+			// Each is highest where it meets the top of the band.
+			if v.PeakAltitude.Degrees() < top-1e-3 {
+				t.Errorf("[%v, %v] peaks %.4f° up, want the top of the band", v.Start, v.End, v.PeakAltitude.Degrees())
+			}
 
-		// The angle it turns through above the top is the same every day.
-		if gap := v.Start.Sub(vo.Windows[i-1].End).Minutes(); gap < 1 || gap > 10 {
-			t.Errorf("%.2f minutes pass between windows %d and %d", gap, i, i+1)
+			for at := v.Start.Add(unit.Seconds(1)); at.Before(v.End); at = at.Add(unit.Minutes(2)) {
+				if alt := altitudeAt(t, site, star, at); alt > top {
+					t.Errorf("[%v, %v] holds %v, %.4f° up", v.Start, v.End, at, alt)
+
+					break
+				}
+			}
+
+			if i == 0 {
+				continue
+			}
+
+			// The angle it turns through above the top is the same every day.
+			if gap := v.Start.Sub(vo.Windows[i-1].End).Minutes(); gap < 1 || gap > 10 {
+				t.Errorf("%.2f minutes pass between windows %d and %d", gap, i, i+1)
+			}
 		}
 	}
 }
@@ -1471,6 +1475,50 @@ func TestGatherVisibleCandidatesHoldsForEveryPartOfADay(t *testing.T) {
 	}
 }
 
+// endingPlanets is a provider whose data end at last.
+type endingPlanets struct {
+	ephemeris.Provider
+
+	last epoch.Time
+}
+
+var errNoData = errors.New("no data after the end")
+
+func (p endingPlanets) Locate(id ephemeris.ID, t epoch.Time) (ephemeris.State, error) {
+	if t.After(p.last) {
+		return ephemeris.State{}, errNoData
+	}
+
+	return p.Provider.Locate(id, t) //nolint:wrapcheck // the provider's own answer
+}
+
+// TestGatherVisibleCandidatesNeedsNoDataPastTheWindow: a provider with data for
+// all of the caller's window has all that a search of it needs. The hour that is
+// gathered beyond it is not to be reported as missing.
+func TestGatherVisibleCandidatesNeedsNoDataPastTheWindow(t *testing.T) {
+	t.Parallel()
+
+	w := hours(testNight, 12)
+	planets := endingPlanets{ephemeris.Default(), w.End.Add(unit.Seconds(1))}
+
+	// Uranus and Neptune are fainter than this, so they are judged at every
+	// instant there is.
+	vc, err := plan.GatherVisibleCandidates(t.Context(), w, stars(sirius), planets, 1)
+	if err != nil {
+		t.Fatalf("GatherVisibleCandidates: %v", err)
+	}
+
+	alone, err := plan.VisibleDuring(t.Context(), quintaCalixtoSite(t), w, stars(sirius), planets, 1)
+	if err != nil || len(alone) == 0 {
+		t.Fatalf("precondition: a search of its own gives %d objects and %v", len(alone), err)
+	}
+
+	among, err := plan.VisibleDuring(t.Context(), quintaCalixtoSite(t), w, nil, planets, 1, plan.WithCandidates(vc))
+	if err != nil || !reflect.DeepEqual(among, alone) {
+		t.Errorf("%d objects among the candidates and %d alone, or they differ, and %v", len(among), len(alone), err)
+	}
+}
+
 // countingPlanets counts what a search asks its planet provider.
 type countingPlanets struct {
 	ephemeris.Provider
@@ -1712,6 +1760,15 @@ func TestVisibleDuringRefusesCandidatesThatDoNotCoverIt(t *testing.T) {
 		if s := at.Format(time.RFC3339); err == nil || !strings.Contains(err.Error(), s) {
 			t.Errorf("the error is %v, want it to give %s", err, s)
 		}
+	}
+
+	// To the second these are the same window, so the error says how far apart
+	// they are.
+	late.End = w.End.Add(hour + unit.Seconds(0.25))
+
+	_, err = plan.VisibleDuring(t.Context(), site, late, nil, nil, 3, plan.WithCandidates(vc))
+	if err == nil || !strings.Contains(err.Error(), ", 0.25 s beyond the ") {
+		t.Errorf("the error is %v, want it to give the 0.25 s", err)
 	}
 
 	// The zero value's window is the zero one, which a caller did not ask for

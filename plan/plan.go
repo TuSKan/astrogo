@@ -220,6 +220,8 @@ func isObservableCtx(
 		return Evaluation{}, ErrNilTarget
 	case site == nil:
 		return Evaluation{}, ErrNilSite
+	case slices.ContainsFunc(constraints, isNil):
+		return Evaluation{}, ErrNilConstraint
 	}
 
 	pos, err := obj.Position(t)
@@ -913,7 +915,7 @@ func (c *constraintCheck) windows(
 
 	for _, cs := range [][]Constraint{c.cheap, c.costly} {
 		if err := checkSetup(cs); err != nil {
-			return nil, fmt.Errorf("plan: %w", err)
+			return nil, err
 		}
 	}
 

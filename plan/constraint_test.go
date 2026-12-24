@@ -629,6 +629,13 @@ func TestAConstraintSetUpWrongIsFoundAtOnce(t *testing.T) {
 
 				return err
 			},
+			// The next transit is five days after the window.
+			"ObserveTransits": func() error {
+				e := TransitEphemeris{Epoch: w.End.TDB().Add(unit.Days(5)), Period: unit.Days(20), Duration: unit.Hours(2)}
+				_, err := ObserveTransits(e, star, site, w, TransitWindow{}, nil, never, c)
+
+				return err
+			},
 			"a planner's schedule": func() error { return schedule(&GreedyStrategy{}, c, never) },
 			"a block's schedule":   func() error { return schedule(&PriorityStrategy{}, never, c) },
 			"a caller's own base": func() error {

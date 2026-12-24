@@ -500,6 +500,27 @@ func TestAHorizonBandHoldsBothItsEdges(t *testing.T) {
 				over.Value, c.lo, c.hi, res, err, c.pass)
 		}
 	}
+
+	// Over a level horizon nothing is subtracted, and the clearance is the
+	// altitude to the bit. A band that ends there still holds it.
+	level, err := NewSite("level", site.Latitude(), site.Longitude(), site.Height())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	aa, err := skyAltAzCtx(star, at, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	band, err := HorizonBand(angle.Zero(), aa.Alt())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if res, err := band.CheckCtx(star, level, at, ctx); err != nil || !res.Pass || res.Value != aa.Alt().Degrees() {
+		t.Errorf("at the very top of a band to %v: %+v and %v, want a pass", aa.Alt(), res, err)
+	}
 }
 
 // lostStar is a star nobody can place.

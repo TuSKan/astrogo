@@ -61,16 +61,18 @@ func (vo VisibleObject) BestWindow() (VisibleWindow, bool) {
 // VisibleWindow is one interval an object can be seen in, and what it looks
 // like then.
 type VisibleWindow struct {
-	// Window is the interval, over which every constraint holds.
+	// Window is the interval, over which every constraint holds wherever the
+	// search looked. A break shorter than the step can be missed (see WithStep).
 	Window
 
 	// PeakTime is when the object is highest within the window, the best
-	// moment of it to look: the numerical optimum TransitEstimate finds, or an
-	// edge of the window for an object still rising or already setting. For a
-	// star that crosses the meridian inside the window it is TransitTime to
-	// about a second. A body whose declination is changing, the Moon above all,
-	// is highest some minutes before or after it, and near a pole it can be
-	// hours.
+	// moment of it to look: the top of its path, or an edge of the window for an
+	// object still rising or already setting. In a window of several days it is
+	// the highest of the tops, and a star's differ by less than an arcsecond from
+	// one day to the next, so the day means nothing there. For a star that crosses
+	// the meridian inside the window it is TransitTime to about a second. A body
+	// whose declination is changing, the Moon above all, is highest some minutes
+	// before or after it, and near a pole it can be hours.
 	//
 	// PeakAltitude and PeakAzimuth are where it is seen then, and Direction is
 	// PeakAzimuth as a 16-point compass label such as "SSW" (see
@@ -268,14 +270,16 @@ func WithConstraints(cs ...Constraint) VisibleOption {
 //
 // The candidates carry the choice of [WithPlanetaryMoons] and
 // [WithSmallBodyKernels] they were gathered with. Asking for either in a search
-// among candidates gathered without it is ErrCandidateEnvelope too.
+// among candidates gathered without it is ErrCandidateEnvelope too. A magnitude
+// that changes with the date is the brightest one gathered: see
+// [GatherVisibleCandidates].
 func WithCandidates(candidates VisibleCandidates) VisibleOption {
 	return func(c *visibleConfig) { c.candidates = &candidates }
 }
 
 // WithStep overrides how often each object is looked at to find the intervals
-// it can be seen in. Default: 10 minutes, and 15 at most. An interval shorter
-// than the step can fall between two looks and be missed.
+// it can be seen in. Default: 10 minutes, and 15 at most. What is shorter than the
+// step can fall between two looks and be missed: an interval, or a break in one.
 func WithStep(d unit.Duration) VisibleOption {
 	return func(c *visibleConfig) { c.step = d }
 }
@@ -407,8 +411,11 @@ func (vc VisibleCandidates) covers(w Window, magLimit float64, cfg visibleConfig
 	case !vc.valid:
 		return fmt.Errorf("%w: none were gathered", ErrCandidateEnvelope)
 	case w.Start.Before(vc.window.Start) || w.End.After(vc.window.End):
-		return fmt.Errorf("%w: it is from %s to %s, and they are good from %s to %s", ErrCandidateEnvelope,
-			at(w.Start), at(w.End), at(vc.window.Start), at(vc.window.End))
+		// The two can be the same to the second.
+		beyond := max(vc.window.Start.Sub(w.Start), w.End.Sub(vc.window.End))
+
+		return fmt.Errorf("%w: it is from %s to %s, %v beyond the %s to %s they are good for", ErrCandidateEnvelope,
+			at(w.Start), at(w.End), beyond, at(vc.window.Start), at(vc.window.End))
 	case cfg.includeMoons && !vc.planetaryMoons:
 		return fmt.Errorf("%w: they were gathered without WithPlanetaryMoons", ErrCandidateEnvelope)
 	case cfg.forceSmallBodyKernels && !vc.smallBodyKernels:
@@ -437,6 +444,12 @@ func (vc VisibleCandidates) covers(w Window, magLimit float64, cfg visibleConfig
 // and closed again. A search opens them from there, so it needs no network for
 // as long as the cache keeps them.
 //
+// A source that gives an object another magnitude on another day, a nova say, is
+// taken at the brightest of all of w, and every search among the candidates has
+// the object at that. Gather over less when it matters. The Moon, the planets,
+// their moons and a small body with an absolute magnitude are as bright as they
+// are at the time.
+//
 // Of the options only WithPlanetaryMoons and [WithSmallBodyKernels] choose
 // candidates. The others are about the search, and have no effect here.
 //
@@ -456,14 +469,18 @@ func GatherVisibleCandidates(
 	}
 
 	cfg := newVisibleConfig(nil, opts)
-	w = Window{Start: w.Start.Add(-gatherMargin), End: w.End.Add(gatherMargin)}
+	wide := Window{Start: w.Start.Add(-gatherMargin), End: w.End.Add(gatherMargin)}
 
 	var dropped skips
 
-	// A search inside w asks about its own middle, which can be any instant of
-	// w, so the sources are asked about both ends of a day too, with the margin.
-	vc := gatherVisible(ctx, w, brightSources, planetProvider, magLimit, screenOf(w, magLimit), cfg, &dropped)
-	vc.targets = stageSmallBodies(ctx, vc.targets, w, cfg, &dropped)
+	// A search inside wide asks about its own middle, which can be any instant of
+	// it, so the sources are asked about both ends of a day too, with the margin.
+	//
+	// The Moon and the planets are judged over w. The hour more is within what
+	// screenMargin allows for, and a provider whose data end with w has none there.
+	vc := gatherVisible(ctx, w, brightSources, planetProvider, magLimit, screenOf(wide, magLimit), cfg, &dropped)
+	vc.window = wide
+	vc.targets = stageSmallBodies(ctx, vc.targets, wide, cfg, &dropped)
 	vc.skipped = dropped.recorded()
 
 	// Whatever an ended ctx cut off was recorded as a skip, and it is not one.
@@ -567,7 +584,7 @@ func (s screen) passes(body MagnitudeComputer) (bool, error) {
 // seen from site at some point in w: twilight, a night, an afternoon, a week.
 // Each object comes with the intervals it can be seen in, and the peak,
 // magnitude and rise and set of each. It is looked at every [WithStep], and an
-// interval between two looks can be missed.
+// interval between two looks, or a break in one, can be missed.
 //
 // The objects are sorted by their best window ([VisibleObject.BestWindow]),
 // brightest first, then highest, then earliest, then by name.

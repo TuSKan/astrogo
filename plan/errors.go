@@ -142,8 +142,8 @@ var (
 	// a constraint's Check, or the Horizon constraint, which reads the site's
 	// horizon.
 	ErrNilSite = errors.New("plan: site must not be nil")
-	// ErrNilConstraint indicates a nil [Constraint] among those a search or a
-	// schedule was given.
+	// ErrNilConstraint indicates a nil [Constraint] among those a target, a
+	// search or a schedule was to be held to.
 	ErrNilConstraint = errors.New("plan: constraint must not be nil")
 	// ErrNilTarget indicates a nil Observable where a constraint or
 	// IsObservable needs a target's position.
