@@ -603,6 +603,9 @@ func TestAConstraintErrorNamesItsTarget(t *testing.T) {
 	generic := NewGenericBody("Unread", 2000001, errStateProvider{})
 	satellite := NewSatellite("Unread", 25544, errStateProvider{})
 
+	// At the geocenter, a satellite is read and has no direction.
+	centered := NewSatellite("Centered", 25544, &testEphProvider{targetID: 25544})
+
 	for _, c := range []struct {
 		bad  Observable
 		want error
@@ -615,6 +618,7 @@ func TestAConstraintErrorNamesItsTarget(t *testing.T) {
 		{comet, errMoonPhaseTestProvider},
 		{generic, errMoonPhaseTestProvider},
 		{satellite, errMoonPhaseTestProvider},
+		{centered, eph.ErrZeroVector},
 	} {
 		objs := []Observable{good, c.bad}
 
