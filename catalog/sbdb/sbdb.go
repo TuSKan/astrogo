@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/TuSKan/astrogo/angle"
 	"github.com/TuSKan/astrogo/catalog/resolve"
@@ -27,11 +28,24 @@ type Provider struct {
 	client *remote.Client
 	cache  resolve.Cache
 
-	// bulk holds SBDB's answers to the queries dated searches make, which are
-	// the same whatever the date is.
+	// bulk holds SBDB's last answer of each kind to a dated search, whose
+	// queries are the same whatever the date is, and keep is for how long.
 	bulkMu sync.Mutex
-	bulk   map[string]*sbdbQueryResponse
+	bulk   map[string]bulkAnswer
+	keep   time.Duration
 }
+
+// bulkAnswer is what SBDB said to a bulk query, and when.
+type bulkAnswer struct {
+	query string
+	at    time.Time
+	resp  *sbdbQueryResponse
+}
+
+// bulkKept is how long an answer stands for the next one. It is there for one
+// search over many dates. SBDB adds comets and revises orbits every day, and a
+// provider can live for months.
+const bulkKept = time.Hour
 
 // New creates a new SBDB catalog provider.
 func New() *Provider {
@@ -40,7 +54,8 @@ func New() *Provider {
 	return &Provider{
 		client: client,
 		cache:  resolve.NewMapCache(),
-		bulk:   map[string]*sbdbQueryResponse{},
+		bulk:   map[string]bulkAnswer{},
+		keep:   bulkKept,
 	}
 }
 
@@ -446,21 +461,27 @@ func cellString(v any) string {
 // capped separately, so up to 100 candidates total). Without a req.Limit, a
 // kind with more candidates than that gives its 50 brightest followed by an
 // error wrapping [resolve.ErrTruncated], never a short list that looks
-// complete, and only a complete list is cached. queryBright sorts
-// server-side by H/M1 ascending, among the objects that could reach the
-// bound, before this cap is applied, so the candidates kept are the lowest-H
-// of those. Sorted without the bound, the lowest-H asteroids would be
-// trans-Neptunian, and Juno, Hebe and Iris would be cut at every bound.
+// complete.
+//
+// Without req.At a complete list is cached for as long as p lives, and a cut one
+// is not. With it no list is cached: SBDB's last answer to such a search serves
+// every date for an hour, since the date is applied here.
+//
+// queryBright sorts server-side by H/M1 ascending, among the objects that
+// could reach the bound, before this cap is applied, so the candidates kept
+// are the lowest-H of those. Sorted without the bound, the lowest-H asteroids
+// would be trans-Neptunian, and Juno, Hebe and Iris would be cut at every
+// bound.
 func (p *Provider) SearchBright(ctx context.Context, req resolve.BrightRequest) resolve.SeqIterator[resolve.Target] {
 	cacheKey := fmt.Sprintf("bright:%f:%d", req.MaxVMag, req.Limit)
 
+	// The cache keeps a list for good, so one for a date is not put in it. It is
+	// made again from SBDB's last answer, which stands for bulkKept.
 	dated := !req.At.IsZero()
-	if dated {
-		cacheKey += ":" + strconv.FormatFloat(req.At.TT().JD(), 'f', -1, 64)
-	}
-
-	if seq, ok := p.cache.Get(cacheKey); ok {
-		return seq
+	if !dated {
+		if seq, ok := p.cache.Get(cacheKey); ok {
+			return seq
+		}
 	}
 
 	limit := req.Limit
@@ -528,7 +549,7 @@ func (p *Provider) SearchBright(ctx context.Context, req resolve.BrightRequest) 
 		targets = append(targets, asteroids...)
 		targets = append(targets, comets...)
 
-		if len(cut) == 0 {
+		if len(cut) == 0 && !dated {
 			if err := p.cache.Set(cacheKey, targets); err != nil {
 				yield(resolve.Target{}, err)
 				return
@@ -816,18 +837,19 @@ func (p *Provider) queryBright(ctx context.Context, sbKind, magField string, max
 }
 
 // askBulk sends one query to SBDB. With keep it answers from what SBDB said to
-// the same query before, and remembers what it says now. The answer is shared,
-// and only read.
+// the same query within the last p.keep, and otherwise remembers what it says
+// now in place of its last answer of that kind. The answer is shared, and only
+// read.
 func (p *Provider) askBulk(ctx context.Context, params url.Values, keep bool) (*sbdbQueryResponse, error) {
-	key := params.Encode()
+	kind, query := params.Get("sb-kind"), params.Encode()
 
 	if keep {
 		p.bulkMu.Lock()
-		resp, ok := p.bulk[key]
+		last := p.bulk[kind]
 		p.bulkMu.Unlock()
 
-		if ok {
-			return resp, nil
+		if last.query == query && time.Since(last.at) < p.keep {
+			return last.resp, nil
 		}
 	}
 
@@ -838,7 +860,7 @@ func (p *Provider) askBulk(ctx context.Context, params url.Values, keep bool) (*
 
 	if keep {
 		p.bulkMu.Lock()
-		p.bulk[key] = resp
+		p.bulk[kind] = bulkAnswer{query: query, at: time.Now(), resp: resp}
 		p.bulkMu.Unlock()
 	}
 

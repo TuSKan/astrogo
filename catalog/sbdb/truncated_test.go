@@ -170,19 +170,7 @@ func TestDatedSearchesShareOneAnswer(t *testing.T) {
 	manyBodies(t, 120, 3, &lastLimit, &requests)
 
 	prov := New()
-	search := func(ctx context.Context, day int) (n int, err error) {
-		at := epoch.FromJD(2461309+float64(day), epoch.UTC)
-
-		for _, e := range prov.SearchBright(ctx, resolve.BrightRequest{MaxVMag: 9, At: at}) {
-			if e != nil {
-				return n, e
-			}
-
-			n++
-		}
-
-		return n, nil
-	}
+	search := func(ctx context.Context, day int) (int, error) { return searchDay(ctx, prov, day, 9) }
 
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -208,5 +196,116 @@ func TestDatedSearchesShareOneAnswer(t *testing.T) {
 
 	if a, c := requests.asteroids.Load()-asteroids, requests.comets.Load()-comets; a != 0 || c != 0 {
 		t.Errorf("four more days sent %d asteroid and %d comet queries, want none", a, c)
+	}
+
+	// Another limit is another query.
+	if _, err := searchDay(t.Context(), prov, 0, 8); !errors.Is(err, resolve.ErrTruncated) {
+		t.Fatalf("to magnitude 8: %v, want ErrTruncated", err)
+	}
+
+	if a, c := requests.asteroids.Load()-asteroids, requests.comets.Load()-comets; a == 0 || c == 0 {
+		t.Errorf("a brighter limit sent %d asteroid and %d comet queries, want both", a, c)
+	}
+}
+
+// searchDay counts what prov finds on a day, down to a magnitude.
+func searchDay(ctx context.Context, prov *Provider, day int, limit float64) (n int, err error) {
+	at := epoch.FromJD(2461309+float64(day), epoch.UTC)
+
+	for _, e := range prov.SearchBright(ctx, resolve.BrightRequest{MaxVMag: limit, At: at}) {
+		if e != nil {
+			return n, e
+		}
+
+		n++
+	}
+
+	return n, nil
+}
+
+// TestADatedListIsNotAnUndatedOne: a search with no date lists what could ever
+// be bright, and one with a date what can be then. Neither answers for the other,
+// whichever a provider is asked for first.
+func TestADatedListIsNotAnUndatedOne(t *testing.T) {
+	var (
+		lastLimit atomic.Int64
+		requests  kindCounts
+	)
+
+	manyBodies(t, 20, 4, &lastLimit, &requests)
+
+	dated := func(prov *Provider) error {
+		_, err := searchDay(t.Context(), prov, 0, 9)
+
+		return err
+	}
+	undated := func(prov *Provider) error {
+		for _, err := range prov.SearchBright(t.Context(), resolve.BrightRequest{MaxVMag: 9}) {
+			if err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}
+
+	for name, searches := range map[string][2]func(*Provider) error{
+		"undated first": {undated, dated}, "dated first": {dated, undated},
+	} {
+		prov := New()
+
+		for i, search := range searches {
+			before := requests.comets.Load()
+
+			if err := search(prov); err != nil {
+				t.Fatal(err)
+			}
+
+			if requests.comets.Load() == before {
+				t.Errorf("%s: search %d was answered by the one before it", name, i+1)
+			}
+		}
+	}
+}
+
+// TestADatedAnswerIsNotKeptForGood: a comet SBDB lists after a provider's first
+// dated search has to be in a later one, of the same date too, for as long as the
+// provider lives. One answer of each kind is all such searches leave in it,
+// however many limits and dates they ask for.
+func TestADatedAnswerIsNotKeptForGood(t *testing.T) {
+	var (
+		lastLimit atomic.Int64
+		requests  kindCounts
+	)
+
+	manyBodies(t, 20, 4, &lastLimit, &requests)
+
+	if New().keep != bulkKept || bulkKept <= 0 {
+		t.Errorf("a provider keeps an answer for %v, want %v", New().keep, bulkKept)
+	}
+
+	prov := New()
+	prov.keep = 0
+
+	for _, day := range []int{0, 0, 1} {
+		asteroids, comets := requests.asteroids.Load(), requests.comets.Load()
+
+		if _, err := searchDay(t.Context(), prov, day, 9); err != nil {
+			t.Fatal(err)
+		}
+
+		if a, c := requests.asteroids.Load()-asteroids, requests.comets.Load()-comets; a == 0 || c == 0 {
+			t.Errorf("day %d, once the last answer is old: %d asteroid and %d comet queries, want both", day, a, c)
+		}
+	}
+
+	for limit := 5.0; limit < 10; limit++ {
+		if _, err := searchDay(t.Context(), prov, 0, limit); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if len(prov.bulk) != 2 {
+		t.Errorf("the provider holds %d answers, want one for asteroids and one for comets", len(prov.bulk))
 	}
 }
