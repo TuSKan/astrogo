@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/url"
 	"regexp"
@@ -28,8 +29,8 @@ type Provider struct {
 	client *remote.Client
 	cache  resolve.Cache
 
-	// bulk holds SBDB's last answer of each kind to a dated search, whose
-	// queries are the same whatever the date is, and keep is for how long.
+	// bulk holds what SBDB last said to each query of a dated search, which is
+	// the same whatever the date is, and keep is for how long.
 	bulkMu sync.Mutex
 	bulk   map[string]bulkAnswer
 	keep   time.Duration
@@ -37,15 +38,18 @@ type Provider struct {
 
 // bulkAnswer is what SBDB said to a bulk query, and when.
 type bulkAnswer struct {
-	query string
-	at    time.Time
-	resp  *sbdbQueryResponse
+	at   time.Time
+	resp *sbdbQueryResponse
 }
 
 // bulkKept is how long an answer stands for the next one. It is there for one
 // search over many dates. SBDB adds comets and revises orbits every day, and a
 // provider can live for months.
 const bulkKept = time.Hour
+
+// bulkMost is how many answers a provider holds: the asteroids' and the comets'
+// for four magnitude limits, asked of the same nights in turn.
+const bulkMost = 8
 
 // New creates a new SBDB catalog provider.
 func New() *Provider {
@@ -476,7 +480,7 @@ func (p *Provider) SearchBright(ctx context.Context, req resolve.BrightRequest) 
 	cacheKey := fmt.Sprintf("bright:%f:%d", req.MaxVMag, req.Limit)
 
 	// The cache keeps a list for good, so one for a date is not put in it. It is
-	// made again from SBDB's last answer, which stands for bulkKept.
+	// made again from SBDB's last answers, each of which stands for bulkKept.
 	dated := !req.At.IsZero()
 	if !dated {
 		if seq, ok := p.cache.Get(cacheKey); ok {
@@ -838,17 +842,16 @@ func (p *Provider) queryBright(ctx context.Context, sbKind, magField string, max
 
 // askBulk sends one query to SBDB. With keep it answers from what SBDB said to
 // the same query within the last p.keep, and otherwise remembers what it says
-// now in place of its last answer of that kind. The answer is shared, and only
-// read.
+// now. The answer is shared, and only read.
 func (p *Provider) askBulk(ctx context.Context, params url.Values, keep bool) (*sbdbQueryResponse, error) {
-	kind, query := params.Get("sb-kind"), params.Encode()
+	query := params.Encode()
 
 	if keep {
 		p.bulkMu.Lock()
-		last := p.bulk[kind]
+		last, ok := p.bulk[query]
 		p.bulkMu.Unlock()
 
-		if last.query == query && time.Since(last.at) < p.keep {
+		if ok && time.Since(last.at) < p.keep {
 			return last.resp, nil
 		}
 	}
@@ -859,12 +862,34 @@ func (p *Provider) askBulk(ctx context.Context, params url.Values, keep bool) (*
 	}
 
 	if keep {
-		p.bulkMu.Lock()
-		p.bulk[kind] = bulkAnswer{query: query, at: time.Now(), resp: resp}
-		p.bulkMu.Unlock()
+		p.remember(query, resp)
 	}
 
 	return resp, nil
+}
+
+// remember keeps resp as the answer to query. It drops those too old to be given
+// again and then, for as long as there would be more than bulkMost, the oldest.
+func (p *Provider) remember(query string, resp *sbdbQueryResponse) {
+	p.bulkMu.Lock()
+	defer p.bulkMu.Unlock()
+
+	delete(p.bulk, query)
+	maps.DeleteFunc(p.bulk, func(_ string, a bulkAnswer) bool { return time.Since(a.at) >= p.keep })
+
+	for len(p.bulk) >= bulkMost {
+		oldest, at := "", time.Time{}
+
+		for q, a := range p.bulk {
+			if oldest == "" || a.at.Before(at) {
+				oldest, at = q, a.at
+			}
+		}
+
+		delete(p.bulk, oldest)
+	}
+
+	p.bulk[query] = bulkAnswer{at: time.Now(), resp: resp}
 }
 
 // earthAphelionAU is the farthest the Earth gets from the Sun, (1 + e)·a
