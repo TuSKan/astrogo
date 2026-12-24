@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/TuSKan/astrogo/internal/printable"
+	"github.com/TuSKan/astrogo/internal/transport"
 )
 
 // Registered from init — see the note on localFS's registration.
@@ -66,6 +67,8 @@ func openHTTP(u *url.URL) (fs.FS, error) {
 	return &httpFS{
 		base: &base,
 		client: &http.Client{
+			Transport: transport.New(),
+
 			// A ceiling, not a policy: a caller with a deadline sets one
 			// through ContextFS, and a caller without one should still not
 			// hang for ever on a server that accepts a connection and then

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/TuSKan/astrogo/internal/printable"
+	"github.com/TuSKan/astrogo/internal/transport"
 )
 
 // errControlRejected is a service refusing a control request.
@@ -23,6 +24,16 @@ const controlBodyLimit = 64 << 10
 
 // votableField captures the name of each FIELD a VOTable declares.
 var votableField = regexp.MustCompile(`(?i)<FIELD\b[^>]*\bname\s*=\s*"([^"]*)"`)
+
+// ask sends a control's request over a connection of its own. Over one of
+// net/http's default ones the answer can be lost to another test that closes
+// its server, as package transport says.
+func ask(req *http.Request) (*http.Response, error) {
+	own := transport.New()
+	own.DisableKeepAlives = true
+
+	return (&http.Client{Transport: own}).Do(req) //nolint:wrapcheck // each control says what it asked
+}
 
 // SkipOnDegradedService is [SkipOnUpstreamFailure] for a service whose bad
 // day can look like our mistake.
@@ -142,7 +153,7 @@ func tapControlAt(ctx context.Context, syncURL, query, column string) (bool, err
 
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := ask(req)
 	if err != nil {
 		return false, fmt.Errorf("control query to %s: %w", syncURL, err)
 	}
@@ -191,7 +202,7 @@ func HTTPControl(ctx context.Context, rawURL, want string) func() error {
 			return fmt.Errorf("control request: %w", err)
 		}
 
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := ask(req)
 		if err != nil {
 			return fmt.Errorf("control request to %s: %w", rawURL, err)
 		}
@@ -262,7 +273,7 @@ func firstByte(ctx context.Context, rawURL string) error {
 
 	req.Header.Set("Range", "bytes=0-0")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := ask(req)
 	if err != nil {
 		return fmt.Errorf("control request to %s: %w", shown, printable.Transport(err))
 	}

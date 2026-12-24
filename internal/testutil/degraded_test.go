@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -284,6 +285,48 @@ func TestFileControlFailsOnlyForAnOutage(t *testing.T) {
 
 	if got, want := asked.Get(), "GET bytes=0-0"; got != want {
 		t.Errorf("sent %q, want %q", got, want)
+	}
+}
+
+// TestControlsOutliveTheDefaultConnections: a control hears the answer it was
+// given whoever closes net/http's default connections meanwhile, as another
+// test that closes its server does. The trace closes them where net/http would
+// have put the connection back and not yet handed over the answer. It asks the
+// server to close the connection, which nothing will use again.
+func TestControlsOutliveTheDefaultConnections(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !r.Close {
+			t.Errorf("%s %s keeps its connection open", r.Method, r.URL.Path)
+		}
+
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+
+	for name, control := range map[string]func(context.Context) error{
+		"file": func(ctx context.Context) error { return FileControl(ctx, srv.URL+"/a.fits")() },
+		"HTTP": func(ctx context.Context) error { return HTTPControl(ctx, srv.URL, "x")() },
+		"TAP":  func(ctx context.Context) error { return TAPControl(ctx, srv.URL, "b", "a")() },
+	} {
+		returned := make(chan struct{})
+		ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{PutIdleConn: func(error) {
+			http.DefaultClient.CloseIdleConnections()
+
+			select {
+			case <-returned:
+			case <-time.After(100 * time.Millisecond):
+			}
+		}})
+
+		err := control(ctx)
+
+		close(returned)
+
+		if err == nil || !strings.Contains(err.Error(), "503") {
+			t.Errorf("%s control = %v, want the 503 it was answered with", name, err)
+		}
 	}
 }
 
