@@ -109,9 +109,9 @@ func commandCandidates(kernel string) []string {
 // it under prefix in fsys when none there does. It is generated for the whole
 // days around the interval and one before them, whose dates are in its name, so
 // one body may have several. The day before holds where the body was when the
-// light seen at startTime left it, if that was within 173 AU. So an interval has
-// to start a day after the first one Horizons makes kernels for, 1599 December 11
-// when this was written.
+// light seen at startTime left it, if that was within 173 AU. Horizons makes no
+// kernel that begins before 1599 December 11, so noon of December 12, TDB, is the
+// earliest startTime there can be.
 //
 // When Horizons gives none, for want of a network or of leave to download, the
 // cached kernel that covers most of the interval is returned instead, with a

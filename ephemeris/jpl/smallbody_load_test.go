@@ -2,7 +2,6 @@ package jpl
 
 import (
 	"bytes"
-	"encoding/binary"
 	"errors"
 	"strings"
 	"testing"
@@ -58,30 +57,10 @@ func (k closedKernel) Close() error {
 	return nil
 }
 
-// oneSegment is a kernel that declares one segment, of target about center in a
-// NAIF frame, and holds no data for it: a file record and a summary record.
-func oneSegment(target, center, frame uint32) []byte {
-	kernel := make([]byte, 2*spk.RecordSize)
-	order := binary.LittleEndian
-	order.PutUint32(kernel[8:], 2)
-	order.PutUint32(kernel[12:], 6)
-	order.PutUint32(kernel[76:], 2)
-	copy(kernel[88:], "LTL-IEEE")
-
-	summary := kernel[spk.RecordSize:]
-	order.PutUint64(summary[16:], 0x3ff0000000000000) // 1, as a double
-
-	for i, v := range []uint32{target, center, frame, 2, 1000, 2000} {
-		order.PutUint32(summary[40+4*i:], v)
-	}
-
-	return kernel
-}
-
 // TestLoadSmallBodyKernelsClosesWhatItDoesNotAdd: a kernel in another frame is
 // refused, and neither it nor the one after it is anybody's to close any more.
 func TestLoadSmallBodyKernelsClosesWhatItDoesNotAdd(t *testing.T) {
-	kernel := oneSegment(20000433, 10, 17) // in ECLIPJ2000
+	kernel := testutil.SegmentKernel(20000433, 10, 17) // in ECLIPJ2000
 
 	const kernels = 2
 
@@ -124,7 +103,7 @@ func TestNewProviderClosesWhatItOpened(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := remote.WriteFile(t.Context(), source, "planets/de440s.bsp", bytes.NewReader(oneSegment(3, 0, 1))); err != nil {
+	if err := remote.WriteFile(t.Context(), source, "planets/de440s.bsp", bytes.NewReader(testutil.SegmentKernel(3, 0, 1))); err != nil {
 		t.Fatal(err)
 	}
 

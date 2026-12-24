@@ -45,6 +45,28 @@ func bodyKernel(body uint32, from, to float64) []byte {
 	return append(head, rec...)
 }
 
+// joined is one kernel with the segments of several, each of which has one.
+func joined(kernels ...[]byte) []byte {
+	whole := slices.Clone(kernels[0])
+	rec := whole[RecordSize:]
+	binary.LittleEndian.PutUint64(rec[16:24], math.Float64bits(float64(len(kernels))))
+
+	for i, k := range kernels {
+		copy(rec[24+40*i:], k[RecordSize+24:RecordSize+64])
+	}
+
+	return whole
+}
+
+// numberless is testKernel with no integers in its summaries, so that they say
+// nothing about the body they are of.
+func numberless(from, to float64) []byte {
+	kernel := testKernel(from, to)
+	binary.LittleEndian.PutUint32(kernel[12:16], 0)
+
+	return kernel
+}
+
 func storeKernel(t *testing.T, fsys remote.FS, key string, kernel []byte) {
 	t.Helper()
 
@@ -193,6 +215,10 @@ func TestCacheAPIJudgesAKernelByItsCoverage(t *testing.T) {
 		{"another kind of file", "433_2461300_2461400", testKernel(2461300, 2461400), 1},
 		{"undated, of another body", "433.bsp", bodyKernel(20248370, 2461300, 2461310), 1},
 		{"dated as asked, of another body", "433_2461308_2461310.bsp", bodyKernel(20248370, 2461308, 2461310), 1},
+		{"undated, covering in two segments", "433.bsp", joined(testKernel(2461300, 2461309), testKernel(2461309, 2461310)), 0},
+		{"undated, covering, after another body", "433.bsp", joined(bodyKernel(20248370, 2461300, 2461301), testKernel(2461300, 2461310)), 0},
+		{"undated, covering only with another body", "433.bsp", joined(testKernel(2461300, 2461301), bodyKernel(20248370, 2461300, 2461400)), 1},
+		{"undated, of no body in particular", "433.bsp", numberless(2461300, 2461310), 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			asked := horizonsServer(t)
@@ -252,6 +278,14 @@ func TestCacheAPIServesPartWhenItCannotAsk(t *testing.T) {
 		}
 	}
 
+	// Another body's is no part of it, however much of the interval it holds.
+	other := tempBucket(t)
+	storeKernel(t, other, "433.bsp", bodyKernel(20248370, 2461300, 2461320))
+
+	if _, _, err := coverageOf(t, other, "", "433", start, end); !errors.Is(err, remote.ErrDownloadDenied) {
+		t.Errorf("with a kernel of another body: error = %v, want the refusal", err)
+	}
+
 	// Of several, the one that holds the most of the interval, wherever it is
 	// listed: two nights' kernels, and the second one holds both nights.
 	fsys := tempBucket(t)
@@ -294,11 +328,12 @@ func TestCacheAPIWithoutAnInterval(t *testing.T) {
 		}
 	}
 
-	// A kernel that holds nothing is as good as none.
-	empty := tempBucket(t)
+	// A kernel that holds nothing is as good as none, and so is another body's.
+	empty, other := tempBucket(t), tempBucket(t)
 	storeKernel(t, empty, "433.bsp", testDAFHeader())
+	storeKernel(t, other, "433.bsp", bodyKernel(20248370, 2461300, 2461310))
 
-	for _, fsys := range []remote.FS{tempBucket(t), empty} {
+	for _, fsys := range []remote.FS{tempBucket(t), empty, other} {
 		if _, err := CacheAPI(t.Context(), fsys, "", "433", epoch.Time{}, epoch.Time{}); !errors.Is(err, ErrNoInterval) {
 			t.Errorf("with nothing cached: error = %v, want ErrNoInterval", err)
 		}
@@ -384,24 +419,26 @@ func TestCacheAPIClosesTheKernelsOfAFailedList(t *testing.T) {
 	const list = `{"result":"  ID#      Name                               Designation  IAU/aliases/other\n` +
 		`  -------  ---------------------------------- -----------  -------------------\n` +
 		`  433      Eros                               A898 PA                    \n` +
-		`  434      Hungaria                           A898 RB                    \n\n"}`
+		`  434      Hungaria                           A898 RB                    \n` +
+		`  435      Ella                               A898 RC                    \n\n"}`
 
 	start, end := epoch.FromJD(2461309.4, epoch.TDB), epoch.FromJD(2461309.8, epoch.TDB)
 	fsys := tempBucket(t)
 	storeKernel(t, fsys, "433.bsp", testKernel(2461300, 2461310))
+	storeKernel(t, fsys, "434.bsp", bodyKernel(20000434, 2461300, 2461310))
 
-	// The name is tried in three forms, and then the second body on its own.
+	// The name is tried in three forms, and then the third body on its own.
 	commands := answers(t, list, list, list, `{"error":"no kernel for this one"}`)
 
 	var n int
 
-	readers, err := CacheAPI(t.Context(), openFiles{fsys, &n}, "", "two bodies", start, end)
+	readers, err := CacheAPI(t.Context(), openFiles{fsys, &n}, "", "three bodies", start, end)
 	if !errors.Is(err, ErrHorizonsRefused) || len(readers) != 0 {
 		t.Fatalf("%d kernels and %v, want none and the refusal", len(readers), err)
 	}
 
-	if got := commands(); len(got) != 4 || got[3] != "'434;'" {
-		t.Fatalf("precondition: Horizons was sent %q, want the second body last", got)
+	if got := commands(); len(got) != 4 || got[3] != "'435;'" {
+		t.Fatalf("precondition: Horizons was sent %q, want the third body last", got)
 	}
 
 	if n != 0 {
