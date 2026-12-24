@@ -2,6 +2,8 @@ package examples_test
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -40,11 +42,29 @@ var networkExamples = map[string][]remote.EndpointID{
 // resolves it, with mirrors its mirrors, that cannot be wrong.
 type control func(ctx context.Context, base string, mirrors []string) func() error
 
-// controls holds a control for each API service an example reaches.
-// TestNetworkExamplesRun asks the services of an example that failed: one
-// that fails its control too is degraded, and the failure is not evidence
-// against the example. TestEveryAPIServiceHasAControl holds networkExamples to
-// it.
+// nightlyCached holds the file endpoints whose files the nightly run restores
+// from its cache, so an outage at one of their sources fails no example: remote
+// serves the cached copy, a Mutable one included when its source cannot answer.
+//
+// The workflow saves that cache again on the first night its job passes after an
+// example has changed. Until then a new example's files are asked of their
+// source every night. 26_exoplanet's three Kepler endpoints were in that state
+// when their archive failed, and have controls instead.
+var nightlyCached = map[remote.EndpointID]bool{
+	remote.OpenNGC:         true,
+	remote.IERSFinals2000A: true,
+	remote.NAIFSPK:         true,
+	remote.NAIFLSK:         true,
+	remote.GaiaStarMap:     true,
+	remote.SFDDustMap:      true,
+	remote.CALSPEC:         true,
+}
+
+// controls holds a control for each API service an example reaches, and for
+// each file endpoint that is not in nightlyCached. TestNetworkExamplesRun asks
+// the services of an example that failed: one that fails its control too is
+// degraded, and the failure is not evidence against the example.
+// TestEveryAPIServiceHasAControl holds networkExamples to it.
 var controls = map[remote.EndpointID]control{
 	remote.SIMBAD: func(ctx context.Context, base string, mirrors []string) func() error {
 		return testutil.TAPControl(ctx, base, "basic", "main_id", mirrors...)
@@ -62,6 +82,10 @@ var controls = map[remote.EndpointID]control{
 	remote.JPLSBDB:        getControl(url.Values{"sstr": {"1"}}, "Ceres"),
 	remote.JPLSBDBQuery:   getControl(url.Values{"fields": {"full_name"}, "limit": {"1"}}, "Ceres"),
 	remote.JPLHorizonsSPK: getControl(url.Values{"format": {"text"}, "COMMAND": {"'499'"}, "MAKE_EPHEM": {"'NO'"}}, "Mars"),
+
+	remote.KBONUSBKG:          fileControl("0108/010874614/hlsp_kbonus-bkg_kepler_kepler_kic-010874614_kepler_v1.0_lc.fits"),
+	remote.KeplerTargetPixels: fileControl("0108/010874614/kplr010874614-2009166043257_lpd-targ.fits.gz"),
+	remote.KeplerPRF:          fileControl("kplr23.2_2011265_prf.fits"),
 }
 
 // getControl is a control asking the service for query and passing an answer
@@ -72,13 +96,27 @@ func getControl(query url.Values, want string) control {
 	}
 }
 
+// fileControl is a control asking a file endpoint for name, a file it serves,
+// through testutil.FileControl.
+func fileControl(name string) control {
+	return func(ctx context.Context, base string, _ []string) func() error {
+		return testutil.FileControl(ctx, base+name)
+	}
+}
+
 // TestEveryAPIServiceHasAControl holds controls to networkExamples: every API
 // service an example reaches has a control, so its outage skips the example
 // rather than failing the nightly run, and every control is for a service an
 // example reaches. CelesTrak answered 503 on 2026-11-25 and failed two
-// examples, since only SIMBAD had one. File endpoints are left out: the nightly
-// run keeps their cached copies, which remote serves when the source cannot
-// answer.
+// examples, since only SIMBAD had one.
+//
+// A file endpoint has one too, unless nightlyCached lists it, as one whose
+// files the nightly run has already. Every file endpoint used to be left out on
+// that ground, which was not true of 26_exoplanet's: STScI's archive answered
+// 503 to two of its files on 2026-12-21 and 22, and failed the run. A control
+// asks once, after the example has failed, so it recognizes a source that is
+// down and not one that fails a request in thirty. What keeps such a source
+// from failing the run is the cache, by which it is not asked.
 func TestEveryAPIServiceHasAControl(t *testing.T) {
 	t.Parallel()
 
@@ -89,12 +127,19 @@ func TestEveryAPIServiceHasAControl(t *testing.T) {
 			reached[id] = true
 
 			ep, ok := remote.Lookup(id)
-			if !ok || ep.Kind != remote.KindAPI {
+			if !ok {
+				t.Errorf("%s reaches %q, which is not registered", name, id)
+
 				continue
 			}
 
-			if _, ok := controls[id]; !ok {
+			_, controlled := controls[id]
+
+			switch {
+			case ep.Kind == remote.KindAPI && !controlled:
 				t.Errorf("%s reaches the API service %q, which has no control", name, id)
+			case ep.Kind == remote.KindFile && !controlled && !nightlyCached[id]:
+				t.Errorf("%s reads files of %q, which has no control and is not in nightlyCached", name, id)
 			}
 		}
 	}
@@ -103,6 +148,69 @@ func TestEveryAPIServiceHasAControl(t *testing.T) {
 		if !reached[id] {
 			t.Errorf("controls holds %q, which no example reaches", id)
 		}
+	}
+
+	for id := range nightlyCached {
+		if !reached[id] {
+			t.Errorf("nightlyCached holds %q, which no example reaches", id)
+		}
+
+		if _, ok := controls[id]; ok {
+			t.Errorf("%q is in nightlyCached and has a control, and needs one of them", id)
+		}
+	}
+}
+
+// TestFileControlsTellAnOutageFromAnAnswer runs the control of every file
+// endpoint against a server of its own: it asks for one file of the endpoint's,
+// passes when the source has it or says it has not, and fails when the source
+// is down. A control for an API, which wants a 200 and a word in it, would skip
+// an example whose file has moved.
+func TestFileControlsTellAnOutageFromAnAnswer(t *testing.T) {
+	t.Parallel()
+
+	tested := 0
+
+	for id, control := range controls {
+		ep, ok := remote.Lookup(id)
+		if !ok || ep.Kind != remote.KindFile {
+			continue
+		}
+
+		tested++
+
+		base, err := url.Parse(ep.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for status, passes := range map[int]bool{
+			http.StatusPartialContent:     true,
+			http.StatusNotFound:           true,
+			http.StatusServiceUnavailable: false,
+		} {
+			var asked testutil.Recorded[string]
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				asked.Set(r.URL.Path)
+				w.WriteHeader(status)
+			}))
+			t.Cleanup(srv.Close)
+
+			err := control(t.Context(), srv.URL+base.Path, nil)()
+			if (err == nil) != passes {
+				t.Errorf("%s: the control returned %v for a source answering %d, want passes=%v", id, err, status, passes)
+			}
+
+			name, under := strings.CutPrefix(asked.Get(), base.Path)
+			if !under || name == "" || strings.HasSuffix(name, "/") {
+				t.Errorf("%s: the control asked for %q, want a file under %s", id, asked.Get(), base.Path)
+			}
+		}
+	}
+
+	if tested == 0 {
+		t.Error("controls holds no file endpoint, so this tests nothing")
 	}
 }
 

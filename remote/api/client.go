@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/TuSKan/astrogo/internal/transport"
 )
 
 // DefaultTimeout applies to an endpoint whose registered Timeout is zero.
@@ -153,12 +155,12 @@ func NewClient(timeout time.Duration, opts ...Option) *Client {
 		auth = scheme + " " + cfg.authToken
 	}
 
-	transport := newTransport()
+	own := transport.New() // so Close releases no one else's connections
 
 	return &Client{
 		// No http.Client timeout: each call's budget context bounds it.
-		hc:             &http.Client{Transport: transport},
-		transport:      transport,
+		hc:             &http.Client{Transport: own},
+		transport:      own,
 		userAgent:      cfg.userAgent,
 		auth:           auth,
 		retries:        cfg.retries,
@@ -184,17 +186,6 @@ func (c *Client) WithoutAuth() *Client {
 		timeout:        c.timeout,
 		minInterval:    c.minInterval,
 	}
-}
-
-// newTransport is a transport of this client's own, configured as
-// net/http's default one, so Close can release its connections without
-// touching anyone else's.
-func newTransport() *http.Transport {
-	if def, ok := http.DefaultTransport.(*http.Transport); ok {
-		return def.Clone()
-	}
-
-	return &http.Transport{Proxy: http.ProxyFromEnvironment, ForceAttemptHTTP2: true}
 }
 
 // Timeout reports the per-call timeout this client was built with.

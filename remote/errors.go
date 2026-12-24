@@ -28,7 +28,19 @@ var (
 	ErrDownloadDenied = errors.New("remote: download denied")
 
 	// ErrDownloadFailed indicates a download's HTTP exchange or local
-	// write failed after the download policy allowed it.
+	// write failed after the download policy allowed it. A copy that arrived
+	// and that [WithValidate] or [WithRead] refused is not one: that error is
+	// the check's own.
+	//
+	// When a server refused the request, the error also matches
+	// fs.ErrNotExist (404, 410) or fs.ErrPermission (401, 403), and carries the
+	// status itself, as [HTTPError] does for an API call. Read it through the
+	// interface both have:
+	//
+	//	var status interface{ HTTPStatus() int }
+	//	if errors.As(err, &status) && status.HTTPStatus() >= 500 {
+	//		// The server failed. The file may well be there: try later.
+	//	}
 	ErrDownloadFailed = errors.New("remote: download failed")
 
 	// ErrRejectedSource is returned by GetFile when the source still serves a

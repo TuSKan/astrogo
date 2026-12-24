@@ -12,6 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/TuSKan/astrogo/internal/printable"
+	"github.com/TuSKan/astrogo/internal/transport"
 )
 
 // Registered from init — see the note on localFS's registration.
@@ -64,6 +67,8 @@ func openHTTP(u *url.URL) (fs.FS, error) {
 	return &httpFS{
 		base: &base,
 		client: &http.Client{
+			Transport: transport.New(),
+
 			// A ceiling, not a policy: a caller with a deadline sets one
 			// through ContextFS, and a caller without one should still not
 			// hang for ever on a server that accepts a connection and then
@@ -89,12 +94,12 @@ func (h *httpFS) WithContext(ctx context.Context) fs.FS {
 func (h *httpFS) Open(name string) (fs.File, error) {
 	objURL, err := h.urlFor(name)
 	if err != nil {
-		return nil, &fs.PathError{Op: "open", Path: name, Err: err}
+		return nil, pathError("open", name, err)
 	}
 
 	header, size, err := h.probe(objURL)
 	if err != nil {
-		return nil, &fs.PathError{Op: "open", Path: name, Err: err}
+		return nil, pathError("open", name, err)
 	}
 
 	return &httpFile{
@@ -114,12 +119,12 @@ func (h *httpFS) Open(name string) (fs.File, error) {
 func (h *httpFS) Stat(name string) (fs.FileInfo, error) {
 	objURL, err := h.urlFor(name)
 	if err != nil {
-		return nil, &fs.PathError{Op: "stat", Path: name, Err: err}
+		return nil, pathError("stat", name, err)
 	}
 
 	header, size, err := h.probe(objURL)
 	if err != nil {
-		return nil, &fs.PathError{Op: "stat", Path: name, Err: err}
+		return nil, pathError("stat", name, err)
 	}
 
 	return httpInfo{
@@ -128,6 +133,14 @@ func (h *httpFS) Stat(name string) (fs.FileInfo, error) {
 		modTime: lastModified(header),
 		header:  header,
 	}, nil
+}
+
+// pathError is err as io/fs reports it for name, up to a "?" in it: urlFor
+// makes the rest the query of the URL asked, which an error does not show.
+func pathError(op, name string, err error) error {
+	name, _, _ = strings.Cut(name, "?")
+
+	return &fs.PathError{Op: op, Path: name, Err: err}
 }
 
 // context returns the bound context, or a background one.
@@ -190,7 +203,7 @@ func (h *httpFS) probe(objURL string) (http.Header, int64, error) {
 		// chunked transfer encoding sends no Content-Length at all, so
 		// "unknown" has to be distinguishable from "empty". Fall through.
 		headHeader = resp.Header
-	} else if !errors.Is(err, errMethodNotAllowed) && !errors.Is(err, fs.ErrPermission) {
+	} else if !refusesHEAD(err) {
 		return nil, 0, err
 	}
 
@@ -230,15 +243,26 @@ func (h *httpFS) probe(objURL string) (http.Header, int64, error) {
 	return header, 0, nil
 }
 
-// errMethodNotAllowed marks a 405, which probe treats as "try the other verb"
-// rather than as a failure.
-var errMethodNotAllowed = errors.New("remote/file: method not allowed")
+// refusesHEAD reports whether err, from a HEAD, may be about the method rather
+// than the object, so that probe asks with a GET before it fails: a 405, a 401
+// or a 403.
+func refusesHEAD(err error) bool {
+	if errors.Is(err, fs.ErrPermission) {
+		return true
+	}
 
-// do issues one request and maps its status onto an error.
+	refused, ok := errors.AsType[*statusError](err)
+
+	return ok && refused.code == http.StatusMethodNotAllowed
+}
+
+// do issues one request and maps its status onto an error: a [statusError] for
+// a status of 400 or more, and the *url.Error net/http returns when there was
+// no answer to take a status from.
 func (h *httpFS) do(ctx context.Context, method, objURL, rng string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, objURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("remote/file: build %s %s: %w", method, objURL, err)
+		return nil, fmt.Errorf("remote/file: build %s %s: %w", method, printable.URL(objURL), printable.Transport(err))
 	}
 
 	if rng != "" {
@@ -247,33 +271,76 @@ func (h *httpFS) do(ctx context.Context, method, objURL, rng string) (*http.Resp
 
 	resp, err := h.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("remote/file: %s %s: %w", method, objURL, err)
+		return nil, fmt.Errorf("remote/file: %s %s: %w", method, printable.URL(objURL), printable.Transport(err))
 	}
 
-	switch {
-	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
+	if resp.StatusCode >= http.StatusBadRequest {
 		drain(resp)
 
-		return nil, fs.ErrNotExist
-
-	case resp.StatusCode == http.StatusMethodNotAllowed:
-		drain(resp)
-
-		return nil, errMethodNotAllowed
-
-	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized:
-		drain(resp)
-
-		return nil, fs.ErrPermission
-
-	case resp.StatusCode >= 400:
-		drain(resp)
-
-		return nil, fmt.Errorf("remote/file: %s %s: %w: %s",
-			method, objURL, ErrHTTPStatus, resp.Status)
+		return nil, newStatusError(req, resp)
 	}
 
 	return resp, nil
+}
+
+// statusError is an HTTP response with a status of 400 or more: what was
+// asked, and what answered.
+//
+// It is unexported on purpose. A caller matches the error it unwraps to, or
+// reads the status through the interface [ErrHTTPStatus] documents, and needs
+// no concrete type for either.
+type statusError struct {
+	method string
+	url    string // the URL asked, as printable.URL writes it
+	host   string // the host that answered, when redirects ended at another one
+	status string // the status line, "503 Service Unavailable"
+	code   int
+}
+
+// newStatusError is resp, the answer to req, as an error. net/http follows
+// redirects itself, and resp.Request is the request the last of them led to.
+func newStatusError(req *http.Request, resp *http.Response) *statusError {
+	e := &statusError{
+		method: req.Method,
+		url:    printable.URL(req.URL.String()),
+		status: strings.TrimSpace(resp.Status),
+		code:   resp.StatusCode,
+	}
+
+	if last := resp.Request.URL.Host; last != req.URL.Host {
+		e.host = last
+	}
+
+	return e
+}
+
+// Error names the host that answered when it is not the one asked: a service
+// that is down may send every request to a status page elsewhere, whose
+// refusal says nothing about the object.
+func (e *statusError) Error() string {
+	msg := "remote/file: " + e.method + " " + e.url + ": " + e.status
+	if e.host != "" {
+		msg += ", answered by " + e.host
+	}
+
+	return msg
+}
+
+// HTTPStatus returns the status code of the response, as remote/api's
+// HTTPError does.
+func (e *statusError) HTTPStatus() int { return e.code }
+
+// Unwrap returns the error a caller matches with errors.Is; see
+// [ErrHTTPStatus].
+func (e *statusError) Unwrap() error {
+	switch e.code {
+	case http.StatusNotFound, http.StatusGone:
+		return fs.ErrNotExist
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return fs.ErrPermission
+	default:
+		return ErrHTTPStatus
+	}
 }
 
 // drain closes a response body, reading what is left so the connection can be

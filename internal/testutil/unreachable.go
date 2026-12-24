@@ -9,6 +9,12 @@ import (
 	"syscall"
 )
 
+// closedBeforeRequest is what net/http says when a server closes a new
+// connection before the request is written to it, where a close after that is an
+// io.EOF. The error is unexported and wraps nothing, so its text is all there is
+// to know it by. TestUnreachableAgainstARealSocket has net/http return it.
+const closedBeforeRequest = "http: server closed idle connection"
+
 // Unreachable reports whether err is the network declining to carry a request,
 // as opposed to a service answering and saying no.
 //
@@ -119,7 +125,7 @@ func Unreachable(err error) bool {
 	// answer reads as io.ErrUnexpectedEOF from Body.Read, outside any
 	// url.Error, and stays a failure. Nor can a context error produce this.
 	if u, ok := errors.AsType[*url.Error](err); ok &&
-		(errors.Is(u.Err, io.EOF) || errors.Is(u.Err, io.ErrUnexpectedEOF)) {
+		(errors.Is(u.Err, io.EOF) || errors.Is(u.Err, io.ErrUnexpectedEOF) || u.Err.Error() == closedBeforeRequest) {
 		return true
 	}
 

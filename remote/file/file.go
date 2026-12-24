@@ -131,6 +131,6 @@ func Exists(ctx context.Context, fsys fs.FS, name string) (bool, error) {
 	case errors.Is(err, fs.ErrNotExist):
 		return false, nil
 	default:
-		return false, fmt.Errorf("remote/file: stat %s: %w", name, err)
+		return false, fmt.Errorf("remote/file: %w", err) // an *fs.PathError, which names the object
 	}
 }

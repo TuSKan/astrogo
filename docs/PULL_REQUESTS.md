@@ -217,9 +217,14 @@ outage once failed pull requests that had never touched the network.
 
 Use `testutil.SkipOnUpstreamFailure(t, err)`, which classifies the *error*:
 
-- **Skips**: 5xx, 429, 408, timeouts, connection reset, broken pipe, truncated body.
-- **Still fails**: 400, 401, 403, 404, decode errors — because those mean
+- **Skips**: 5xx, 429, 408, 403, timeouts, connection reset, broken pipe, truncated body.
+- **Still fails**: 400, 401, 404, decode errors — because those mean
   *astrogo built a bad request*, which is exactly what the test exists to catch.
+
+A 403 skips because astrogo sends no credential a service requires, so a refusal
+is the service's policy: CelesTrak answers a burst of requests with one. It can
+still be astrogo's mistake for a file behind a signed URL, which a live test
+would then skip, so test that kind of request offline.
 
 Keep `t.Fatal` for wrong data from a service that answered correctly.
 
