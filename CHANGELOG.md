@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.0] — 2026-12-24
+
+### Added
+- **`transit.FitGeometry` fits a transit's geometry to every transit of a light curve at once**: the radius ratio, scaled semimajor axis, impact parameter and limb darkening, with the period, the midpoint and a baseline, from a box search's `timeseries.Ephemeris`, as a `transit.GeometryFit` whose geometry `transit.NewTemplate` takes. `transit.NewTemplate` builds a template in about 60% of the time it took. (#1363)
+- **`mast.TESSLightCurves` lists a star's TESS light curves, and `remote.TESSTargets` serves them**: each SPOC light curve's sector, its exposure and its path in MAST's archive of TESS targets, from MAST's CAOM observation table. `remote.GetFile` fetches each file once into the cache, and `tess.ReadLightCurve` reads it. (#1364)
+- **`gaia.Provider.EclipsingBinaries` reads a release's eclipsing binaries around a position**: each source's period, and the time, duration and depth of each of its eclipses, from the model Gaia fitted to its G-band light curve (`vari_eclipsing_binary`, DR3 or DR4), as `gaia.EclipsingBinary` and `gaia.Eclipse`. Eclipse times are in TDB, converted from Gaia's TCB; they agree within three standard deviations with the Kepler pipeline's ephemerides of four Kepler eclipsing binaries. (#1365)
+- **`mast.TESSLightCurvesWithin` lists the TESS light curves of every star in a cone**, from MAST's CAOM observation table, and each `mast.TESSLightCurve` now carries the star's TESS Input Catalog position. (#1367)
+- **`bls.Semicoherent` sums each segment's strongest boxes at every trial period and duration**, every segment folded by itself, so a long light curve's first pass needs a period grid set by its longest segment rather than by its whole span. (#1370)
+- **`plan.Result.Unknown` marks a check that had nothing to decide on**, such as a target with no magnitude, and `plan.MissingDataPolicy`, set as `LimitingMagnitudeConstraint.Missing`, says whether a hard cutoff passes one, as it does by default. A `plan.SkyDepth` returns `plan.ErrSkyDomainLimit` for a sky its model does not cover. (#1381)
+
+### Changed
+- The `examples` module requires v0.29.0, so it resolves against the current release for anyone who fetches it directly. (#1362)
+- **`remote.MAST` waits up to 5 minutes for an answer, not 30 seconds**, since MAST takes minutes to search a cone. (#1367)
+- **`bls.Semicoherent` is about 1.4 times faster, and 3 times built with `GOEXPERIMENT=simd` on amd64**, where it bins the measurements and scores the boxes with vectors. (#1371)
+- **`vet.Vet` and, built with `GOEXPERIMENT=simd` on amd64, `bls.Semicoherent` run faster, with the same results but for rounding.** `bls.Semicoherent` then uses AVX-512 or AVX2 vectors on every processor that has them; the `simd` package gave it 128-bit ones, slower than scalar code, on a processor without VPCLMULQDQ. `GODEBUG`'s `simd` setting no longer changes that. The time `vet.Combine` takes to find `MinLeaveOneOutSNR` grows with the number of events and not its square, and the value can change in its last digits; the result is undefined for depths that differ by more than about 10¹⁵⁴, whose square overflows. On arm64, `bls.Semicoherent` no longer fuses the multiplication and subtraction that give a phase, so a time on a phase bin's edge goes to the same bin as on amd64. A box whose weight is lost in rounding beside its segment's no longer fails the whole search with `ErrNumericRange`, and a time 2⁵¹ or more of the shortest period away gives that error, where it could panic or fall in a meaningless bin. `bls.Search` sums the baseline's own measurements rather than take the box's from a total: `Depth`, `DepthSigma` and `Power` can change in their last digits, and a baseline some 10³⁰ times lighter than the box no longer gives a wrong depth, no dip or an error. (#1372)
+- **astrogo requires `github.com/scigolib/hdf5` v0.16.1.** Its decoder now refuses a CAMS file in which a dataset's stored size disagrees with its shape and element size, still reported as `ErrMalformed`. `klauspost/pgzip` moves to v1.3.1, and three indirect requirements move with it. (#1375)
+- **The roadmap and `docs/skybrightness.md` no longer list shipped work as missing**: horizon tables and the `Horizon` constraint, the CIE luminosity curves, the Moon's orientation, Earth's shadow and the parallactic angle. The weather item names the symbols planned for it. (#1378)
+- **Built with `GOEXPERIMENT=simd` for anything but amd64, `bls.Semicoherent` runs its scalar kernel.** The `simd` package's 128-bit vectors were slower on an Apple M1, 30.5 µs a scan against 21.6 µs. Under WebAssembly they took about a quarter less time, but CI does not build that. (#1380)
+- **A constraint returns an error for an input it cannot measure, which ends the search or schedule**: a target or ephemeris position that is not finite, a refraction model that gives no finite angle, a `plan.SkyDepth` of NaN, a `plan.TimeWindow` edge or `plan.Horizon` margin that is NaN or infinite. Most used to pass or fail targets. Leave a window's side open with the zero `Time`. (#1381)
+- **`plan` returns an error for a target with no finite altitude (`coord.ErrNotFinite`) and for a NaN constraint threshold (the new `plan.ErrInvalidThreshold`)**, from every search, ranking, schedule, `VisibilityEvents` and `GetDetails`. `plan.VisibleTonight` goes on without such a target and reports it with `plan.ErrIncomplete`. A caller's own `MagnitudeComputer` with no photometry must return `plan.ErrNoMagnitude`; any other error now ends the search. (#1383)
+- **`remote.ErrDownloadFailed` now also matches a transfer that was refused or cut off, and a cache write that failed.** For a file refused over HTTP, `errors.Is` with `fs.ErrNotExist` or `fs.ErrPermission` works as before. `os.IsNotExist` and `os.IsPermission` no longer match one, since neither unwraps the error that carries the status. (#1384)
+
+### Fixed
+- **`kplr.ReadBonusLightCurve` refused the light curve of every star outside the Kepler Input Catalog**, whose blank KEPLERID did not parse. It now reads `KeplerID` 0 when GAIAID names the star. (#1369)
+- **`Site.WithTimeZone` and `Site.WithHorizon` dropped the height set by `WithHorizonHeight`**, so choosing a time zone for a site 2000 m above its horizon moved sunrise and sunset by 6 minutes. Both now copy every field of the site. (#1376)
+- **`GetDetails` ignored `WithHorizonHeight` and `WithHorizonRefraction`**, so its rise and set were minutes from the ones `SunEvents` reports for a site on a mountain. Pass the site in the new `DetailOverrides.Site` to have them on its horizon; one that is not where the `Context` is returns `ErrSiteElsewhere`. (#1377)
+- **`ScatteredMoonlight` gave ROLO the Sun's selenographic longitude with the wrong sign**, so moonlight was too faint before full Moon and too bright after it, by 0.14 mag in V at a 90° phase angle. `magnitude.ROLOGeometry.SolarLongitude` documented the same wrong sign: code that calls `ROLOReflectance` directly must pass it positive before full Moon. (#1379)
+- **A hard `plan.LimitingMagnitudeConstraint` passed a target with no magnitude even below the horizon or in Earth's shadow.** It now checks the horizon and the shadow first, and its `ScoreMultiplier` gives such a target 0, not 1. `plan.Result.Value` is always finite, so every result marshals to JSON; it could be infinite or NaN. (#1381)
+- **An asteroid built without `WithHG` or `WithHG1G2` was given H = 0**, a bright magnitude and, with an albedo, a size. It now has neither, and its magnitude is the new `plan.ErrNoMagnitude`. `plan.LimitingMagnitudeConstraint` and the scheduling strategies no longer hide a failed magnitude or score: the error is returned. (#1383)
+- **An error for a file that a server refused now carries the HTTP status**, read through `interface{ HTTPStatus() int }` as for an API call, and names the URL and the host that answered. It used to read `permission denied` or `file does not exist`, even when the server was down. Refusals by Horizons and FINK keep their status too. (#1384)
+- **A file download no longer fails when the program closes `net/http`'s default connections**, with `http: CloseIdleConnections called`. Downloads now use connections of their own, configured like `http.DefaultTransport`, as API calls already did. An `http.RoundTripper` of another type installed there is no longer used for them. (#1384)
+
+### Security
+- **Errors from file downloads no longer show credentials held in a URL**: the user name and password of a source set with `remote.SetURL`, and the signed query of a download redirected to an object store. (#1384)
+
 ## [0.29.0] — 2026-12-15
 
 ### Added
@@ -3726,7 +3761,8 @@ First observatory-grade release. Validated against USNO, JPL Horizons, and NASA 
 - `VisibleIntervals` creates independent Contexts per grid step (correct; each step is a different epoch)
 - IERS EOP data fetched via `go:generate`, not at runtime
 
-[Unreleased]: https://github.com/TuSKan/astrogo/compare/v0.29.0...HEAD
+[Unreleased]: https://github.com/TuSKan/astrogo/compare/v0.30.0...HEAD
+[0.30.0]: https://github.com/TuSKan/astrogo/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/TuSKan/astrogo/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/TuSKan/astrogo/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/TuSKan/astrogo/compare/v0.26.0...v0.27.0
