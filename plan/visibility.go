@@ -502,5 +502,10 @@ func find(
 		return nil, ErrNotObservable
 	}
 
-	return observableWindows(obs, start, end, step, site, ctxAt, constraints...)
+	windows, err := observableWindows(obs, start, end, step, site, ctxAt, constraints...)
+	if err == nil && windows == nil {
+		windows = []Window{} // it has never been nil, unlike ObservableWindows's
+	}
+
+	return windows, err
 }

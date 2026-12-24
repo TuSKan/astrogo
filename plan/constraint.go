@@ -188,8 +188,11 @@ func (p MissingDataPolicy) String() string {
 // [VisibleTonight] go on without the target, and report it with
 // [ErrIncomplete]. The constraints of this package that measure from the
 // target's position give an error, wrapping [coord.ErrNotFinite], for a target
-// whose position is not finite. Those that have a Threshold give one for every
-// target, wrapping [ErrInvalidThreshold], when it is NaN.
+// whose position is not finite.
+//
+// A constraint of this package that is set up wrong, as with a Threshold of NaN,
+// gives an error for every target, such as [ErrInvalidThreshold]. A search or a
+// schedule, those two included, returns it before it begins.
 type Constraint interface {
 	// Check evaluates the constraint for a given target, time, and site.
 	Check(obj Observable, site *Site, t epoch.Time) (Result, error)
@@ -202,6 +205,10 @@ type Constraint interface {
 //
 // Constraints that implement this interface will receive cached Contexts
 // in the scheduling hot path. Those that don't will fall back to Constraint.Check.
+//
+// A type that embeds one of this package's constraints has its CheckCtx as well.
+// If it has a Check of its own it needs a CheckCtx of its own too, or the
+// embedded one answers in its place.
 type ConstraintCtx interface {
 	Constraint
 	// CheckCtx is like Check but uses a pre-built coord.Context.

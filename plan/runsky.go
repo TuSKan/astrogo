@@ -131,6 +131,10 @@ func (s *runSky) freeze() { s.frozen = true }
 // at an instant, and so can be answered from a run's record. It is the
 // built-in Sun, MoonSep and MoonIllum. Their CheckCtx is checkSky with no
 // record.
+//
+// A caller's type that embeds one of them has checkSky too, promoted, and its
+// own Check besides, so having the method does not make a constraint one: see
+// checkConstraint.
 type skyConstraint interface {
 	checkSky(obj Observable, t epoch.Time, ctx *coord.Context, sky *runSky) (Result, error)
 }
@@ -139,9 +143,14 @@ type skyConstraint interface {
 // run's record when c has one, gives c the Context when c takes one, and
 // otherwise lets c build what it needs.
 func checkConstraint(c Constraint, obj Observable, t epoch.Time, site *Site, ctx *coord.Context, sky *runSky) (Result, error) {
+	if own, ok := c.(skyConstraint); ok {
+		switch c.(type) {
+		case Sun, *Sun, MoonSep, *MoonSep, MoonIllum, *MoonIllum:
+			return own.checkSky(obj, t, ctx, sky)
+		}
+	}
+
 	switch c := c.(type) {
-	case skyConstraint:
-		return c.checkSky(obj, t, ctx, sky)
 	case ConstraintCtx:
 		return c.CheckCtx(obj, site, t, ctx) //nolint:wrapcheck // both callers wrap it, with the instant or as a constraint check
 	default:

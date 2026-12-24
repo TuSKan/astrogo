@@ -1,10 +1,13 @@
 package plan
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -537,11 +540,85 @@ func TestObservableWindowsNeedsAPlaceInTheSky(t *testing.T) {
 
 	start := runSkyStart()
 	always := probe{holds: func(epoch.Time) Result { return Result{Pass: true} }}
-	star := lostStar{NewStar("S", angle.Deg(150), angle.Deg(80))}
 
-	got, err := ObservableWindows(star, runSkySite(t), Window{Start: start, End: start.Add(unit.Hours(1))}, unit.Minutes(10), always)
-	if !errors.Is(err, errLost) {
-		t.Errorf("%d windows and %v, want the error of its Position", len(got), err)
+	for _, c := range []struct {
+		star Observable
+		want error
+	}{
+		{lostStar{NewStar("Lost Star", angle.Deg(150), angle.Deg(80))}, errLost},
+		{NewStar("Nowhere", angle.Deg(math.NaN()), angle.Deg(80)), coord.ErrNotFinite},
+	} {
+		got, err := ObservableWindows(c.star, runSkySite(t), Window{Start: start, End: start.Add(unit.Hours(1))}, unit.Minutes(10), always)
+		if !errors.Is(err, c.want) || !strings.Contains(err.Error(), c.star.Name()) {
+			t.Errorf("%d windows and %v, want %v, and whose it is: %s", len(got), err, c.want, c.star.Name())
+		}
+	}
+}
+
+// TestFindGivesAnEmptyList: with nothing found, Find's list is empty and not nil,
+// which a caller can tell apart once it is written as JSON.
+func TestFindGivesAnEmptyList(t *testing.T) {
+	t.Parallel()
+
+	star, site, ctx := skyConstraintFixture(t, 12)
+	w := Window{Start: ctx.Time(), End: ctx.Time().Add(unit.Hours(1))}
+
+	got, err := Find(asObject(star), site, w, unit.Minutes(10), Altitude{Threshold: angle.Deg(91)})
+	if err != nil || got == nil || len(got) != 0 {
+		t.Errorf("%#v and %v, want an empty list", got, err)
+	}
+}
+
+// TestGatheringStagesKernelsForItsWholeWindow: candidates answer for an hour more
+// at either end than was asked for, so a small body's kernel has to hold that
+// hour too, with the day candidateFromTarget adds and the light time.
+func TestGatheringStagesKernelsForItsWholeWindow(t *testing.T) {
+	t.Cleanup(remote.Capture(remote.NAIFSPK, remote.JPLHorizonsSPK).Restore)
+	remote.SetDataDir(testutil.FileURL(t, t.TempDir()))
+
+	naif := testutil.FileURL(t, t.TempDir())
+
+	source, err := remote.OpenFS(t.Context(), naif)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := remote.WriteFile(t.Context(), source, "planets/de440s.bsp", bytes.NewReader(testutil.SegmentKernel(3, 0, 1))); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := remote.SetURL(remote.NAIFSPK, naif); err != nil {
+		t.Fatal(err)
+	}
+
+	var asked testutil.Recorded[string]
+
+	horizons := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Set(r.URL.Query().Get("START_TIME") + " to " + r.URL.Query().Get("STOP_TIME"))
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"error":"no kernel today"}`))
+	}))
+	t.Cleanup(horizons.Close)
+
+	if err := remote.SetURL(remote.JPLHorizonsSPK, horizons.URL); err != nil {
+		t.Fatal(err)
+	}
+
+	// The hour more is on the other side of noon at both ends, where the whole
+	// days a kernel is asked for by change.
+	w := Window{
+		Start: epoch.FromJD(2461309, epoch.TDB).Add(unit.Minutes(30)),
+		End:   epoch.FromJD(2461310, epoch.TDB).Add(unit.Minutes(-30)),
+	}
+	pallas := resolve.Target{Name: "2 Pallas", ID: "20000002", SPKID: "20000002", Kind: resolve.KindAsteroid, HasH: true, H: 4.1}
+
+	if _, err := GatherVisibleCandidates(t.Context(), w, []resolve.BrightObjectSearcher{listed{pallas}}, nil, 15); !errors.Is(err, ErrIncomplete) {
+		t.Fatalf("GatherVisibleCandidates: %v, want the refused kernel", err)
+	}
+
+	if days := asked.Get(); days != "'JD2461306' to 'JD2461312'" {
+		t.Errorf("a kernel was asked for from %q, want 2461306 to 2461312", days)
 	}
 }
 

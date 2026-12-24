@@ -151,6 +151,38 @@ func TestSearchesRefuseANilSiteOrTarget(t *testing.T) {
 	}
 }
 
+// undemanding is a constraint whose methods take a pointer and read nothing
+// through it.
+type undemanding struct{}
+
+func (*undemanding) Check(plan.Observable, *plan.Site, epoch.Time) (plan.Result, error) {
+	return plan.Result{Pass: true}, nil
+}
+
+// TestANilPointerThatCanAnswerIsAConstraint: only a pointer whose methods need
+// what it points to is refused for being nil.
+func TestANilPointerThatCanAnswerIsAConstraint(t *testing.T) {
+	t.Parallel()
+
+	site, err := plan.NewSite("Paranal", angle.LatDeg(-24.6272), angle.LonDeg(-70.4045), unit.Meters(2635))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := hours(epoch.Date(2026, time.June, 15, 0, 0, 0, 0, time.UTC), 6)
+	star := plan.NewStar("Vega", angle.Deg(279.23), angle.Deg(38.78))
+
+	var c *undemanding
+
+	if got, err := plan.ObservableWindows(star, site, w, unit.Minutes(5), c); err != nil || len(got) != 1 {
+		t.Errorf("ObservableWindows: %d windows and %v, want all of it", len(got), err)
+	}
+
+	if got, err := plan.IsObservable(star, site, w.Start, c); err != nil || !got.Observable {
+		t.Errorf("IsObservable: %v and %v, want true", got.Observable, err)
+	}
+}
+
 // TestEverythingRefusesANilConstraint: a nil constraint is an error wherever
 // constraints are given, at one instant too. It used to panic, and in a ranking
 // or a filter on another goroutine, where a caller's recover does not reach.

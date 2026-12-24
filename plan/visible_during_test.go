@@ -1912,3 +1912,120 @@ func TestVisibleDuringIsTheSameFromManyGoroutines(t *testing.T) {
 
 	wg.Wait()
 }
+
+// passes answers for a caller's own constraint: everything will do. The other
+// types are what such a constraint can be made around, whose sky a search works
+// out once for all of its targets.
+type (
+	passes       struct{}
+	sunValue     struct{ plan.Sun }
+	sunPointer   struct{ *plan.Sun }
+	sepValue     struct{ plan.MoonSep }
+	sepPointer   struct{ *plan.MoonSep }
+	illumValue   struct{ plan.MoonIllum }
+	illumPointer struct{ *plan.MoonIllum }
+)
+
+func (passes) Check(plan.Observable, *plan.Site, epoch.Time) (plan.Result, error) {
+	return plan.Result{Pass: true}, nil
+}
+
+func (passes) CheckCtx(plan.Observable, *plan.Site, epoch.Time, *coord.Context) (plan.Result, error) {
+	return plan.Result{Pass: true}, nil
+}
+
+// objectStar is a star as Find takes one.
+type objectStar struct{ *plan.Star }
+
+func (s objectStar) ICRS(t epoch.Time) (coord.ICRS, error) {
+	return s.Position(t) //nolint:wrapcheck // the star's own answer
+}
+
+// TestACallersConstraintIsNotTheOneInsideIt: a type around a Sun, a MoonSep or a
+// MoonIllum has a Check of its own. What is inside it rejects every instant, or
+// is a nil pointer, and is not to be asked.
+func TestACallersConstraintIsNotTheOneInsideIt(t *testing.T) {
+	t.Parallel()
+
+	site := quintaCalixtoSite(t)
+	w := hours(testNight, 12)
+	star := plan.NewStar("Sirius", sirius.Coord.RA(), sirius.Coord.Dec())
+
+	for name, c := range map[string]plan.Constraint{
+		"a Sun": struct {
+			passes
+			sunValue
+		}{sunValue: sunValue{plan.Sun{Threshold: angle.Deg(-90)}}},
+		"a nil *Sun": struct {
+			passes
+			sunPointer
+		}{},
+		"a MoonSep": struct {
+			passes
+			sepValue
+		}{sepValue: sepValue{plan.MoonSep{Threshold: angle.Deg(181)}}},
+		"a nil *MoonSep": struct {
+			passes
+			sepPointer
+		}{},
+		"a MoonIllum": struct {
+			passes
+			illumValue
+		}{illumValue: illumValue{plan.MoonIllum{Threshold: -1}}},
+		"a nil *MoonIllum": struct {
+			passes
+			illumPointer
+		}{},
+	} {
+		// The one inside, where there is one, would let nothing through.
+		windows := map[string]func() ([]plan.Window, error){
+			"ObservableWindows": func() ([]plan.Window, error) {
+				return plan.ObservableWindows(star, site, w, unit.Minutes(10), c)
+			},
+			"Find": func() ([]plan.Window, error) {
+				return plan.Find(objectStar{star}, site, w, unit.Minutes(10), c)
+			},
+			"VisibleDuring": func() (ws []plan.Window, err error) {
+				got, err := plan.VisibleDuring(t.Context(), site, w, stars(sirius), nil, 2, plan.WithConstraints(c))
+				if vo, ok := findByName(got, "Sirius"); ok {
+					for _, vw := range vo.Windows {
+						ws = append(ws, vw.Window)
+					}
+				}
+
+				return ws, err
+			},
+			"a schedule": func() (ws []plan.Window, err error) {
+				planner, err := plan.NewPlanner(site, []plan.Constraint{c})
+				if err != nil {
+					return nil, err
+				}
+
+				got, err := plan.NewScheduler(planner, &plan.GreedyStrategy{}, nil).
+					BuildSchedule(w, []*plan.Block{{ID: "B1", Target: star, Duration: unit.Minutes(30)}})
+				if err != nil {
+					return nil, err
+				}
+
+				for range got.Blocks {
+					ws = append(ws, w)
+				}
+
+				return ws, nil
+			},
+		}
+
+		for call, find := range windows {
+			var got []plan.Window
+
+			err := noPanic(func() (err error) {
+				got, err = find()
+
+				return err
+			})
+			if err != nil || len(got) != 1 {
+				t.Errorf("%s with a constraint around %s: %d windows and %v, want one", call, name, len(got), err)
+			}
+		}
+	}
+}
