@@ -45,8 +45,10 @@ type SkyDepth interface {
 	// answer, and the constraint makes it an error.
 	//
 	// A model asked about a sky it does not cover returns an error wrapping
-	// [ErrSkyDomainLimit]. Any other error ends the check, and the search or
-	// the schedule it is part of.
+	// [ErrSkyDomainLimit]. Any other error ends the check, and the
+	// [ObservableWindows] search or the schedule it is part of. [VisibleDuring]
+	// goes on without the object it was checking, and reports it with
+	// [ErrIncomplete].
 	LimitingMagnitudeAt(t epoch.Time, alt, az angle.Angle) (float64, error)
 }
 
@@ -253,6 +255,14 @@ func (d detection) undecided() (string, bool) {
 // margin is how much deeper the sky is than the target needs, in magnitudes.
 func (d detection) margin() float64 { return d.limMag - d.required }
 
+func (c LimitingMagnitudeConstraint) setupErr() error {
+	if c.Sky == nil {
+		return fmt.Errorf("constraint: limiting magnitude: %w", ErrNoSkyDepth)
+	}
+
+	return nil
+}
+
 // evaluate resolves how deep the sky is where the target is, and how deep it
 // needs to be.
 //
@@ -260,8 +270,8 @@ func (d detection) margin() float64 { return d.limMag - d.required }
 // whether or not its magnitude is known, and Sky is asked only when there is a
 // magnitude to hold its answer against.
 func (c LimitingMagnitudeConstraint) evaluate(obj Observable, ctx *coord.Context) (detection, error) {
-	if c.Sky == nil {
-		return detection{}, fmt.Errorf("constraint: limiting magnitude: %w", ErrNoSkyDepth)
+	if err := c.setupErr(); err != nil {
+		return detection{}, err
 	}
 
 	altaz, err := skyAltAzCtx(obj, ctx.Time(), ctx)

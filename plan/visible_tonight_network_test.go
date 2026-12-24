@@ -97,15 +97,16 @@ func TestVisibleTonight_MinorBodiesRespectMagLimit(t *testing.T) {
 			continue
 		}
 
-		if r.ApparentMag >= 5 {
-			t.Errorf("minor body %q ApparentMag = %v, want < 5 (magLimit)", r.Target.Name, r.ApparentMag)
+		w := best(t, r)
+		if w.ApparentMag >= 5 {
+			t.Errorf("minor body %q ApparentMag = %v, want < 5 (magLimit)", r.Target.Name, w.ApparentMag)
 		}
 
 		if r.Target.Name == "" || r.Target.SPKID == "" {
 			t.Errorf("expected populated Name/SPKID for a real minor body, got %+v", r.Target)
 		}
 
-		t.Logf("found minor body: %s (%s), mag=%.2f, constellation=%s", r.Target.Name, r.Target.Kind, r.ApparentMag, r.Constellation)
+		t.Logf("found minor body: %s (%s), mag=%.2f, constellation=%s", r.Target.Name, r.Target.Kind, w.ApparentMag, w.Constellation)
 	}
 }
 
@@ -234,11 +235,12 @@ func TestVisibleTonight_PlanetaryMoons(t *testing.T) {
 			t.Errorf("expected a populated Name for a planetary moon, got %+v", r.Target)
 		}
 
-		if r.ApparentMag >= 16 {
-			t.Errorf("planetary moon %q ApparentMag = %v, want < 16 (magLimit)", r.Target.Name, r.ApparentMag)
+		w := best(t, r)
+		if w.ApparentMag >= 16 {
+			t.Errorf("planetary moon %q ApparentMag = %v, want < 16 (magLimit)", r.Target.Name, w.ApparentMag)
 		}
 
-		t.Logf("found planetary moon: %s, mag=%.2f, constellation=%s", r.Target.Name, r.ApparentMag, r.Constellation)
+		t.Logf("found planetary moon: %s, mag=%.2f, constellation=%s", r.Target.Name, w.ApparentMag, w.Constellation)
 	}
 }
 

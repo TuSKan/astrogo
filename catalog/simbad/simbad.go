@@ -36,7 +36,7 @@ func (p *Provider) Name() string {
 
 // Capabilities lists the supported remote query capacities.
 func (p *Provider) Capabilities() []resolve.Capability {
-	return []resolve.Capability{resolve.CapObjectResolution, resolve.CapMagnitudeBrowse}
+	return []resolve.Capability{resolve.CapObjectResolution, resolve.CapMagnitudeBrowse, resolve.CapFixedObjects}
 }
 
 // Resolve identifies the single object a name refers to.

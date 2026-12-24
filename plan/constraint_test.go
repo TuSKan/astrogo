@@ -297,11 +297,11 @@ func TestConstraintValuesAreFinite(t *testing.T) {
 	constraints := []Constraint{
 		Altitude{Threshold: angle.Deg(30)}, Airmass{Threshold: 2}, Horizon{}, Sun{}, SunSep{}, MoonSep{},
 		MoonIllum{Threshold: 0.5}, GalacticLatitude{}, TimeWindow{}, TimeWindow{Start: ctx.Time()},
-		LimitingMagnitudeConstraint{Sky: fixedDepth(20), Boolean: true},
+		LimitingMagnitudeConstraint{Sky: fixedDepth(20), Boolean: true}, TargetIllumination{max: 1},
 	}
 
 	for name, s := range sites {
-		for _, obj := range []Observable{up, down} {
+		for _, obj := range []Observable{up, down, NewMoon(eph.Default())} {
 			eval, err := IsObservable(obj, s, ctx.Time(), constraints...)
 			if err != nil {
 				t.Fatalf("%s, %s: %v", name, obj.Name(), err)
@@ -334,7 +334,8 @@ func (lostBody) GeocentricVec(epoch.Time) (vector.Vec3, error) {
 // TestConstraintsRefuseATargetWithNoPlace: every constraint that measures from
 // the target's position gives an error for one whose position is not finite. It
 // calls CheckCtx because IsObservable refuses such a star before any constraint
-// runs, and a scheduler does not.
+// runs, and a scheduler does not. A star has no phase wherever it is, so a
+// TargetIllumination is asked about the moving body alone.
 func TestConstraintsRefuseATargetWithNoPlace(t *testing.T) {
 	t.Parallel()
 
@@ -359,6 +360,11 @@ func TestConstraintsRefuseATargetWithNoPlace(t *testing.T) {
 				t.Errorf("%s: %T gives %+v, %v; want coord.ErrNotFinite", name, c, got, err)
 			}
 		}
+	}
+
+	c := TargetIllumination{max: 1}
+	if got, err := c.CheckCtx(targets["a moving body"], site, ctx.Time(), ctx); !errors.Is(err, coord.ErrNotFinite) {
+		t.Errorf("a moving body: %T gives %+v, %v; want coord.ErrNotFinite", c, got, err)
 	}
 }
 
@@ -450,6 +456,11 @@ func TestATargetWithNoPlaceIsNotObservable(t *testing.T) {
 			},
 			"ObservableWindows": func() error {
 				_, err := ObservableWindows(target, site, w, unit.Minutes(10))
+
+				return err
+			},
+			"Find": func() error {
+				_, err := Find(asObject(target), site, w, unit.Minutes(10))
 
 				return err
 			},
@@ -577,6 +588,90 @@ func TestConstraintsRefuseANaNThreshold(t *testing.T) {
 			if err != nil || got.Pass != pass || got.Unknown {
 				t.Errorf("%s with a threshold of %v: %+v, %v; want Pass %v", name, threshold, got, err, pass)
 			}
+		}
+	}
+}
+
+// TestAConstraintSetUpWrongIsFoundAtOnce: a search and a schedule ask nothing
+// more of an instant once one constraint has failed, so a mistake in the next
+// one went unseen for as long as the target was not up. It is the caller's
+// mistake and not the target's, so it is an error without the target's name.
+func TestAConstraintSetUpWrongIsFoundAtOnce(t *testing.T) {
+	t.Parallel()
+
+	star, site, ctx := skyConstraintFixture(t, 12)
+	w := Window{Start: ctx.Time(), End: ctx.Time().Add(unit.Hours(2))}
+	never := Altitude{Threshold: angle.Deg(91)}
+	nan := angle.Deg(math.NaN())
+
+	schedule := func(s Strategy, planners, blocks Constraint) error {
+		planner, err := NewPlanner(site, []Constraint{never, planners})
+		if err != nil {
+			t.Fatalf("NewPlanner: %v", err)
+		}
+
+		_, err = NewScheduler(planner, s, nil).BuildSchedule(w, []*Block{
+			{ID: "B1", Target: star, Duration: unit.Minutes(10), Constraints: []Constraint{blocks}},
+		})
+
+		return err
+	}
+
+	calls := func(c Constraint) map[string]func() error {
+		return map[string]func() error{
+			"ObservableWindows": func() error {
+				_, err := ObservableWindows(star, site, w, unit.Minutes(10), never, c)
+
+				return err
+			},
+			"Find": func() error {
+				_, err := Find(asObject(star), site, w, unit.Minutes(10), never, c)
+
+				return err
+			},
+			// The next transit is five days after the window.
+			"ObserveTransits": func() error {
+				e := TransitEphemeris{Epoch: w.End.TDB().Add(unit.Days(5)), Period: unit.Days(20), Duration: unit.Hours(2)}
+				_, err := ObserveTransits(e, star, site, w, TransitWindow{}, nil, never, c)
+
+				return err
+			},
+			"a planner's schedule": func() error { return schedule(&GreedyStrategy{}, c, never) },
+			"a block's schedule":   func() error { return schedule(&PriorityStrategy{}, never, c) },
+			"a caller's own base": func() error {
+				return schedule(&SwapOptimizedStrategy{Base: seedStrategy{&Schedule{Site: site, Window: w}}}, never, c)
+			},
+		}
+	}
+
+	for _, c := range []struct {
+		bad  Constraint
+		want error
+	}{
+		{Altitude{Threshold: nan}, ErrInvalidThreshold},
+		{Airmass{Threshold: math.NaN()}, ErrInvalidThreshold},
+		{Sun{Threshold: nan}, ErrInvalidThreshold},
+		{&MoonSep{Threshold: nan}, ErrInvalidThreshold},
+		{MoonIllum{Threshold: math.NaN()}, ErrInvalidThreshold},
+		{SunSep{Threshold: nan}, ErrInvalidThreshold},
+		{GalacticLatitude{Threshold: nan}, ErrInvalidThreshold},
+		{Horizon{Margin: angle.Deg(math.Inf(1))}, ErrInvalidThreshold},
+		{TimeWindow{Start: epoch.FromJD(math.NaN(), epoch.UTC)}, ErrNonFiniteInterval},
+		{TimeWindow{End: epoch.FromJD(math.NaN(), epoch.UTC)}, ErrNonFiniteInterval},
+		{LimitingMagnitudeConstraint{}, ErrNoSkyDepth},
+		{nil, ErrNilConstraint},
+		{(*Altitude)(nil), ErrNilConstraint},
+	} {
+		for name, call := range calls(c.bad) {
+			if err := call(); !errors.Is(err, c.want) || strings.Contains(err.Error(), star.Name()) {
+				t.Errorf("%s with %T: %v, want %v, without the target's name", name, c.bad, err, c.want)
+			}
+		}
+	}
+
+	for name, call := range calls(TimeWindow{Start: w.Start.Add(unit.Hours(-1))}) {
+		if err := call(); err != nil {
+			t.Errorf("%s with a window left open at one end: %v", name, err)
 		}
 	}
 }

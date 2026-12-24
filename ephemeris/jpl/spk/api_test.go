@@ -1,7 +1,6 @@
 package spk
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -51,6 +50,11 @@ func TestApiHorizonsRequest(t *testing.T) {
 			t.Errorf("COMMAND = %q, want '499'", got)
 		}
 
+		// Whole days of TDB, which is how Horizons reads the times.
+		if got, want := r.URL.Query().Get("START_TIME")+r.URL.Query().Get("STOP_TIME"), "'JD2451545''JD2451546'"; got != want {
+			t.Errorf("START_TIME and STOP_TIME = %s, want %s", got, want)
+		}
+
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"result":"Target body name: Mars"}`))
 	}))
@@ -60,10 +64,7 @@ func TestApiHorizonsRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	start := epoch.FromJD(2451545.0, epoch.UTC)
-	end := epoch.FromJD(2451546.0, epoch.UTC)
-
-	resp, err := apiHorizonsRequest(context.Background(), "499", start, end)
+	resp, err := apiHorizonsRequest(context.Background(), "499", daySpan{2451545, 2451546})
 	if err != nil {
 		t.Fatalf("apiHorizonsRequest: %v", err)
 	}
@@ -127,12 +128,10 @@ func TestMapHorizonsStatus(t *testing.T) {
 func TestCacheAPIReusesExistingFile(t *testing.T) {
 	fsys := tempBucket(t)
 
-	if err := remote.WriteFile(context.Background(), fsys, "433.bsp", bytes.NewReader(testDAFHeader())); err != nil {
-		t.Fatalf("seed kernel object: %v", err)
-	}
-
 	start := epoch.FromJD(2451545.0, epoch.UTC)
 	end := epoch.FromJD(2451546.0, epoch.UTC)
+
+	storeKernel(t, fsys, "433.bsp", testKernel(2451544, 2451547))
 
 	readers, err := CacheAPI(context.Background(), fsys, "", "433", start, end)
 	if err != nil {
@@ -161,7 +160,7 @@ func TestCacheAPIGeneratesFromHorizons(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"spk_file_id":"generated433","spk":"` + spkB64 + `"}`))
+		_, _ = w.Write([]byte(`{"spk_file_id":"20000433","spk":"` + spkB64 + `"}`))
 	}))
 	defer srv.Close()
 
@@ -185,7 +184,8 @@ func TestCacheAPIGeneratesFromHorizons(t *testing.T) {
 		t.Errorf("close: %v", err)
 	}
 
-	if _, err := fs.Stat(fsys, "generated433.bsp"); err != nil {
+	// Under the name it was asked for by, or it is never found again.
+	if _, err := fs.Stat(fsys, "433_2451544_2451547.bsp"); err != nil {
 		t.Error("expected the generated SPK object to be stored in the bucket")
 	}
 }
@@ -377,12 +377,15 @@ func TestCommandCandidates(t *testing.T) {
 		kernel string
 		want   []string
 	}{
-		{"short in-range designation tries bare form first", "433", []string{"433", "DES=433;", "DES=433;CAP"}},
+		{"a number is that asteroid and nothing else", "433", []string{"433;"}},
+		{"a number a planet has too", "1", []string{"1;"}},
+		{"a number as Horizons writes it", "433;", []string{"433;"}},
 		{"real asteroid SPK-ID skips the doomed bare attempt", "20000004", []string{"DES=20000004;", "DES=20000004;CAP"}},
 		{"real comet SPK-ID skips the doomed bare attempt", "1000036", []string{"DES=1000036;", "DES=1000036;CAP"}},
 		{"non-numeric designation tries bare form first", "2003 UB313", []string{"2003 UB313", "DES=2003 UB313;", "DES=2003 UB313;CAP"}},
-		{"boundary value at the numbered-asteroid ceiling still tries bare", "895910", []string{"895910", "DES=895910;", "DES=895910;CAP"}},
-		{"one past the ceiling skips bare", "895911", []string{"DES=895911;", "DES=895911;CAP"}},
+		{"a number Horizons has no asteroid for yet", "895911", []string{"895911;"}},
+		{"the highest number there can be", "999999", []string{"999999;"}},
+		{"one past it is a designation", "1000000", []string{"DES=1000000;", "DES=1000000;CAP"}},
 	}
 
 	for _, tt := range tests {

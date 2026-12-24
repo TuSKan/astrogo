@@ -36,8 +36,8 @@ var (
 	// base kernel.
 	//
 	// Horizons wants its own designation syntax for small bodies: "433" and
-	// "433;" resolve to Eros while the name does not, and "DES=433;"
-	// resolves to a different object entirely. Getting that wrong is easy;
+	// "433;" are Eros while the name is not, and "DES=433;"
+	// is a different object entirely. Getting that wrong is easy;
 	// getting it wrong silently is what this refuses.
 	ErrNoSmallBodyKernel = errors.New("jpl: no small-body kernel for designation")
 
@@ -46,11 +46,11 @@ var (
 	//
 	// The load succeeds in every mechanical sense — a kernel arrives, a
 	// segment parses, a new body appears — and the object is simply somebody
-	// else. Asking for "1" returns comet 1000036 rather than 1 Ceres,
-	// because a bare number resolves against the major-body and comet
-	// indices first; "DES=433;" returns 248370 rather than Eros. Both are
-	// quieter than a failure and worse.
-	ErrWrongSmallBody = errors.New("jpl: horizons returned a different small body")
+	// else. Horizons reads "DES=433;" as 248370 and "DES=1;" as a comet, and
+	// taking either for the asteroid of that number is quieter than a failure
+	// and worse. It is [spk.ErrWrongSmallBody], which refuses such a kernel
+	// before it is stored.
+	ErrWrongSmallBody = spk.ErrWrongSmallBody
 )
 
 // kmPerAU is the number of kilometers in one Astronomical Unit.
@@ -127,7 +127,9 @@ type Provider struct {
 // Option configures a Provider.
 type Option func(*Provider)
 
-// WithTimeInterval sets the time interval for which the provider is valid.
+// WithTimeInterval is the interval a small body's kernel has to cover, and what
+// JPL Horizons is asked for when no cached kernel covers it. Planet and moon
+// kernels come whole, so it says nothing to them.
 func WithTimeInterval(start, end epoch.Time) Option {
 	return func(p *Provider) {
 		p.startTime = start
@@ -145,7 +147,7 @@ func WithKernel(name string) Option {
 //
 // The source selects the kind of JPL data (Planets, SmallBody, Asteroids,
 // Comets). The kernel identifies the specific dataset (e.g. "de442", "433").
-func NewProvider(ctx context.Context, source core.Source, kernel string, opts ...Option) (*Provider, error) {
+func NewProvider(ctx context.Context, source core.Source, kernel string, opts ...Option) (_ *Provider, err error) {
 	p := &Provider{
 		ByTarget:         make(map[int32][]SegmentRef),
 		ByTargetCoverage: make(map[int32]TargetCoverage),
@@ -156,7 +158,13 @@ func NewProvider(ctx context.Context, source core.Source, kernel string, opts ..
 		opt(p)
 	}
 
-	var err error
+	// The caller never holds a provider that failed, so what it opened is closed
+	// here. A small body is refused after the planetary kernel is open.
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, p.Close())
+		}
+	}()
 
 	switch p.source {
 	case core.Planets:
@@ -234,13 +242,11 @@ func NewProvider(ctx context.Context, source core.Source, kernel string, opts ..
 
 		k, err := spk.CacheDownload(ctx, key)
 		if err != nil {
-			return nil, errors.Join(fmt.Errorf("jpl: cache kernel %s: %w", extra, err), p.Close())
+			return nil, fmt.Errorf("jpl: cache kernel %s: %w", extra, err)
 		}
 
-		// addKernelPath closes a kernel it cannot add; what was loaded before
-		// it is closed here, since the caller never holds this provider.
 		if err := p.addKernelPath(k, key); err != nil {
-			return nil, errors.Join(fmt.Errorf("jpl: add kernel %s: %w", extra, err), p.Close())
+			return nil, fmt.Errorf("jpl: add kernel %s: %w", extra, err)
 		}
 	}
 
@@ -522,16 +528,23 @@ func (p *Provider) SupportedBodies() []core.ID {
 //
 // What the caller asked for is a body, so that is what is checked for — not
 // whether a file arrived. Counting readers is not enough: Horizons answers
-// some designations with a kernel carrying no small-body segment at all
-// ("1;" and "4;" both do), so a non-empty slice can still leave the provider
-// with nothing but its planetary base. Comparing the body set before and
-// after states the actual requirement.
+// some designations with a kernel carrying no small-body segment at all, so a
+// non-empty slice can still leave the provider with nothing but its planetary
+// base. Comparing the body set before and after states the actual requirement.
+//
+// It takes the readers over, and closes those it does not add.
 func (p *Provider) loadSmallBodyKernels(readers []*spk.Reader) error {
 	before := len(p.SupportedBodies())
 
-	for _, reader := range readers {
+	for i, reader := range readers {
 		if err := p.AddKernel(reader); err != nil {
-			return fmt.Errorf("jpl: failed to load small-body kernel: %w", err)
+			err = fmt.Errorf("jpl: failed to load small-body kernel: %w", err)
+
+			for _, left := range readers[i:] {
+				err = errors.Join(err, left.Close())
+			}
+
+			return err
 		}
 	}
 
@@ -570,12 +583,12 @@ func numberedAsteroid(designation string) (core.ID, bool) {
 // verifyRequestedBodyLoaded checks that the body loaded is the body asked
 // for, when the designation says which one that is.
 //
-// A bare number is ambiguous to Horizons: it resolves against the major-body
-// and comet indices before the numbered-asteroid record, so asking for "1"
-// returns comet 1000036 rather than 1 Ceres — and the load succeeds, because
-// a body genuinely was added. The caller then works with a different object
-// entirely, which is the same failure as "DES=433;" resolving to 248370
-// rather than Eros.
+// Horizons has several indices, and one number can be a body in each: "DES=1;"
+// is comet 1000036 and not 1 Ceres. The load of that kernel succeeds, because
+// a body genuinely was added, and the caller then works with a different object
+// entirely. The spk package asks for a number in the one form that means the
+// asteroid and checks the answer's own ID. This checks what is in the kernel,
+// which may be a cached one.
 //
 // A numbered asteroid has a knowable identifier, so this is checkable rather
 // than a matter of trusting the syntax: asteroid n must arrive as
@@ -600,9 +613,7 @@ func (p *Provider) verifyRequestedBodyLoaded(loaded []core.ID) error {
 		return nil
 	}
 
-	return fmt.Errorf("%w: asked for %q and Horizons returned %v, which does not include %s; "+
-		"a bare number resolves against the major-body and comet indices before the "+
-		"numbered-asteroid record, so the object loaded is not the one requested",
+	return fmt.Errorf("%w: asked for %q and the kernel gave %v, which does not include %s",
 		ErrWrongSmallBody, p.kernel, loaded, want)
 }
 

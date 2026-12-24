@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 
 	"github.com/TuSKan/astrogo/angle"
 	"github.com/TuSKan/astrogo/atmosphere"
@@ -95,6 +96,58 @@ func checkThreshold(what string, v float64) error {
 	return nil
 }
 
+// selfChecked is a constraint that can be set up wrong, whatever it is then
+// asked about.
+type selfChecked interface {
+	// setupErr is the error every check gives when the constraint is set up
+	// wrong.
+	setupErr() error
+}
+
+// checkSetup returns the error of the first of constraints that is nil or, for
+// one of this package's, set up wrong. A search and a schedule call it once at
+// the start. They are done with an instant at the first constraint that fails,
+// so one that never passes would hide the mistake in the next.
+func checkSetup(constraints []Constraint) error {
+	for _, c := range constraints {
+		if isNil(c) {
+			return ErrNilConstraint
+		}
+
+		if own, ok := c.(selfChecked); ok && isBuiltin(c) {
+			if err := own.setupErr(); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+// isNil reports whether calling c would dereference a nil pointer: c is nil
+// itself, or a nil pointer to a type whose methods take its value.
+func isNil(c Constraint) bool {
+	if c == nil {
+		return true
+	}
+
+	v := reflect.ValueOf(c)
+
+	return v.Kind() == reflect.Pointer && v.IsNil() && v.Type().Elem().Implements(reflect.TypeFor[Constraint]())
+}
+
+// isBuiltin reports whether c is one of this package's constraints, and not a
+// caller's type that embeds one. That has setupErr too, promoted, and is free to
+// do something else with the fields it reads.
+func isBuiltin(c Constraint) bool {
+	t := reflect.TypeOf(c)
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+
+	return t.PkgPath() == reflect.TypeFor[Altitude]().PkgPath()
+}
+
 // MissingDataPolicy says what a constraint does when the data it decides on is
 // missing. The [Result] has Unknown set either way.
 //
@@ -131,11 +184,15 @@ func (p MissingDataPolicy) String() string {
 // Constraint defines the interface for an observing requirement.
 //
 // An error from a constraint is not a target that failed it: it ends the
-// search, the schedule or the ranking the check is part of. The constraints of
-// this package that measure from the target's position give one, wrapping
-// [coord.ErrNotFinite], for a target whose position is not finite. Those that
-// have a Threshold give one for every target, wrapping [ErrInvalidThreshold],
-// when it is NaN.
+// search, the schedule or the ranking the check is part of. [VisibleDuring] and
+// [VisibleTonight] go on without the target, and report it with
+// [ErrIncomplete]. The constraints of this package that measure from the
+// target's position give an error, wrapping [coord.ErrNotFinite], for a target
+// whose position is not finite.
+//
+// A constraint of this package that is set up wrong, as with a Threshold of NaN,
+// gives an error for every target, such as [ErrInvalidThreshold]. A search or a
+// schedule, those two included, returns it before it begins.
 type Constraint interface {
 	// Check evaluates the constraint for a given target, time, and site.
 	Check(obj Observable, site *Site, t epoch.Time) (Result, error)
@@ -148,6 +205,10 @@ type Constraint interface {
 //
 // Constraints that implement this interface will receive cached Contexts
 // in the scheduling hot path. Those that don't will fall back to Constraint.Check.
+//
+// A type that embeds one of this package's constraints has its CheckCtx as well.
+// If it has a Check of its own it needs a CheckCtx of its own too, or the
+// embedded one answers in its place.
 type ConstraintCtx interface {
 	Constraint
 	// CheckCtx is like Check but uses a pre-built coord.Context.
@@ -175,9 +236,38 @@ var (
 	_ ConstraintCtx = MoonIllum{}
 )
 
-// Altitude passes if the target's altitude is >= a threshold.
+// Altitude passes if the target's altitude is >= a threshold and, for one
+// [AltitudeBand] made, not above the band's top.
 type Altitude struct {
+	// Threshold is the lowest altitude that passes.
 	Threshold angle.Angle
+
+	// max is the highest, when hasMax is set. An altitude of zero is a real
+	// limit, so its presence is not read from its value.
+	max    angle.Angle
+	hasMax bool
+}
+
+// AltitudeBand returns an [Altitude] that passes from bottom to top, both
+// included: a target low in the sky, for a photograph over the skyline, or one
+// clear of the zenith an altazimuth mount cannot track through.
+//
+// A bottom above top, or an edge that is not a finite angle, is
+// [ErrInvalidAltitudeBand].
+//
+// A search samples at its step, so a target that crosses the whole band
+// between two samples is missed. Choose a step shorter than the crossing: a
+// star climbs at most 2.5° in ten minutes. One that is over the top for less
+// than a step, as a star that passes near the zenith can be, is missed by
+// [ObservableWindows] in the same way. [VisibleDuring] checks the highest point
+// of each window too, and ends it at the top.
+func AltitudeBand(bottom, top angle.Angle) (Altitude, error) {
+	lo, hi := bottom.Degrees(), top.Degrees()
+	if !finite(lo) || !finite(hi) || lo > hi {
+		return Altitude{}, fmt.Errorf("%w: [%v°, %v°]", ErrInvalidAltitudeBand, lo, hi)
+	}
+
+	return Altitude{Threshold: bottom, max: top, hasMax: true}, nil
 }
 
 // Check evaluates whether the target's altitude meets the threshold.
@@ -192,8 +282,7 @@ func (c Altitude) Check(obj Observable, site *Site, t epoch.Time) (Result, error
 
 // CheckCtx evaluates altitude using a pre-built coord.Context.
 func (c Altitude) CheckCtx(obj Observable, _ *Site, t epoch.Time, ctx *coord.Context) (Result, error) {
-	thresh := c.Threshold.Degrees()
-	if err := checkThreshold("altitude", thresh); err != nil {
+	if err := c.setupErr(); err != nil {
 		return Result{}, err
 	}
 
@@ -203,11 +292,17 @@ func (c Altitude) CheckCtx(obj Observable, _ *Site, t epoch.Time, ctx *coord.Con
 	}
 
 	val := aa.Alt().Degrees()
-	pass := val >= thresh
+	thresh, top := c.Threshold.Degrees(), c.max.Degrees()
+	above := val >= thresh
+	pass := above && (!c.hasMax || val <= top)
 
 	reason := ""
-	if !pass {
+
+	switch {
+	case !above:
 		reason = fmt.Sprintf("altitude %.2f is below threshold %.2f", val, thresh)
+	case !pass:
+		reason = fmt.Sprintf("altitude %.2f is above maximum %.2f", val, top)
 	}
 
 	return Result{
@@ -216,6 +311,8 @@ func (c Altitude) CheckCtx(obj Observable, _ *Site, t epoch.Time, ctx *coord.Con
 		Reason: reason,
 	}, nil
 }
+
+func (c Altitude) setupErr() error { return checkThreshold("altitude", c.Threshold.Degrees()) }
 
 // Airmass passes if the target's airmass is <= a threshold.
 type Airmass struct {
@@ -234,7 +331,7 @@ func (c Airmass) Check(obj Observable, site *Site, t epoch.Time) (Result, error)
 
 // CheckCtx evaluates airmass using a pre-built coord.Context.
 func (c Airmass) CheckCtx(obj Observable, _ *Site, t epoch.Time, ctx *coord.Context) (Result, error) {
-	if err := checkThreshold("airmass", c.Threshold); err != nil {
+	if err := c.setupErr(); err != nil {
 		return Result{}, err
 	}
 
@@ -264,6 +361,8 @@ func (c Airmass) CheckCtx(obj Observable, _ *Site, t epoch.Time, ctx *coord.Cont
 	}, nil
 }
 
+func (c Airmass) setupErr() error { return checkThreshold("airmass", c.Threshold) }
+
 // Sun passes if the Sun's altitude is <= a threshold (e.g., twilight).
 type Sun struct {
 	Threshold angle.Angle
@@ -285,11 +384,12 @@ func (c Sun) CheckCtx(obj Observable, _ *Site, t epoch.Time, ctx *coord.Context)
 	return c.checkSky(obj, t, ctx, nil)
 }
 
+func (c Sun) setupErr() error { return checkThreshold("sun altitude", c.Threshold.Degrees()) }
+
 // checkSky is CheckCtx with the Sun's altitude taken from a scheduling run's
 // record, which every target at t shares (#913). A nil sky computes it.
 func (c Sun) checkSky(obj Observable, t epoch.Time, ctx *coord.Context, sky *runSky) (Result, error) {
-	thresh := c.Threshold.Degrees()
-	if err := checkThreshold("sun altitude", thresh); err != nil {
+	if err := c.setupErr(); err != nil {
 		return Result{}, err
 	}
 
@@ -304,6 +404,7 @@ func (c Sun) checkSky(obj Observable, t epoch.Time, ctx *coord.Context, sky *run
 	}
 
 	val := alt.Degrees()
+	thresh := c.Threshold.Degrees()
 	pass := val <= thresh
 
 	reason := ""
@@ -341,12 +442,15 @@ func (c MoonSep) CheckCtx(obj Observable, _ *Site, t epoch.Time, ctx *coord.Cont
 	return c.checkSky(obj, t, ctx, nil)
 }
 
+func (c MoonSep) setupErr() error {
+	return checkThreshold("moon separation", c.Threshold.Degrees())
+}
+
 // checkSky is CheckCtx with the Moon's place taken from a scheduling run's
 // record, which every target at the instant shares (#913). A nil sky computes
 // it.
 func (c MoonSep) checkSky(obj Observable, _ epoch.Time, ctx *coord.Context, sky *runSky) (Result, error) {
-	thresh := c.Threshold.Degrees()
-	if err := checkThreshold("moon separation", thresh); err != nil {
+	if err := c.setupErr(); err != nil {
 		return Result{}, err
 	}
 
@@ -373,6 +477,7 @@ func (c MoonSep) checkSky(obj Observable, _ epoch.Time, ctx *coord.Context, sky 
 		return Result{}, err
 	}
 
+	thresh := c.Threshold.Degrees()
 	pass := val >= thresh
 
 	reason := ""
@@ -424,12 +529,14 @@ func (c MoonIllum) CheckCtx(obj Observable, _ *Site, t epoch.Time, ctx *coord.Co
 	return c.checkSky(obj, t, ctx, nil)
 }
 
+func (c MoonIllum) setupErr() error { return checkThreshold("moon illumination", c.Threshold) }
+
 // checkSky is CheckCtx with the illuminated fraction taken from a scheduling
 // run's record, which every target at the instant shares (#913). A nil sky
 // computes it. So does a caller's own Provider, since the record holds the
 // default ephemeris's answer.
 func (c MoonIllum) checkSky(obj Observable, _ epoch.Time, ctx *coord.Context, sky *runSky) (Result, error) {
-	if err := checkThreshold("moon illumination", c.Threshold); err != nil {
+	if err := c.setupErr(); err != nil {
 		return Result{}, err
 	}
 
