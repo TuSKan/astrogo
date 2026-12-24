@@ -10,18 +10,20 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/TuSKan/astrogo/internal/testutil"
 )
 
-// failingSource points id at a server that answers every request with 503,
+// failingSource points id at a server that answers every request with status,
 // counting them, and returns the count.
-func failingSource(t *testing.T, id EndpointID) *atomic.Int32 {
+func failingSource(t *testing.T, id EndpointID, status int) *atomic.Int32 {
 	t.Helper()
 
 	var requests atomic.Int32
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		http.Error(w, http.StatusText(status), status)
 	}))
 	t.Cleanup(srv.Close)
 
@@ -84,25 +86,76 @@ func readCached(t *testing.T, fsys FS, key string) string {
 
 // TestGetFileServesACachedCopyItsSourceCannotConfirm is #1279: a Mutable
 // endpoint's cached copy, with its source answering every request with an
-// error, is served after one request, as offline mode would serve it. GetFile
+// error, is served after one question, as offline mode would serve it. GetFile
 // used to refuse the copy, after asking the source four times.
+//
+// A 403 is such an error, and not an answer about the object: a source that
+// refuses everyone has not said the copy is stale. It takes a second request,
+// since a HEAD may be refused for being one.
 func TestGetFileServesACachedCopyItsSourceCannotConfirm(t *testing.T) {
+	for status, asked := range map[int]int32{
+		http.StatusServiceUnavailable: 1,
+		http.StatusForbidden:          2,
+	} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			cleanRemoteState(t)
+
+			seedCached(t, OpenNGC)
+			requests := failingSource(t, OpenNGC, status)
+
+			fsys, key, err := GetFile(context.Background(), OpenNGC, readName)
+			if err != nil {
+				t.Fatalf("GetFile with the source failing and a copy cached: %v", err)
+			}
+
+			if got := readCached(t, fsys, key); got != goodCopy {
+				t.Errorf("GetFile served %q, want the cached copy", got)
+			}
+
+			if n := requests.Load(); n != asked {
+				t.Errorf("the source had %d requests, want %d", n, asked)
+			}
+		})
+	}
+}
+
+// TestGetFileAsksAHostThatRefusedAgain: a 503 is an answer, and only a host that
+// gave none is left alone for the cooldown. The error of a refusal used to
+// carry no status, and one that counted as silence would keep every file of the
+// host out of reach for five minutes after one bad answer.
+func TestGetFileAsksAHostThatRefusedAgain(t *testing.T) {
 	cleanRemoteState(t)
 
-	seedCached(t, OpenNGC)
-	requests := failingSource(t, OpenNGC)
+	var refused atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !refused.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+
+			return
+		}
+
+		http.ServeContent(w, r, readName, time.Unix(1_700_000_000, 0), strings.NewReader(goodCopy))
+	}))
+	t.Cleanup(srv.Close)
+
+	if err := SetURL(OpenNGC, srv.URL+"/"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := GetFile(context.Background(), OpenNGC, readName); !errors.Is(err, ErrDownloadFailed) || errors.Is(err, ErrUnreachable) {
+		t.Fatalf("GetFile from a source that answers 503: %v, want ErrDownloadFailed and not ErrUnreachable", err)
+	}
+
+	refused.Store(true)
 
 	fsys, key, err := GetFile(context.Background(), OpenNGC, readName)
 	if err != nil {
-		t.Fatalf("GetFile with the source failing and a copy cached: %v", err)
+		t.Fatalf("GetFile once the source serves again: %v", err)
 	}
 
 	if got := readCached(t, fsys, key); got != goodCopy {
-		t.Errorf("GetFile served %q, want the cached copy", got)
-	}
-
-	if n := requests.Load(); n != 1 {
-		t.Errorf("the source was asked %d times, want once", n)
+		t.Errorf("GetFile served %q, want the source's copy", got)
 	}
 }
 
@@ -200,10 +253,20 @@ func TestWithoutCacheFallbackServesOnlyAConfirmedCopy(t *testing.T) {
 	t.Run("the source errs", func(t *testing.T) {
 		cleanRemoteState(t)
 		seedCached(t, OpenNGC)
-		requests := failingSource(t, OpenNGC)
+		requests := failingSource(t, OpenNGC, http.StatusServiceUnavailable)
 
-		if _, _, err := GetFile(context.Background(), OpenNGC, readName, WithoutCacheFallback()); !errors.Is(err, ErrDownloadFailed) {
-			t.Errorf("err = %v, want ErrDownloadFailed", err)
+		_, _, err := GetFile(context.Background(), OpenNGC, readName, WithoutCacheFallback())
+		if !errors.Is(err, ErrDownloadFailed) {
+			t.Fatalf("err = %v, want ErrDownloadFailed", err)
+		}
+
+		if reason, outage := testutil.UpstreamFailure(err); !outage {
+			t.Errorf("UpstreamFailure(%v) = %q, %v, want an outage: the source's 503 is lost", err, reason, outage)
+		}
+
+		// Once as the file, once in the URL.
+		if n := strings.Count(err.Error(), readName); n != 2 {
+			t.Errorf("%q says the name %d times, want 2", err, n)
 		}
 
 		if n := requests.Load(); n != 1 {
@@ -229,7 +292,7 @@ func TestWithoutCacheFallbackServesOnlyAConfirmedCopy(t *testing.T) {
 	t.Run("a refusing policy", func(t *testing.T) {
 		cleanRemoteState(t)
 		seedCached(t, OpenNGC)
-		failingSource(t, OpenNGC)
+		failingSource(t, OpenNGC, http.StatusServiceUnavailable)
 
 		SetPolicy(func(Endpoint, int64) error { return errRefusedHere })
 

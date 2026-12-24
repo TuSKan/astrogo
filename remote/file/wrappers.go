@@ -227,10 +227,12 @@ func newSingleObject(under fs.FS, key string) fs.FS {
 	return s
 }
 
-func (s singleObject) Open(string) (fs.File, error) {
+func (s singleObject) Open(name string) (fs.File, error) {
 	f, err := s.under.Open(s.key)
 	if err != nil {
-		return nil, fmt.Errorf("remote/file: single object %s: %w", s.key, err)
+		// The backend's error names the key, and the caller knows the object
+		// by the name it asked for.
+		return nil, &fs.PathError{Op: "open", Path: name, Err: err}
 	}
 
 	return f, nil

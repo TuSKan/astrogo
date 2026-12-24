@@ -9,7 +9,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
+	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -162,6 +165,52 @@ func TestUnreachableAgainstARealSocket(t *testing.T) {
 		}
 	})
 
+	t.Run("a connection closed before the request is unreachable", func(t *testing.T) {
+		t.Parallel()
+
+		// A server is seldom quick enough: of 12,800 connections dropped as
+		// soon as they were accepted, 3 failed this way. So net/http is held
+		// between taking the connection and writing to it, until it has seen
+		// the close and closed its own end.
+		conn := newClosedConn()
+
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+
+		held := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			GotConn: func(httptrace.GotConnInfo) {
+				select {
+				case <-conn.seen:
+				case <-ctx.Done():
+				}
+			},
+		})
+
+		req, err := http.NewRequestWithContext(held, http.MethodGet, "http://host.invalid/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		client := http.Client{Transport: &http.Transport{
+			DialContext: func(context.Context, string, string) (net.Conn, error) { return conn, nil },
+		}}
+
+		resp, err := client.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+
+			t.Fatal("a closed connection produced a response")
+		}
+
+		if !strings.HasSuffix(err.Error(), ": http: server closed idle connection") {
+			t.Fatalf("net/http now says %q, and closedBeforeRequest has to follow", err)
+		}
+
+		if !testutil.Unreachable(err) {
+			t.Errorf("Unreachable(%v) = false for a connection closed before the request", err)
+		}
+	})
+
 	t.Run("a connection the server reset is unreachable", func(t *testing.T) {
 		t.Parallel()
 
@@ -236,6 +285,37 @@ func TestUnreachableAgainstARealSocket(t *testing.T) {
 			t.Error("a served response reported as unreachable")
 		}
 	})
+}
+
+// closedConn is a connection its server has closed: a read ends at once.
+type closedConn struct {
+	net.Conn
+
+	seen      chan struct{} // closed by Close
+	closeOnce func()
+}
+
+func newClosedConn() *closedConn {
+	client, server := net.Pipe()
+	_ = server.Close()
+
+	seen := make(chan struct{})
+
+	return &closedConn{Conn: client, seen: seen, closeOnce: sync.OnceFunc(func() { close(seen) })}
+}
+
+func (c *closedConn) Close() error {
+	c.closeOnce()
+
+	return c.Conn.Close() //nolint:wrapcheck // a test double passing the pipe's answer through
+}
+
+// Write is slow to fail. net/http marks a connection closed just after closing
+// it, and a write that failed in between would be the error it reports.
+func (c *closedConn) Write([]byte) (int, error) {
+	time.Sleep(100 * time.Millisecond)
+
+	return 0, net.ErrClosed
 }
 
 // rawServer serves every connection on a loopback port by reading the

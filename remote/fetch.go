@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"time"
 
+	"github.com/TuSKan/astrogo/internal/printable"
 	"github.com/TuSKan/astrogo/logging"
 	"github.com/TuSKan/astrogo/remote/file"
 )
@@ -301,7 +302,7 @@ func (c *Client) getFile(ctx context.Context, id EndpointID, name string, cfg re
 
 	srcFS, err := OpenFS(ctx, ep.URL)
 	if err != nil {
-		return nil, "", fetched{}, fmt.Errorf("remote: open source %s: %w", ep.URL, err)
+		return nil, "", fetched{}, openSourceError(ep, err)
 	}
 
 	timeout := cmp.Or(cfg.timeout, ep.DownloadTimeout, DefaultDownloadTimeout)
@@ -348,7 +349,7 @@ func (c *Client) getFile(ctx context.Context, id EndpointID, name string, cfg re
 		// cached OpenNGC catalog was refused on a machine with no network,
 		// and a stale IERS bulletin cost the lazy load 84 s (#1279).
 		if cfg.noFallback {
-			return nil, "", fetched{}, fmt.Errorf("%w: %s: %w", ErrDownloadFailed, name, freshErr)
+			return nil, "", fetched{}, fmt.Errorf("%w: %w", ErrDownloadFailed, freshErr)
 		}
 
 		return cacheFS, cacheKey, fetched{}, nil
@@ -396,10 +397,19 @@ func (c *Client) getFile(ctx context.Context, id EndpointID, name string, cfg re
 			return cacheFS, cacheKey, fetched{}, nil
 		}
 
-		return nil, "", fetched{}, fmt.Errorf("remote: fetch %s: %w", name, err)
+		// The endpoint rather than the file, which every error fetchInto
+		// returns already names.
+		return nil, "", fetched{}, fmt.Errorf("remote: fetch from %s: %w", id, err)
 	}
 
 	return cacheFS, cacheKey, fetched{ok: true, sourceETag: sourceETag}, nil
+}
+
+// openSourceError is err, from opening the filesystem at ep's URL, naming the
+// endpoint and its URL. The endpoint too, because a URL set with [SetURL] that
+// does not parse is not shown.
+func openSourceError(ep Endpoint, err error) error {
+	return fmt.Errorf("remote: open the source of %s at %s: %w", ep.ID, printable.URL(ep.URL), err)
 }
 
 // Exists reports whether endpoint id currently serves an object at name.
@@ -428,7 +438,7 @@ func (c *Client) Exists(ctx context.Context, id EndpointID, name string) (bool, 
 
 	srcFS, err := OpenFS(ctx, ep.URL)
 	if err != nil {
-		return false, fmt.Errorf("remote: open source %s: %w", ep.URL, err)
+		return false, openSourceError(ep, err)
 	}
 
 	//nolint:wrapcheck // pure delegation to remote/file, internal to this package; its errors are already prefixed
@@ -528,7 +538,7 @@ func (c *Client) fetchInto(ctx context.Context, id EndpointID, ep Endpoint, srcF
 
 	info, err := fs.Stat(bound, name)
 	if err != nil {
-		return "", fmt.Errorf("%w: %s: %w", ErrDownloadFailed, name, err)
+		return "", fmt.Errorf("%w: %w", ErrDownloadFailed, err)
 	}
 
 	sourceETag = file.ETag(info)
@@ -555,7 +565,7 @@ func (c *Client) fetchInto(ctx context.Context, id EndpointID, ep Endpoint, srcF
 
 	f, err := bound.Open(name)
 	if err != nil {
-		return "", fmt.Errorf("%w: %s: %w", ErrDownloadFailed, name, err)
+		return "", fmt.Errorf("%w: %w", ErrDownloadFailed, err)
 	}
 
 	defer func() { _ = f.Close() }()
@@ -621,12 +631,17 @@ func (c *Client) fetchInto(ctx context.Context, id EndpointID, ep Endpoint, srcF
 	}
 
 	if err := file.StageAndPromote(ctx, cacheFS, cacheKey, body, offset, sourceETag, check); err != nil {
-		if refused != nil && ctx.Err() == nil {
-			c.reject(cacheKey, sourceETag, refused)
+		// A check that refused the copy is not a failed download: the error is
+		// the check's own.
+		if refused != nil {
+			if ctx.Err() == nil {
+				c.reject(cacheKey, sourceETag, refused)
+			}
+
+			return "", namingFile(name, cfg, err)
 		}
 
-		//nolint:wrapcheck // pure delegation to remote/file, internal to this package; its errors are already prefixed
-		return "", err
+		return "", fmt.Errorf("%w: %w", ErrDownloadFailed, namingFile(name, cfg, err))
 	}
 
 	// A version GetFile could fetch is not one it rejected: rejection stops
@@ -642,11 +657,22 @@ func (c *Client) fetchInto(ctx context.Context, id EndpointID, ep Endpoint, srcF
 	}
 
 	if err := file.WriteETag(ctx, cacheFS, cacheKey, sourceETag); err != nil {
-		//nolint:wrapcheck // pure delegation to remote/file, internal to this package; its errors are already prefixed
-		return "", err
+		return "", fmt.Errorf("%w: %w", ErrDownloadFailed, namingFile(name, cfg, err))
 	}
 
 	return sourceETag, nil
+}
+
+// namingFile is err, from storing the download of name, saying which file it
+// was. Such an error names the key the file is cached under, which says it
+// already unless [WithCacheName] made it another name: IERS's finals2000A.all
+// is stored as finals2000A.data.
+func namingFile(name string, cfg readConfig, err error) error {
+	if name == "" || cfg.cacheName == "" || cfg.cacheName == name {
+		return err
+	}
+
+	return fmt.Errorf("%s: %w", name, err)
 }
 
 // streamed adapts a [WithValidate] function to a check on a staged key: it

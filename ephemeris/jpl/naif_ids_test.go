@@ -13,6 +13,7 @@ import (
 	"github.com/TuSKan/astrogo/ephemeris/core"
 	"github.com/TuSKan/astrogo/ephemeris/jpl"
 	"github.com/TuSKan/astrogo/epoch"
+	"github.com/TuSKan/astrogo/internal/testutil"
 )
 
 // TestKernelAnswersTheNAIFCodeAskedFor is #809 against de440s: an ID is the
@@ -25,6 +26,7 @@ func TestKernelAnswersTheNAIFCodeAskedFor(t *testing.T) {
 
 	p, err := jpl.NewProvider(context.Background(), core.Planets, "de440s")
 	if err != nil {
+		testutil.SkipOnUpstreamFailure(t, err)
 		t.Fatalf("de440s: %v", err)
 	}
 
@@ -75,6 +77,7 @@ func TestKernelEarthMoonBarycenterIsTheMoonsShare(t *testing.T) {
 
 	p, err := jpl.NewProvider(context.Background(), core.Planets, "de440s")
 	if err != nil {
+		testutil.SkipOnUpstreamFailure(t, err)
 		t.Fatalf("de440s: %v", err)
 	}
 

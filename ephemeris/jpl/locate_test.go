@@ -11,6 +11,7 @@ import (
 	"github.com/TuSKan/astrogo/ephemeris/core"
 	"github.com/TuSKan/astrogo/ephemeris/jpl"
 	"github.com/TuSKan/astrogo/epoch"
+	"github.com/TuSKan/astrogo/internal/testutil"
 )
 
 // TestLocateAnswersAboutTheSegmentCenter: a kernel locates a body about the
@@ -24,6 +25,7 @@ func TestLocateAnswersAboutTheSegmentCenter(t *testing.T) {
 
 	p, err := jpl.NewProvider(context.Background(), core.Planets, "de440s")
 	if err != nil {
+		testutil.SkipOnUpstreamFailure(t, err)
 		t.Fatalf("de440s: %v", err)
 	}
 

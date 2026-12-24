@@ -20,6 +20,7 @@ import (
 	"github.com/apache/arrow-go/v18/parquet/pqarrow"
 
 	"github.com/TuSKan/astrogo/catalog/resolve"
+	"github.com/TuSKan/astrogo/internal/testutil"
 	"github.com/TuSKan/astrogo/remote"
 )
 
@@ -361,6 +362,33 @@ func TestEnsureLoadedRejectsWhatIsNotTheTable(t *testing.T) {
 				t.Errorf("Count() = %d after a failed load, want 0", p.Count())
 			}
 		})
+	}
+}
+
+// TestARefusalKeepsItsStatus: FINK being down has to be told from FINK
+// refusing a request astrogo built wrong, by both ways of asking it. The error
+// used to spell the status and drop what carries it, so the network tests
+// failed on an outage.
+func TestARefusalKeepsItsStatus(t *testing.T) {
+	for status, outage := range map[int]bool{
+		http.StatusServiceUnavailable: true,
+		http.StatusBadRequest:         false,
+	} {
+		serveSSOFT(t, status, []byte("refused"))
+
+		p := New()
+
+		_, single := p.querySingle(t.Context(), 1, "")
+
+		for route, err := range map[string]error{"one asteroid": single, "the bulk table": p.ensureLoaded(t.Context())} {
+			if !errors.Is(err, ErrHTTPStatus) {
+				t.Errorf("%s, HTTP %d: err = %v, want ErrHTTPStatus", route, status, err)
+			}
+
+			if _, got := testutil.UpstreamFailure(err); got != outage {
+				t.Errorf("%s, HTTP %d: UpstreamFailure(%v) = %v, want %v", route, status, err, got, outage)
+			}
+		}
 	}
 }
 

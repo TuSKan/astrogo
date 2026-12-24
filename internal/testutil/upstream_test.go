@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"syscall"
 	"testing"
@@ -78,6 +79,13 @@ func TestUpstreamFailureClassification(t *testing.T) {
 		{"401 unauthorized", &httpStatusError{401}, false},
 		{"parse failure", errStaticParse, false},
 		{"Horizons refusal", errHorizonsRefusal, false},
+
+		// A file remote could not fetch carries its status under the error
+		// io/fs names it by, and the status decides. That error alone does not:
+		// it is also what the local disk answers, which is no outage.
+		{"a file refused with a 403", &fs.PathError{Op: "stat", Path: "2902710", Err: &httpStatusError{403}}, true},
+		{"a file no server has", &fs.PathError{Op: "stat", Path: "2902710", Err: &httpStatusError{404}}, false},
+		{"permission denied, by no server", &fs.PathError{Op: "open", Path: "2902710", Err: fs.ErrPermission}, false},
 
 		// The network never carried the request. Delegated to Unreachable
 		// rather than restated here, and these cases are the reason a caller

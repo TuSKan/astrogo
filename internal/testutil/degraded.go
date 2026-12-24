@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/TuSKan/astrogo/internal/printable"
 )
 
 // errControlRejected is a service refusing a control request.
@@ -211,6 +213,72 @@ func HTTPControl(ctx context.Context, rawURL, want string) func() error {
 
 		return nil
 	}
+}
+
+// FileControl returns a control for the source of a file: rawURL is a file the
+// source has held since it was published, asked for by its first byte.
+//
+// It fails only for what [UpstreamFailure] calls an outage: no answer, a 5xx,
+// a 429, a 408 or a 403. Any other answer passes, a 404 included. An archive
+// that says a file is not there has answered, and the caller then fails and
+// shows it, as for a file that moved. It is a plain net/http request for the
+// reason [TAPControl] is one.
+func FileControl(ctx context.Context, rawURL string) func() error {
+	return func() error {
+		err := firstByte(ctx, rawURL)
+		if _, outage := UpstreamFailure(err); outage {
+			return err
+		}
+
+		return nil
+	}
+}
+
+// fileRefusedError is a file's source answering a control request with an
+// error status, which [UpstreamFailure] reads.
+type fileRefusedError struct {
+	url    string // as printable.URL writes it
+	status string
+	code   int
+}
+
+func (e *fileRefusedError) Error() string {
+	return "control request to " + e.url + ": HTTP " + e.status
+}
+
+// HTTPStatus returns the status code of the answer.
+func (e *fileRefusedError) HTTPStatus() int { return e.code }
+
+// firstByte asks for the first byte of the file at rawURL. What it returns goes
+// into a test's log, so it shows no URL whole: a file's source may redirect to
+// an object store, whose URL carries a signature.
+func firstByte(ctx context.Context, rawURL string) error {
+	shown := printable.URL(rawURL)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return fmt.Errorf("control request to %s: %w", shown, printable.Transport(err))
+	}
+
+	req.Header.Set("Range", "bytes=0-0")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("control request to %s: %w", shown, printable.Transport(err))
+	}
+
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode >= http.StatusBadRequest {
+		return &fileRefusedError{url: shown, status: resp.Status, code: resp.StatusCode}
+	}
+
+	// A server that ignores the range sends the whole file.
+	if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, controlBodyLimit)); err != nil {
+		return fmt.Errorf("control request to %s: reading the response: %w", shown, err)
+	}
+
+	return nil
 }
 
 // namesColumn reports whether body is a TAP answer naming column: a VOTable
