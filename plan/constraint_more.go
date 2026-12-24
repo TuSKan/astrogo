@@ -1,7 +1,6 @@
 package plan
 
 import (
-	"errors"
 	"fmt"
 	"math"
 
@@ -61,6 +60,11 @@ func (c SunSep) Check(obj Observable, site *Site, t epoch.Time) (Result, error) 
 
 // CheckCtx evaluates Sun separation using a pre-built coord.Context.
 func (c SunSep) CheckCtx(obj Observable, _ *Site, _ epoch.Time, ctx *coord.Context) (Result, error) {
+	thresh := c.Threshold.Degrees()
+	if err := checkThreshold("sun separation", thresh); err != nil {
+		return Result{}, err
+	}
+
 	if obj == nil {
 		return Result{}, ErrNilTarget
 	}
@@ -84,7 +88,6 @@ func (c SunSep) CheckCtx(obj Observable, _ *Site, _ epoch.Time, ctx *coord.Conte
 		return Result{}, err
 	}
 
-	thresh := c.Threshold.Degrees()
 	pass := val >= thresh
 
 	reason := ""
@@ -130,6 +133,11 @@ func (c GalacticLatitude) Check(obj Observable, site *Site, t epoch.Time) (Resul
 func (c GalacticLatitude) CheckCtx(
 	obj Observable, _ *Site, _ epoch.Time, ctx *coord.Context,
 ) (Result, error) {
+	thresh := c.Threshold.Degrees()
+	if err := checkThreshold("galactic latitude", thresh); err != nil {
+		return Result{}, err
+	}
+
 	if obj == nil {
 		return Result{}, ErrNilTarget
 	}
@@ -146,7 +154,6 @@ func (c GalacticLatitude) CheckCtx(
 		return Result{}, err
 	}
 
-	thresh := c.Threshold.Degrees()
 	pass := val >= thresh
 
 	reason := ""
@@ -256,12 +263,9 @@ func hoursToNearerEdge(t, from, to epoch.Time) float64 {
 type Horizon struct {
 	// Margin is added to the horizon before comparing, for the clearance a
 	// caller wants above the ridge line rather than exactly on it. Zero means
-	// the ridge itself. NaN or an infinite angle is an error.
+	// the ridge itself. NaN or an infinite angle is [ErrInvalidThreshold].
 	Margin angle.Angle
 }
-
-// errHorizonMargin marks a [Horizon] whose Margin is NaN or infinite.
-var errHorizonMargin = errors.New("the margin above the horizon is not a finite angle")
 
 // Check evaluates the terrain horizon for a given target and time.
 func (c Horizon) Check(obj Observable, site *Site, t epoch.Time) (Result, error) {
@@ -291,8 +295,8 @@ func (c Horizon) CheckCtx(
 	}
 
 	margin := c.Margin.Degrees()
-	if math.IsNaN(margin) || math.IsInf(margin, 0) {
-		return Result{}, fmt.Errorf("constraint: horizon: %w", errHorizonMargin)
+	if !finite(margin) {
+		return Result{}, fmt.Errorf("constraint: horizon: %w: the margin is not a finite angle", ErrInvalidThreshold)
 	}
 
 	aa, err := skyAltAzCtx(obj, t, ctx)

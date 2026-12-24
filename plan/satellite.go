@@ -67,12 +67,12 @@ func (s *Satellite) EphID() eph.ID { return s.id }
 func (s *Satellite) Position(t epoch.Time) (coord.ICRS, error) {
 	pos, err := geocentric(s.provider, s.id, t)
 	if err != nil {
-		return coord.ICRS{}, fmt.Errorf("satellite: ephemeris error for %s: %w", s.name, err)
+		return coord.ICRS{}, namedError{fmt.Errorf("satellite: ephemeris error for %s: %w", s.name, err), s.name}
 	}
 
 	icrs, err := eph.ToICRS(pos)
 	if err != nil {
-		return coord.ICRS{}, fmt.Errorf("satellite: coordinate conversion error for %s: %w", s.name, err)
+		return coord.ICRS{}, namedError{fmt.Errorf("satellite: coordinate conversion error for %s: %w", s.name, err), s.name}
 	}
 
 	return icrs, nil
@@ -96,24 +96,23 @@ func (s *Satellite) GetDetails(ctx *coord.Context, over DetailOverrides) (*Targe
 // errNoObserverCtx is returned when satellite magnitude is called without a context.
 var errNoObserverCtx = errors.New("satellite: apparent magnitude requires observer context (use ApparentMagnitudeCtx)")
 
-// errNoStdMag is returned when satellite magnitude is requested without a standard magnitude.
-var errNoStdMag = errors.New("satellite: no standard magnitude set")
-
 // errDegenerateGeometry is returned when satellite magnitude geometry is degenerate.
 var errDegenerateGeometry = errors.New("satellite magnitude: degenerate geometry")
 
 // ApparentMagnitude cannot be computed for a satellite without observer context.
-// Use [Satellite.ApparentMagnitudeCtx] instead.
-func (s *Satellite) ApparentMagnitude(_ epoch.Time) (float64, error) {
-	return 0, errNoObserverCtx
+// Use [Satellite.ApparentMagnitudeCtx] instead. For a satellite built without
+// [WithStdMag] the error is [ErrNoMagnitude], as it is there.
+func (s *Satellite) ApparentMagnitude(t epoch.Time) (float64, error) {
+	return s.ApparentMagnitudeCtx(t, nil)
 }
 
 // ApparentMagnitudeCtx computes the satellite's apparent visual magnitude
 // using the topocentric range from [LookAngle] and the Sun–Satellite–Observer
-// phase angle. Requires that [WithStdMag] was set at construction.
+// phase angle. It returns [ErrNoMagnitude] for a satellite built without
+// [WithStdMag], and [ErrSatelliteEclipsed] for one in Earth's shadow.
 func (s *Satellite) ApparentMagnitudeCtx(t epoch.Time, ctx *coord.Context) (float64, error) {
 	if !s.hasStdMag {
-		return 0, fmt.Errorf("%w: %s", errNoStdMag, s.name)
+		return 0, fmt.Errorf("satellite %s: %w: no standard magnitude", s.name, ErrNoMagnitude)
 	}
 
 	if ctx == nil {

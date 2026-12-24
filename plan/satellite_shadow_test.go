@@ -252,6 +252,16 @@ type ownSatellite struct{ *Satellite }
 // Priority implements Prioritized.
 func (ownSatellite) Priority() float64 { return 1 }
 
+// flaringSatellite is a caller's own type around a Satellite that supplies a
+// magnitude and says nothing of the shadow.
+type flaringSatellite struct{ *Satellite }
+
+func (flaringSatellite) ApparentMagnitude(epoch.Time) (float64, error) { return -2, nil }
+
+func (flaringSatellite) ApparentMagnitudeCtx(epoch.Time, *coord.Context) (float64, error) {
+	return -2, nil
+}
+
 // darkBody is a target that is no Satellite and says it is in shadow through
 // its magnitude.
 type darkBody struct{ *Star }
@@ -298,6 +308,7 @@ func TestLimitingMagnitudeRejectsAnEclipsedSatellite(t *testing.T) {
 		{"embedded", ownSatellite{measured}, false},
 		{"embedded, with a requirement", ownSatellite{measured}, true},
 		{"embedded, with no standard magnitude", ownSatellite{unmeasured}, false},
+		{"embedded, with a magnitude of its own", flaringSatellite{measured}, false},
 		{"of another type", darkBody{NewStar("dark", overhead.RA(), overhead.Dec())}, false},
 	}
 
@@ -335,6 +346,19 @@ func TestLimitingMagnitudeRejectsAnEclipsedSatellite(t *testing.T) {
 				t.Errorf("score for a satellite in Earth's shadow is %.4f, want 0", score)
 			}
 		})
+	}
+}
+
+// TestSatelliteInShadowReturnsItsProviderError: a satellite whose place cannot
+// be read is neither lit nor dark.
+func TestSatelliteInShadowReturnsItsProviderError(t *testing.T) {
+	t.Parallel()
+
+	sat, _, ctx := issOverSaoPaulo(t, epoch.Date(2026, 4, 20, 3, 7, 0, 0, time.UTC))
+	lost := NewSatellite("ISS", sat.EphID(), &failingOnceProvider{Provider: sat.Provider()})
+
+	if dark, err := lost.inShadow(ctx); !errors.Is(err, errFailingOnce) {
+		t.Errorf("inShadow = %v, %v; want the provider's own error", dark, err)
 	}
 }
 
@@ -411,5 +435,33 @@ func TestLimitingMagnitudeOfASunlitSatellite(t *testing.T) {
 
 	if !got.Pass || !got.Unknown {
 		t.Errorf("a sunlit satellite with no standard magnitude gives %+v, want an unknown pass", got)
+	}
+}
+
+// TestLimitingMagnitudeLooksForTheShadowOnce: a satellite that computes its
+// magnitude looks for the shadow itself, so the constraint asks its ephemeris
+// for nothing more than the magnitude takes.
+func TestLimitingMagnitudeLooksForTheShadowOnce(t *testing.T) {
+	t.Parallel()
+
+	lit := epoch.Date(2026, 4, 19, 17, 17, 0, 0, time.UTC)
+	iss, _, ctx := issOverSaoPaulo(t, lit)
+
+	count := &countingProvider{Provider: iss.Provider()}
+	sat := NewSatellite("ISS", iss.EphID(), count, WithStdMag(-1.3, magnitude.ConventionMcCants))
+
+	if _, err := sat.ApparentMagnitudeCtx(lit, ctx); err != nil {
+		t.Fatalf("ApparentMagnitudeCtx: %v", err)
+	}
+
+	want := count.calls
+	count.calls = 0
+
+	if _, known, err := (LimitingMagnitudeConstraint{}).requiredFor(sat, ctx); err != nil || !known {
+		t.Fatalf("requiredFor: known %v, %v", known, err)
+	}
+
+	if want == 0 || count.calls != want {
+		t.Errorf("the constraint made %d lookups for a magnitude that takes %d", count.calls, want)
 	}
 }

@@ -15,7 +15,8 @@ type Observable interface {
 	// Position returns the ICRS coordinates at the given time.
 	Position(t epoch.Time) (coord.ICRS, error)
 	// GetDetails retrieves comprehensive properties at the given context. A
-	// site with a horizon of its own goes in [DetailOverrides.Site].
+	// site with a horizon of its own goes in [DetailOverrides.Site]. A target
+	// that cannot be placed in the sky there is an error.
 	GetDetails(ctx *coord.Context, over DetailOverrides) (*TargetDetails, error)
 }
 
@@ -32,10 +33,19 @@ type MovingBody interface {
 }
 
 // MagnitudeComputer is optionally implemented by targets with photometry.
+//
+// Both magnitudes are above the atmosphere, with no extinction. An
+// implementation with no photometry for its target returns an error wrapping
+// [ErrNoMagnitude], which says that it computes none:
+// [LimitingMagnitudeConstraint] then goes by the target's [StaticMagnitude] if
+// it has one, and otherwise takes the magnitude as not known. One whose target
+// is in Earth's shadow returns an error wrapping [ErrSatelliteEclipsed]. Any
+// other error is a magnitude that could not be computed.
 type MagnitudeComputer interface {
-	// ApparentMagnitude returns the apparent magnitude without atmospheric extinction.
+	// ApparentMagnitude returns the apparent magnitude at t.
 	ApparentMagnitude(t epoch.Time) (float64, error)
-	// ApparentMagnitudeCtx returns the apparent magnitude with atmospheric corrections.
+	// ApparentMagnitudeCtx returns the apparent magnitude at t for the observer
+	// ctx describes, on whom a satellite's range and phase depend.
 	ApparentMagnitudeCtx(t epoch.Time, ctx *coord.Context) (float64, error)
 }
 
@@ -62,7 +72,7 @@ type MeasuredRadialVelocity interface {
 // BodyEquatorialRadius covers — currently *Asteroid, via WithDiameter
 // (measured) or WithAlbedo (H+albedo estimate). AngularDiameter uses this
 // as its fallback when BodyEquatorialRadius has no entry for the target's
-// EphID. ok is false when neither option was ever set.
+// EphID. ok is false when there is neither, or an albedo and no H.
 type PhysicalRadius interface {
 	PhysicalRadius() (unit.Length, bool)
 }

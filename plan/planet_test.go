@@ -1,10 +1,12 @@
 package plan
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/TuSKan/astrogo/catalog/resolve"
 	eph "github.com/TuSKan/astrogo/ephemeris"
+	"github.com/TuSKan/astrogo/magnitude"
 )
 
 // TestEveryPlanetIsItsSystemBarycenter holds the planet constructors to the
@@ -30,6 +32,25 @@ func TestEveryPlanetIsItsSystemBarycenter(t *testing.T) {
 		if p.EphID() != c.want {
 			t.Errorf("%s is NAIF %d, want its system barycenter, %d", p.Name(), p.EphID(), c.want)
 		}
+	}
+}
+
+// TestAPlanetWithNoBrightnessModelHasNoMagnitude: the Earth is outside the
+// magnitude model, and says so as a target with none and as the body the model
+// refused. An ephemeris that fails is neither.
+func TestAPlanetWithNoBrightnessModelHasNoMagnitude(t *testing.T) {
+	t.Parallel()
+
+	at := fixedEpoch()
+
+	m, err := NewPlanet("Earth", eph.Earth, eph.Default()).ApparentMagnitude(at)
+	if !errors.Is(err, ErrNoMagnitude) || !errors.Is(err, magnitude.ErrUnsupportedBody) {
+		t.Errorf("the Earth's magnitude is %v, %v; want ErrNoMagnitude and magnitude.ErrUnsupportedBody", m, err)
+	}
+
+	m, err = NewMars(errStateProvider{}).ApparentMagnitude(at)
+	if !errors.Is(err, errMoonPhaseTestProvider) || errors.Is(err, ErrNoMagnitude) {
+		t.Errorf("Mars's magnitude without an ephemeris is %v, %v; want the ephemeris's own error", m, err)
 	}
 }
 

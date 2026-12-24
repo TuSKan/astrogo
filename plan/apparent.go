@@ -96,7 +96,7 @@ func seenFromTheSite(mb MovingBody) bool {
 }
 
 // observedPlace is a moving body's observed place from ctx's site at t. ctx
-// is at t.
+// is at t. A place with no finite altitude is an error: see finiteAltAz.
 //
 // A body seenFromTheSite takes the apparent place from the site itself, in
 // SOFA's order (light time to the site, deflection, aberration with the
@@ -120,15 +120,15 @@ func observedPlace(mb MovingBody, t epoch.Time, ctx *coord.Context) (coord.AltAz
 			return coord.AltAz{}, fmt.Errorf("plan: geocentric vector: %w", err)
 		}
 
-		return ctx.GeocentricToObserved(vec), nil
+		return finiteAltAz(ctx.GeocentricToObserved(vec))
 	}
 
 	st, err := eph.At(mb.Provider(), t).Apparent(mb.EphID(), eph.Site(ctx))
 	if err != nil {
-		return coord.AltAz{}, fmt.Errorf("plan: %s: apparent state from the site: %w", mb.Name(), err)
+		return coord.AltAz{}, namedError{fmt.Errorf("plan: %s: apparent state from the site: %w", mb.Name(), err), mb.Name()}
 	}
 
-	return ctx.TopocentricToObserved(st.Pos), nil
+	return finiteAltAz(ctx.TopocentricToObserved(st.Pos))
 }
 
 // geocentric is the geometric position of id about the Earth at t, with no

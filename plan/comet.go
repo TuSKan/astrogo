@@ -65,7 +65,7 @@ func (c *Comet) EphID() eph.ID { return c.id }
 func (c *Comet) Position(t epoch.Time) (coord.ICRS, error) {
 	icrs, err := apparentICRS(c.provider, c.id, t)
 	if err != nil {
-		return coord.ICRS{}, fmt.Errorf("comet %s: %w", c.name, err)
+		return coord.ICRS{}, namedError{fmt.Errorf("comet %s: %w", c.name, err), c.name}
 	}
 
 	return icrs, nil
@@ -76,7 +76,7 @@ func (c *Comet) Position(t epoch.Time) (coord.ICRS, error) {
 func (c *Comet) GeocentricVec(t epoch.Time) (vector.Vec3, error) {
 	v, err := apparentVec(c.provider, c.id, t)
 	if err != nil {
-		return vector.Vec3{}, fmt.Errorf("comet %s: %w", c.name, err)
+		return vector.Vec3{}, namedError{fmt.Errorf("comet %s: %w", c.name, err), c.name}
 	}
 
 	return v, nil

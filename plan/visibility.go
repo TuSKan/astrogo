@@ -12,7 +12,8 @@ import (
 )
 
 // IsVisible returns true if the object is currently above the specified
-// altitude threshold at the given site and time.
+// altitude threshold at the given site and time. An object with no finite
+// altitude there is an error wrapping [coord.ErrNotFinite].
 func IsVisible(obj coord.Object, site *Site, t epoch.Time, minAlt angle.Angle) (bool, error) {
 	pos, err := obj.ICRS(t)
 	if err != nil {
@@ -109,7 +110,8 @@ func refineBisect(a, b epoch.Time, aState bool, check func(epoch.Time) (bool, er
 // The step must be positive and at most 15 minutes. Larger steps risk missing
 // short visibility windows entirely and will return an error. A window that
 // ends before it starts is ErrReversedInterval, and one whose Start or End is
-// not a finite time is ErrNonFiniteInterval.
+// not a finite time is ErrNonFiniteInterval. An object with no finite altitude
+// at a sample is an error wrapping [coord.ErrNotFinite].
 func VisibleIntervals(
 	obj coord.Object,
 	site *Site,
@@ -237,6 +239,9 @@ func visibleIntervals(
 // It uses a two-stage approach:
 //  1. Coarse 10-min grid scan to bracket the maximum.
 //  2. Brent's minimization (via Solver) within the bracket for sub-second precision.
+//
+// An object with no finite altitude at a sample is an error wrapping
+// [coord.ErrNotFinite], since the maximum may be there.
 func TransitEstimate(obj coord.Object, site *Site, w Window) (epoch.Time, angle.Angle, error) {
 	start, end := w.Start, w.End
 

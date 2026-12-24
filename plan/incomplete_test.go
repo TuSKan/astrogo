@@ -182,6 +182,12 @@ func TestRawMagnitudeSeparatesFailureFromAbsence(t *testing.T) {
 	if err != nil {
 		t.Errorf("an absent magnitude was reported as a failure: %v", err)
 	}
+
+	// The same, from a body that computes magnitudes and has none to compute.
+	_, ok, err = rawMagnitude(NewAsteroid("no H", 2000001, errStateProvider{}), at)
+	if ok || err != nil {
+		t.Errorf("an asteroid with no H gives ok %v, %v; want no magnitude and no error", ok, err)
+	}
 }
 
 // TestErrIncompleteIsSharedWithCatalog: a partial result from catalog's

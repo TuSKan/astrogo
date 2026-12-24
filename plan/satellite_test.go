@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -101,8 +102,10 @@ func TestPlanSatellite_ApparentMagnitudeRequiresContext(t *testing.T) {
 
 	// Without a context, ApparentMagnitude must fail with a clear error
 	// (use ApparentMagnitudeCtx instead) rather than silently returning 0.
-	if _, err := sat.ApparentMagnitude(tm); err == nil {
-		t.Error("expected ApparentMagnitude to fail without observer context")
+	// That is not a satellite with no magnitude, which one with no standard
+	// magnitude is, with a context or without.
+	if _, err := sat.ApparentMagnitude(tm); !errors.Is(err, errNoObserverCtx) || errors.Is(err, ErrNoMagnitude) {
+		t.Errorf("ApparentMagnitude without observer context: %v, want errNoObserverCtx", err)
 	}
 
 	site, err := NewSite("Quinta Calixto", angle.LatDeg(-22.528478), angle.LonDeg(-46.473002), unit.Meters(835.05))
@@ -125,6 +128,16 @@ func TestPlanSatellite_ApparentMagnitudeRequiresContext(t *testing.T) {
 	// clear sign of a broken phase-angle or range computation.
 	if m < -8 || m > 15 {
 		t.Errorf("ApparentMagnitudeCtx = %.2f, out of plausible range", m)
+	}
+
+	unmeasured := NewSatellite("ISS", prov.ID(), prov)
+
+	if m, err := unmeasured.ApparentMagnitude(tm); !errors.Is(err, ErrNoMagnitude) {
+		t.Errorf("ApparentMagnitude with no standard magnitude = %.2f, %v; want ErrNoMagnitude", m, err)
+	}
+
+	if m, err := unmeasured.ApparentMagnitudeCtx(tm, ctx); !errors.Is(err, ErrNoMagnitude) {
+		t.Errorf("ApparentMagnitudeCtx with no standard magnitude = %.2f, %v; want ErrNoMagnitude", m, err)
 	}
 }
 

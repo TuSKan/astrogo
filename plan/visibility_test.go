@@ -128,6 +128,32 @@ func TestTransitEstimate(t *testing.T) {
 	}
 }
 
+// TestTransitEstimateRefusesASampleWithNoAltitude: a body with no altitude at
+// one sample of the coarse scan is an error, since its maximum may be there,
+// and not one whose maximum is the best of the others.
+func TestTransitEstimateRefusesASampleWithNoAltitude(t *testing.T) {
+	t.Parallel()
+
+	star, site, ctx := skyConstraintFixture(t, 12)
+	start := ctx.Time()
+	w := Window{Start: start, End: start.Add(unit.Hours(3))}
+
+	pos, err := star.Position(start)
+	testutil.AssertNoError(t, err)
+
+	body := blinkingBody{Planet: NewMars(nil), pos: pos}
+
+	if _, _, err := TransitEstimate(asObject(body), site, w); err != nil {
+		t.Fatalf("with an altitude everywhere: %v", err)
+	}
+
+	body.gap = start.Add(unit.Minutes(10))
+
+	if at, alt, err := TransitEstimate(asObject(body), site, w); !errors.Is(err, coord.ErrNotFinite) {
+		t.Errorf("with no altitude 10 minutes in: %v at %v, %v; want coord.ErrNotFinite", alt, at, err)
+	}
+}
+
 // TestTransitEstimateFindsThePeakAtTheWindowEdge holds TransitEstimate and
 // MaxAltitudeInWindow to a scan of the window every 30 s plus both ends,
 // through a full Context at each instant.

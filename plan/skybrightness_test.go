@@ -56,6 +56,33 @@ func (domainDepth) LimitingMagnitudeAt(_ epoch.Time, _, _ angle.Angle) (float64,
 	return 0, fmt.Errorf("%w: %w", ErrSkyDomainLimit, errTwilight)
 }
 
+// recordingDepth is a SkyDepth that remembers what it was asked last.
+type recordingDepth struct {
+	at      epoch.Time
+	alt, az angle.Angle
+}
+
+func (d *recordingDepth) LimitingMagnitudeAt(t epoch.Time, alt, az angle.Angle) (float64, error) {
+	d.at, d.alt, d.az = t, alt, az
+
+	return 20, nil
+}
+
+// computedMagnitude is a star with a magnitude to compute, or an error in place
+// of one, beside the catalog magnitude the star may have.
+type computedMagnitude struct {
+	*Star
+
+	err error
+	mag float64
+}
+
+func (s computedMagnitude) ApparentMagnitude(epoch.Time) (float64, error) { return s.mag, s.err }
+
+func (s computedMagnitude) ApparentMagnitudeCtx(epoch.Time, *coord.Context) (float64, error) {
+	return s.mag, s.err
+}
+
 // unaskedMagnitude is a Required for a target whose verdict must not depend on
 // its magnitude.
 func unaskedMagnitude(t *testing.T) func(Observable) (float64, bool) {
@@ -267,12 +294,41 @@ func TestLimitingMagnitudeRefusesWithoutASky(t *testing.T) {
 	t.Parallel()
 
 	star, site, ctx := skyConstraintFixture(t, 12)
+	down := NewStar("down", angle.Hour(0), angle.Deg(89.9), WithStarMagnitude(2))
 
 	var c LimitingMagnitudeConstraint
 
-	if _, err := c.CheckCtx(star, site, ctx.Time(), ctx); !errors.Is(err, ErrNoSkyDepth) {
-		t.Errorf("got %v, want ErrNoSkyDepth — a zero-value constraint that silently passed "+
-			"would be indistinguishable from a perfect sky", err)
+	// Below the horizon too, where the sky would not have been asked.
+	for _, target := range []*Star{star, down} {
+		if _, err := c.CheckCtx(target, site, ctx.Time(), ctx); !errors.Is(err, ErrNoSkyDepth) {
+			t.Errorf("%s: got %v, want ErrNoSkyDepth — a zero-value constraint that silently passed "+
+				"would be indistinguishable from a perfect sky", target.Name(), err)
+		}
+	}
+}
+
+// TestLimitingMagnitudeAsksTheSkyWhereTheTargetIs: the depth is that of the
+// evaluated instant, in the direction IsObservable reports for the target.
+func TestLimitingMagnitudeAsksTheSkyWhereTheTargetIs(t *testing.T) {
+	t.Parallel()
+
+	star, site, ctx := skyConstraintFixture(t, 12)
+
+	var asked recordingDepth
+
+	eval, err := IsObservable(star, site, ctx.Time(), LimitingMagnitudeConstraint{Sky: &asked})
+	if err != nil {
+		t.Fatalf("IsObservable: %v", err)
+	}
+
+	if !asked.at.Equal(ctx.Time()) {
+		t.Errorf("the sky was asked at %v, want %v", asked.at, ctx.Time())
+	}
+
+	want := eval.AltAz
+	if math.Abs((asked.alt-want.Alt()).Degrees()) > 1e-9 || math.Abs((asked.az-want.Az()).Degrees()) > 1e-9 {
+		t.Errorf("the sky was asked at altitude %.4f°, azimuth %.4f°; the target is at %.4f°, %.4f°",
+			asked.alt.Degrees(), asked.az.Degrees(), want.Alt().Degrees(), want.Az().Degrees())
 	}
 }
 
@@ -350,6 +406,8 @@ func TestLimitingMagnitudeResults(t *testing.T) {
 		noMag   = "the target's magnitude is not known"
 	)
 
+	noPhotometry := fmt.Errorf("own target: %w", ErrNoMagnitude)
+
 	cases := []skyVerdict{
 		{
 			name: "deep enough", target: star, sky: fixedDepth(12.5),
@@ -396,6 +454,21 @@ func TestLimitingMagnitudeResults(t *testing.T) {
 		{
 			name: "a magnitude of +Inf", target: at(-24.6272, WithStarMagnitude(math.Inf(1))), sky: unaskedDepth{t},
 			want: Result{Reason: noLight},
+		},
+		{
+			name: "a computed magnitude and a catalog one", sky: fixedDepth(12.5),
+			target: computedMagnitude{Star: at(-24.6272, WithStarMagnitude(30)), mag: 12},
+			want:   Result{Pass: true, Value: 0.5}, score: 1 / (1 + math.Exp(-1)),
+		},
+		{
+			name: "none to compute, and a catalog one", target: computedMagnitude{Star: star, err: noPhotometry},
+			sky:  fixedDepth(12.5),
+			want: Result{Pass: true, Value: 0.5}, score: 1 / (1 + math.Exp(-1)),
+		},
+		{
+			name: "none to compute, and no catalog one", sky: unaskedDepth{t},
+			target: computedMagnitude{Star: at(-24.6272), err: noPhotometry},
+			want:   Result{Pass: true, Unknown: true, Reason: noMag}, score: 1,
 		},
 		{
 			name: "a sky the model does not cover", target: star, sky: domainDepth{},
@@ -456,6 +529,11 @@ func checkSkyVerdict(
 
 	if got != want {
 		t.Errorf("Boolean %v, Missing %v: got %+v, want %+v", c.Boolean, c.Missing, got, want)
+	}
+
+	// Observable goes by Pass alone. Unknown does not enter into it.
+	if eval.Observable != want.Pass {
+		t.Errorf("Boolean %v, Missing %v: Observable is %v for %+v", c.Boolean, c.Missing, eval.Observable, got)
 	}
 
 	wire, err := json.Marshal(eval)
@@ -560,15 +638,30 @@ type lostShadow struct{ *Star }
 
 func (lostShadow) inShadow(*coord.Context) (bool, error) { return false, errDepth }
 
-// TestLimitingMagnitudePropagatesShadowErrors: failing to find out whether a
-// satellite is lit does not make it one of unknown magnitude.
-func TestLimitingMagnitudePropagatesShadowErrors(t *testing.T) {
+// TestLimitingMagnitudePropagatesTargetErrors: failing to find out whether a
+// satellite is lit, or how bright a target is, does not make it one of unknown
+// magnitude, nor one of its catalog magnitude.
+func TestLimitingMagnitudePropagatesTargetErrors(t *testing.T) {
 	t.Parallel()
 
 	star, site, ctx := skyConstraintFixture(t, 12)
-	c := LimitingMagnitudeConstraint{Sky: unaskedDepth{t}, Boolean: true}
+	bare := NewStar("bare", angle.Hour(16.5), angle.Deg(-24.6272))
 
-	if got, err := c.CheckCtx(lostShadow{star}, site, ctx.Time(), ctx); !errors.Is(err, errDepth) {
-		t.Errorf("got %+v, %v; want the shadow check's own error", got, err)
+	for name, target := range map[string]Observable{
+		"no shadow":                           lostShadow{star},
+		"no magnitude, with a catalog one":    computedMagnitude{Star: star, err: errDepth},
+		"no magnitude, without a catalog one": computedMagnitude{Star: bare, err: errDepth},
+	} {
+		for _, boolean := range []bool{false, true} {
+			c := LimitingMagnitudeConstraint{Sky: unaskedDepth{t}, Boolean: boolean}
+
+			if got, err := c.CheckCtx(target, site, ctx.Time(), ctx); !errors.Is(err, errDepth) {
+				t.Errorf("%s, Boolean %v: got %+v, %v; want the target's own error", name, boolean, got, err)
+			}
+
+			if got, err := c.ScoreMultiplier(target, ctx); !errors.Is(err, errDepth) {
+				t.Errorf("%s, Boolean %v: ScoreMultiplier = %v, %v; want the target's own error", name, boolean, got, err)
+			}
+		}
 	}
 }

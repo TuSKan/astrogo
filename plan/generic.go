@@ -40,7 +40,7 @@ func (g *GenericBody) EphID() eph.ID { return g.id }
 func (g *GenericBody) Position(t epoch.Time) (coord.ICRS, error) {
 	icrs, err := apparentICRS(g.provider, g.id, t)
 	if err != nil {
-		return coord.ICRS{}, fmt.Errorf("generic body %s: %w", g.name, err)
+		return coord.ICRS{}, namedError{fmt.Errorf("generic body %s: %w", g.name, err), g.name}
 	}
 
 	return icrs, nil
@@ -51,7 +51,7 @@ func (g *GenericBody) Position(t epoch.Time) (coord.ICRS, error) {
 func (g *GenericBody) GeocentricVec(t epoch.Time) (vector.Vec3, error) {
 	v, err := apparentVec(g.provider, g.id, t)
 	if err != nil {
-		return vector.Vec3{}, fmt.Errorf("generic body %s: %w", g.name, err)
+		return vector.Vec3{}, namedError{fmt.Errorf("generic body %s: %w", g.name, err), g.name}
 	}
 
 	return v, nil
