@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -694,17 +695,6 @@ func (p *Provider) queryBright(ctx context.Context, sbKind, magField string, max
 		col[name] = i
 	}
 
-	// An answer without the columns that say which body a row is cannot be
-	// the answer to this query, which asked for both. Read anyway, a missing
-	// column's index defaulted to 0 and every row took its name and SPK ID
-	// from whatever column came first (#1058).
-	for _, name := range []string{"spkid", "full_name"} {
-		if _, ok := col[name]; !ok {
-			return nil, 0, fmt.Errorf("%w: bulk query (sb-kind=%s) answered without a %s column",
-				ErrAPIError, sbKind, name)
-		}
-	}
-
 	// cell is a row's value in the named column, or "" when the answer has
 	// no such column or the row stops before it. A column-oriented answer
 	// promises every row has a cell per field, and a truncated or changed one
@@ -859,6 +849,17 @@ func (p *Provider) askBulk(ctx context.Context, params url.Values, keep bool) (*
 	resp := new(sbdbQueryResponse)
 	if err := p.client.GetJSON(ctx, remote.JPLSBDBQuery, "", params, resp); err != nil {
 		return nil, err //nolint:wrapcheck // the caller says which query it was
+	}
+
+	// An answer without the columns that say which body a row is cannot be
+	// the answer to this query, which asked for both. Read anyway, a missing
+	// column's index defaulted to 0 and every row took its name and SPK ID
+	// from whatever column came first (#1058). Kept, it would be the answer to
+	// every search for as long as an answer stands.
+	for _, name := range []string{"spkid", "full_name"} {
+		if !slices.Contains(resp.Fields, name) {
+			return nil, fmt.Errorf("%w: answered without a %s column", ErrAPIError, name)
+		}
 	}
 
 	if keep {

@@ -226,6 +226,19 @@ func TestDatedSearchesShareOneAnswer(t *testing.T) {
 	if a, c := requests.asteroids.Load()-asteroids, requests.comets.Load()-comets; a != 0 || c != 0 {
 		t.Errorf("the four limits asked in turn sent %d asteroid and %d comet queries more, want none", a, c)
 	}
+
+	// Nor does the answer to a search for a few bodies serve one for them all.
+	few := New()
+
+	for _, err := range few.SearchBright(t.Context(), resolve.BrightRequest{MaxVMag: 9, At: epoch.FromJD(2461309, epoch.UTC), Limit: 5}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if n, err := searchDay(t.Context(), few, 0, 9); n != first || !errors.Is(err, resolve.ErrTruncated) {
+		t.Errorf("after a search for five: %d bodies and %v, want %d and ErrTruncated", n, err, first)
+	}
 }
 
 // searchDay counts what prov finds on a day, down to a magnitude.

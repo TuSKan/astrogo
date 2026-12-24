@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/TuSKan/astrogo/catalog/resolve"
@@ -93,5 +94,31 @@ func TestSearchBrightReadsAShortRowAsItsCells(t *testing.T) {
 			t.Errorf("%s: H %v (%v), M1 %v (%v), K1 %v from cells the row does not have",
 				tgt.Name, tgt.H, tgt.HasH, tgt.M1, tgt.HasM1, tgt.K1)
 		}
+	}
+}
+
+// TestAnAnswerThatIsNoneIsNotKept: SBDB can answer 200 with something else than
+// what was asked for. The next search asks again, and is not told the same for
+// an hour.
+func TestAnAnswerThatIsNoneIsNotKept(t *testing.T) {
+	var asked atomic.Int32
+
+	serveJSON(t, remote.JPLSBDBQuery, func(map[string][]string) string {
+		if asked.Add(1) == 1 {
+			return `{"message":"try again later"}`
+		}
+
+		return `{"fields":["full_name","spkid","H","G","class"],"data":[["  1 Ceres","20000001"]]}`
+	})
+
+	prov := New()
+
+	if _, err := searchDay(t.Context(), prov, 0, 9); !errors.Is(err, ErrAPIError) {
+		t.Fatalf("the first search: %v, want ErrAPIError", err)
+	}
+
+	// The answer serves the asteroid and the comet query alike.
+	if n, err := searchDay(t.Context(), prov, 0, 9); err != nil || n != 2 {
+		t.Errorf("the search after it: %d bodies and %v, want Ceres twice", n, err)
 	}
 }
