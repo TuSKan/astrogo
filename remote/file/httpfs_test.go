@@ -311,6 +311,95 @@ func TestHTTPMissingObjectIsErrNotExist(t *testing.T) {
 	}
 }
 
+// TestHTTPRefusesANameThatIsNoPath: a name io/fs has no place for is refused
+// without a request, as fs.ErrInvalid, by an error that names the call and the
+// name up to its query.
+func TestHTTPRefusesANameThatIsNoPath(t *testing.T) {
+	t.Parallel()
+
+	srv := &objectServer{allowHEAD: true, sendLength: true, sendRangeSize: true}
+	fsys := serve(t, srv)
+
+	calls := map[string]func(string) error{
+		"open": func(name string) error {
+			_, err := fsys.Open(name)
+
+			return err //nolint:wrapcheck // the error under test
+		},
+		"stat": func(name string) error {
+			_, err := fs.Stat(fsys, name)
+
+			return err //nolint:wrapcheck // the error under test
+		},
+	}
+
+	for name, shown := range map[string]string{
+		"":                  "",
+		".":                 ".",
+		"/de440s.bsp":       "/de440s.bsp",
+		"../de440s.bsp":     "../de440s.bsp",
+		"%zz":               "%zz", // not a URL's path
+		"ftp:de440s.bsp":    "ftp:de440s.bsp",
+		"%zz?token=5ec2e7a": "%zz",
+	} {
+		for op, call := range calls {
+			err := call(name)
+
+			var pathErr *fs.PathError
+			if !errors.Is(err, fs.ErrInvalid) || !errors.As(err, &pathErr) {
+				t.Errorf("%s %q = %v, want an *fs.PathError matching fs.ErrInvalid", op, name, err)
+
+				continue
+			}
+
+			if pathErr.Op != op || pathErr.Path != shown {
+				t.Errorf("%s %q: the error says %s %q, want %s %q", op, name, pathErr.Op, pathErr.Path, op, shown)
+			}
+		}
+	}
+
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+
+	if srv.heads+srv.gets != 0 {
+		t.Errorf("%d requests were sent for names that are no path", srv.heads+srv.gets)
+	}
+}
+
+// TestExistsTellsAbsentFromRefused: a file that is not there is an answer, and
+// a server that is down is an error, which names the object once and keeps the
+// status.
+func TestExistsTellsAbsentFromRefused(t *testing.T) {
+	t.Parallel()
+
+	exists := func(code int) (bool, error) {
+		srv := httptest.NewServer(refusingServer{code: code})
+		t.Cleanup(srv.Close)
+
+		fsys, err := file.OpenFS(srv.URL + "/pub/naif/")
+		if err != nil {
+			t.Fatalf("OpenFS: %v", err)
+		}
+
+		return file.Exists(t.Context(), fsys, "de440s.bsp")
+	}
+
+	if found, err := exists(http.StatusNotFound); found || err != nil {
+		t.Errorf("Exists for a 404 = %v, %v, want false and no error", found, err)
+	}
+
+	found, err := exists(http.StatusServiceUnavailable)
+
+	var status interface{ HTTPStatus() int }
+	if found || !errors.As(err, &status) || status.HTTPStatus() != http.StatusServiceUnavailable {
+		t.Fatalf("Exists for a 503 = %v, %v, want an error with its status", found, err)
+	}
+
+	if n := strings.Count(err.Error(), "stat de440s.bsp"); n != 1 {
+		t.Errorf("%q names the object %d times, want once", err, n)
+	}
+}
+
 // refusingServer answers every request with code. With servesHEAD set it
 // answers a HEAD as if the object were there, so an Open succeeds and the
 // first read is refused, as STScI's archive refused the Kepler target pixel

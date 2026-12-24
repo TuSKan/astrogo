@@ -270,6 +270,7 @@ func TestFileControlFailsOnlyForAnOutage(t *testing.T) {
 		{"a 429", respond(http.StatusTooManyRequests), false},
 		{"a 503", respond(http.StatusServiceUnavailable), false},
 		{"no answer", silentHost(t), false},
+		{"a URL nothing can be asked at", "https://no such host", true},
 	} {
 		err := FileControl(t.Context(), tc.url+"/kplr23.2_2011265_prf.fits")()
 		if (err == nil) != tc.pass {
@@ -355,6 +356,19 @@ func TestFileControlShowsNoCredential(t *testing.T) {
 		panic(http.ErrAbortHandler)
 	}))
 	t.Cleanup(cutting.Close)
+
+	// A URL that cannot be read is no outage, so the control passes and only
+	// the request's own error could show it.
+	unread := firstByte(t.Context(), withSecrets("https://mirror.example/%zz"))
+	if unread == nil {
+		t.Error("a URL that cannot be read was asked for its first byte")
+	} else {
+		for _, secret := range []string{"astronomer", "hunter2", "5ec2e7"} {
+			if strings.Contains(unread.Error(), secret) {
+				t.Errorf("a URL that cannot be read: %q shows %q", unread, secret)
+			}
+		}
+	}
 
 	for name, source := range map[string]string{
 		"a refusal":                       refusing.URL,
