@@ -233,8 +233,8 @@ func (p *Provider) querySingle(ctx context.Context, number int64, name string) (
 
 	body, err := p.client.PostJSON(ctx, remote.FINK, "", payload)
 	if err != nil {
-		if httpErr, ok := errors.AsType[*remote.HTTPError](err); ok {
-			return nil, fmt.Errorf("%w: %d: %s", ErrHTTPStatus, httpErr.StatusCode, httpErr.Body[:min(200, len(httpErr.Body))])
+		if _, ok := errors.AsType[*remote.HTTPError](err); ok {
+			return nil, fmt.Errorf("%w: %w", ErrHTTPStatus, err)
 		}
 
 		return nil, fmt.Errorf("fink: ssoft request: %w", err)
@@ -517,8 +517,8 @@ func (p *Provider) downloadSSOFT(ctx context.Context) (_ []ssoRecord, err error)
 
 	body, err := p.client.PostJSON(ctx, remote.FINK, "", payload)
 	if err != nil {
-		if httpErr, ok := errors.AsType[*remote.HTTPError](err); ok {
-			return nil, fmt.Errorf("%w: %d: %s", ErrHTTPStatus, httpErr.StatusCode, httpErr.Body[:min(200, len(httpErr.Body))])
+		if _, ok := errors.AsType[*remote.HTTPError](err); ok {
+			return nil, fmt.Errorf("%w: %w", ErrHTTPStatus, err)
 		}
 
 		return nil, fmt.Errorf("SSOFT request: %w", err)

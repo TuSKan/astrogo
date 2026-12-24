@@ -74,17 +74,24 @@ jobs:
       # whose hosts cannot be reached, as the network tests do, and fails one
       # that reaches them and still exits non-zero.
       #
-      # They download about half a gigabyte, two JPL kernels and two sky
-      # datasets, all immutable. The cache keeps them between nights, so JPL
-      # and the dataset hosts are asked once rather than nightly; the key is
-      # fixed because nothing in it goes stale, and the IERS bulletin, which
-      # does, is checked against its source on every run anyway.
+      # They download over half a gigabyte, two JPL kernels, two sky datasets
+      # and a star's Kepler files, all immutable. The cache keeps them between
+      # nights, so their hosts are not asked again. Nothing in it goes stale but
+      # the IERS bulletin, which is checked against its source on every run.
+      #
+      # actions/cache saves nothing under a key it has restored, so a fixed key
+      # held what the examples needed on its first night only, and 26_exoplanet,
+      # added later, asked STScI for its files every night until the archive
+      # failed. The key follows the examples instead. When one changes, the
+      # prefix restores the last cache saved, and the first night that passes
+      # saves it with what was added.
       - name: Restore the examples' downloads
         if: always()
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/astrogo-examples-cache
-          key: astrogo-examples-downloads-v1
+          key: astrogo-examples-downloads-${{ hashFiles('examples/**/*.go') }}
+          restore-keys: astrogo-examples-downloads-
 
       - name: Run the network examples
         if: always()

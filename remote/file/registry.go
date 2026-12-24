@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"sort"
 	"sync"
+
+	"github.com/TuSKan/astrogo/internal/printable"
 )
 
 // Errors this layer raises on its own behalf. Everything else a caller sees
@@ -42,12 +44,25 @@ var (
 	// such a thing; the error exists so a future one says so plainly.
 	ErrNotSeekable = errors.New("remote/file: open file is not seekable")
 
-	// ErrHTTPStatus indicates an HTTP response astrogo cannot interpret.
+	// ErrHTTPStatus indicates an HTTP response astrogo cannot interpret: a
+	// status of 400 or more with no standard error of its own.
 	//
 	// The statuses that mean something specific are translated instead: 404
 	// and 410 become fs.ErrNotExist, 401 and 403 become fs.ErrPermission, so a
 	// caller uses errors.Is with the standard values rather than learning a
 	// second vocabulary.
+	//
+	// Whichever of the three it matches, the error also carries the status, for
+	// a caller that has to tell a server that is down from one that refuses.
+	// It is read through an interface, as remote/api's HTTPError is, so one
+	// check covers a file and an API call:
+	//
+	//	var status interface{ HTTPStatus() int }
+	//	if errors.As(err, &status) && status.HTTPStatus() >= 500 {
+	//		// The server failed. The object may well be there.
+	//	}
+	//
+	// A request that got no answer has no status, and is a *url.Error.
 	ErrHTTPStatus = errors.New("remote/file: unexpected HTTP status")
 )
 
@@ -141,7 +156,7 @@ func OpenFS(rawURL string) (fs.FS, error) {
 
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, fmt.Errorf("remote/file: parse %q: %w", rawURL, err)
+		return nil, fmt.Errorf("remote/file: %w", printable.Transport(err)) // it says "parse" itself
 	}
 
 	registryMu.RLock()

@@ -54,9 +54,15 @@ import (
 // That reasoning holds only while astrogo sends no credential the service
 // requires, which remote.TokenEnv's contract states ("a token is an
 // optimization, never a requirement") and remote's
-// TestNoAPIEndpointRequiresACredential enforces. Break that invariant and this
-// arm starts hiding a real authorization failure — which is why the test that
-// keeps it true names this function.
+// TestNoEndpointRequiresACredential enforces, for files as for APIs. Break that
+// invariant and this arm starts hiding a real authorization failure — which is
+// why the test that keeps it true names this function.
+//
+// A file's 403 has one more cause, and it is ours: a source that redirects to
+// an object store signs the URL for one method, and refuses any other with a
+// 403 (#659, #661). remote/file's TestHTTPStatsThroughAPresignedRedirect holds
+// that case, offline. A live test cannot: a new mistake of the kind would be
+// skipped here as an outage.
 //
 // Observed rather than assumed: CelesTrak answers a burst of requests with an
 // IIS "403 - Forbidden: Access is denied" page and serves the same query
@@ -100,8 +106,8 @@ func UpstreamFailure(err error) (string, bool) {
 			return "request timeout", true
 		case code == http.StatusForbidden:
 			// The service declined to serve a request that carried no
-			// credential, so there is nothing about the request to correct.
-			// See this function's doc comment for why 401 is not here.
+			// credential. SkipOnUpstreamFailure's doc comment says why 401
+			// is not here, and which 403 is our mistake all the same.
 			return "refused by the service", true
 		default:
 			// 4xx other than those above means we sent a bad request.

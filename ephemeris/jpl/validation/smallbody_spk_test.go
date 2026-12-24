@@ -173,6 +173,7 @@ func TestSmallBodySPKAgainstHorizons(t *testing.T) {
 					t.Skipf("Horizons could not serve an SPK for %s: %v (external, not astrogo)", body.name, err)
 				}
 
+				testutil.SkipOnUpstreamFailure(t, err)
 				t.Fatalf("provider for %s (%s): %v", body.name, body.designation, err)
 			}
 

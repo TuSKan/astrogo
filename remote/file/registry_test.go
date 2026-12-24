@@ -126,6 +126,31 @@ func TestOpenFSDoesNotLeakCredentials(t *testing.T) {
 	}
 }
 
+// TestOpenFSErrorOfAMalformedURLShowsNoCredential: a URL that does not parse has
+// no user info and no query to take out, and an unescaped "%", "/" or "#" in a
+// password is a common reason for one.
+func TestOpenFSErrorOfAMalformedURLShowsNoCredential(t *testing.T) {
+	t.Parallel()
+
+	for _, raw := range []string{
+		"https://astronomer:hunter2%@mirror.example/pub/",
+		"https://astronomer:hunter2/@mirror.example/pub/",
+		"https://astronomer:hunter2#@mirror.example/pub/",
+		"https://mirror.example/%zz?token=hunter2",
+	} {
+		_, err := file.OpenFS(raw)
+		if err == nil {
+			t.Errorf("%q opened", raw)
+
+			continue
+		}
+
+		if strings.Contains(err.Error(), "astronomer") || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("the error shows a credential: %v", err)
+		}
+	}
+}
+
 // TestPrefixScopesTheFilesystem covers ?prefix=, which is how an endpoint is
 // pointed at a nested mirror without every caller prepending the same segment.
 func TestPrefixScopesTheFilesystem(t *testing.T) {

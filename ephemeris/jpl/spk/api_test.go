@@ -82,6 +82,9 @@ func TestMapHorizonsStatus(t *testing.T) {
 		{http.StatusMethodNotAllowed, ErrHorizonsMethodNA},
 		{http.StatusInternalServerError, ErrHorizonsServerError},
 		{http.StatusServiceUnavailable, ErrHorizonsUnavailable},
+		{http.StatusForbidden, ErrHorizonsUnexpected},
+		{http.StatusTooManyRequests, ErrHorizonsUnexpected},
+		{http.StatusBadGateway, ErrHorizonsUnexpected},
 	}
 
 	for _, tt := range cases {
@@ -97,13 +100,10 @@ func TestMapHorizonsStatus(t *testing.T) {
 	// failing, skip rather than fail CI" by looking for an error carrying
 	// HTTPStatus() int. When these sentinels replaced the HTTP error instead
 	// of wrapping it, a Horizons 503 could not be recognized as downtime and
-	// failed tests written to tolerate it (#244).
-	for _, status := range []int{
-		http.StatusBadRequest,
-		http.StatusMethodNotAllowed,
-		http.StatusInternalServerError,
-		http.StatusServiceUnavailable,
-	} {
+	// failed tests written to tolerate it (#244). A status with no sentinel of
+	// its own went on losing it after that: a 429 or a 502 is downtime too.
+	for _, tt := range cases {
+		status := tt.status
 		mapped := mapHorizonsStatus(&remote.HTTPError{StatusCode: status})
 
 		var carrier interface{ HTTPStatus() int }
@@ -117,11 +117,6 @@ func TestMapHorizonsStatus(t *testing.T) {
 		if got := carrier.HTTPStatus(); got != status {
 			t.Errorf("mapHorizonsStatus(%d) carries status %d", status, got)
 		}
-	}
-
-	unexpected := mapHorizonsStatus(&remote.HTTPError{StatusCode: http.StatusTeapot})
-	if unexpected == nil {
-		t.Error("mapHorizonsStatus(teapot) = nil, want ErrHorizonsUnexpected-wrapped error")
 	}
 
 	if got := mapHorizonsStatus(remote.ErrOffline); got == nil {

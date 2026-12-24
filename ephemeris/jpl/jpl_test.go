@@ -202,12 +202,12 @@ func TestSmallBodyEros(t *testing.T) {
 		// two live-confirmed ways, both of which recovered on their own; see
 		// spk.TransientHorizonsFault.
 		//
-		// And the endpoint not being reachable at all. That is the one this
-		// missed: the planetary base kernel comes from NAIF's static file
-		// server rather than Horizons, and a CI run timed out dialling it after
-		// thirty seconds — "dial tcp 137.79.133.14:443: i/o timeout" — which
-		// the Horizons predicate has no reason to recognize. The build went red
-		// for an outage in Pasadena.
+		// And an outage: the endpoint not reachable at all, or answering with a
+		// 503. That is the one this missed: the planetary base kernel comes
+		// from NAIF's static file server rather than Horizons, and a CI run
+		// timed out dialling it after thirty seconds — "dial tcp
+		// 137.79.133.14:443: i/o timeout" — which the Horizons predicate has no
+		// reason to recognize. The build went red for an outage in Pasadena.
 		//
 		// Anything else is a real refusal from a service that answered, and
 		// stays fatal.
@@ -215,10 +215,7 @@ func TestSmallBodyEros(t *testing.T) {
 			t.Skipf("Horizons could not serve an SPK for Eros: %v (external, not astrogo)", err)
 		}
 
-		if testutil.Unreachable(err) {
-			t.Skipf("JPL is unreachable: %v (external, not astrogo)", err)
-		}
-
+		testutil.SkipOnUpstreamFailure(t, err)
 		t.Fatalf("Failed to create smallbody provider: %v", err)
 	}
 
@@ -280,9 +277,7 @@ func TestSmallBodyMultiMatch(t *testing.T) {
 			t.Skipf("Horizons could not serve an SPK for Apophis: %v (external, not astrogo)", err)
 		}
 
-		if testutil.Unreachable(err) {
-			t.Skipf("JPL is unreachable: %v (external, not astrogo)", err)
-		}
+		testutil.SkipOnUpstreamFailure(t, err)
 
 		// If it's ambiguous, spk.CacheAPI should have handled it or returned error
 		t.Fatalf("Failed to create provider for Apophis: %v", err)

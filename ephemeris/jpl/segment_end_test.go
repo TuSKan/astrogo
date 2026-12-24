@@ -9,6 +9,7 @@ import (
 	"github.com/TuSKan/astrogo/ephemeris/core"
 	"github.com/TuSKan/astrogo/ephemeris/jpl"
 	"github.com/TuSKan/astrogo/ephemeris/jpl/spk"
+	"github.com/TuSKan/astrogo/internal/testutil"
 )
 
 // TestEverySegmentHoldsItsLastInstant evaluates each of de440s's segments at
@@ -25,6 +26,7 @@ func TestEverySegmentHoldsItsLastInstant(t *testing.T) {
 
 	p, err := jpl.NewProvider(context.Background(), core.Planets, "de440s")
 	if err != nil {
+		testutil.SkipOnUpstreamFailure(t, err)
 		t.Fatalf("de440s: %v", err)
 	}
 

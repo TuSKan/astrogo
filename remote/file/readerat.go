@@ -166,7 +166,7 @@ func Open(ctx context.Context, fsys fs.FS, name string, opts ...ReaderAtOption) 
 
 	f, err := WithContext(ctx, fsys).Open(name)
 	if err != nil {
-		return nil, fmt.Errorf("remote/file: open %s: %w", name, err)
+		return nil, fmt.Errorf("remote/file: %w", err) // an *fs.PathError, which names the object
 	}
 
 	src, ok := f.(File)

@@ -97,7 +97,7 @@ func TestNetworkExamplesRun(t *testing.T) {
 
 // degraded returns why a service the example name uses is degraded: the
 // error of the control request it rejected, from controls. It returns nil when
-// every service answers its control, so a failure is the example's.
+// every service that has a control answers it, so a failure is the example's.
 func degraded(t *testing.T, name string) error {
 	t.Helper()
 

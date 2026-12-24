@@ -7,9 +7,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 var errControlFailed = errors.New("control rejected too")
@@ -233,6 +236,205 @@ func TestHTTPControlPassesOnlyAnAnswerHoldingTheValue(t *testing.T) {
 
 	if err := HTTPControl(context.Background(), cut.URL, want)(); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Errorf("an answer cut short: err %v, want io.ErrUnexpectedEOF", err)
+	}
+}
+
+// TestFileControlFailsOnlyForAnOutage: the control asks a file's source for one
+// byte, and it fails for the answers UpstreamFailure calls an outage and for no
+// other, so an archive that no longer has a file fails the test that wants it.
+func TestFileControlFailsOnlyForAnOutage(t *testing.T) {
+	t.Parallel()
+
+	var asked Recorded[string]
+
+	respond := func(status int) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			asked.Set(r.Method + " " + r.Header.Get("Range"))
+			w.WriteHeader(status)
+		}))
+		t.Cleanup(srv.Close)
+
+		return srv.URL
+	}
+
+	for _, tc := range []struct {
+		name string
+		url  string
+		pass bool
+	}{
+		{"a 206", respond(http.StatusPartialContent), true},
+		{"a 200, the range ignored", respond(http.StatusOK), true},
+		{"a 404", respond(http.StatusNotFound), true},
+		{"a 401", respond(http.StatusUnauthorized), true},
+		{"a 403", respond(http.StatusForbidden), false},
+		{"a 408", respond(http.StatusRequestTimeout), false},
+		{"a 429", respond(http.StatusTooManyRequests), false},
+		{"a 503", respond(http.StatusServiceUnavailable), false},
+		{"no answer", silentHost(t), false},
+		{"a URL nothing can be asked at", "https://no such host", true},
+	} {
+		err := FileControl(t.Context(), tc.url+"/kplr23.2_2011265_prf.fits")()
+		if (err == nil) != tc.pass {
+			t.Errorf("%s: control error %v, want pass=%v", tc.name, err, tc.pass)
+		}
+
+		if _, outage := UpstreamFailure(err); err != nil && !outage {
+			t.Errorf("%s: the control failed for %v, which UpstreamFailure does not call an outage", tc.name, err)
+		}
+	}
+
+	if got, want := asked.Get(), "GET bytes=0-0"; got != want {
+		t.Errorf("sent %q, want %q", got, want)
+	}
+}
+
+// TestControlsOutliveTheDefaultConnections: a control hears the answer it was
+// given whoever closes net/http's default connections meanwhile, as another
+// test that closes its server does. The trace closes them where net/http would
+// have put the connection back and not yet handed over the answer. It asks the
+// server to close the connection, which nothing will use again.
+func TestControlsOutliveTheDefaultConnections(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !r.Close {
+			t.Errorf("%s %s keeps its connection open", r.Method, r.URL.Path)
+		}
+
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+
+	for name, control := range map[string]func(context.Context) error{
+		"file": func(ctx context.Context) error { return FileControl(ctx, srv.URL+"/a.fits")() },
+		"HTTP": func(ctx context.Context) error { return HTTPControl(ctx, srv.URL, "x")() },
+		"TAP":  func(ctx context.Context) error { return TAPControl(ctx, srv.URL, "b", "a")() },
+	} {
+		returned := make(chan struct{})
+		ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{PutIdleConn: func(error) {
+			http.DefaultClient.CloseIdleConnections()
+
+			select {
+			case <-returned:
+			case <-time.After(100 * time.Millisecond):
+			}
+		}})
+
+		err := control(ctx)
+
+		close(returned)
+
+		if err == nil || !strings.Contains(err.Error(), "503") {
+			t.Errorf("%s control = %v, want the 503 it was answered with", name, err)
+		}
+	}
+}
+
+// TestFileControlReadsTheAnswer: a source that stops partway through its answer
+// is failing, whatever its status said. And one that ignores the range sends a
+// file of any size, which the control is not there to read: the server here
+// sends the most a control reads and then waits for it to hang up.
+func TestFileControlReadsTheAnswer(t *testing.T) {
+	t.Parallel()
+
+	send := func(w http.ResponseWriter, n int) {
+		w.Header().Set("Content-Length", strconv.Itoa(1<<30))
+		_, _ = w.Write(make([]byte, n))
+		_ = http.NewResponseController(w).Flush()
+	}
+
+	cut := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		send(w, 10)
+		panic(http.ErrAbortHandler) // closes the connection
+	}))
+	t.Cleanup(cut.Close)
+
+	err := FileControl(t.Context(), cut.URL)()
+	if _, outage := UpstreamFailure(err); !outage {
+		t.Errorf("a source that hung up partway: control error %v, want an outage", err)
+	}
+
+	whole := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		send(w, controlBodyLimit)
+		<-r.Context().Done()
+	}))
+	t.Cleanup(whole.Close)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	if err := FileControl(ctx, whole.URL)(); err != nil {
+		t.Errorf("a source that ignores the range: control error %v, want it to stop at %d bytes", err, controlBodyLimit)
+	}
+}
+
+// TestFileControlShowsNoCredential: a control's error goes into the log of a
+// public CI run. It shows neither the user info and query of the URL asked, nor
+// those of one the source redirects to, which signs a download.
+func TestFileControlShowsNoCredential(t *testing.T) {
+	t.Parallel()
+
+	withSecrets := func(u string) string {
+		return strings.Replace(u, "://", "://astronomer:hunter2@", 1) + "/k.fits?X-Amz-Signature=5ec2e7"
+	}
+
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(refusing.Close)
+
+	silent := silentHost(t)
+
+	redirecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", withSecrets(silent))
+		w.WriteHeader(http.StatusSeeOther)
+	}))
+	t.Cleanup(redirecting.Close)
+
+	cutting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = w.Write(make([]byte, 10))
+		_ = http.NewResponseController(w).Flush()
+
+		panic(http.ErrAbortHandler)
+	}))
+	t.Cleanup(cutting.Close)
+
+	// A URL that cannot be read is no outage, so the control passes and only
+	// the request's own error could show it.
+	unread := firstByte(t.Context(), withSecrets("https://mirror.example/%zz"))
+	if unread == nil {
+		t.Error("a URL that cannot be read was asked for its first byte")
+	} else {
+		for _, secret := range []string{"astronomer", "hunter2", "5ec2e7"} {
+			if strings.Contains(unread.Error(), secret) {
+				t.Errorf("a URL that cannot be read: %q shows %q", unread, secret)
+			}
+		}
+	}
+
+	for name, source := range map[string]string{
+		"a refusal":                       refusing.URL,
+		"no answer":                       silent,
+		"no answer from a second host":    redirecting.URL,
+		"an answer that stops partway in": cutting.URL,
+	} {
+		err := FileControl(t.Context(), withSecrets(source))()
+		if err == nil {
+			t.Errorf("%s: the control passed", name)
+
+			continue
+		}
+
+		if !strings.Contains(err.Error(), source+"/k.fits") {
+			t.Errorf("%s: %q does not name the file asked for", name, err)
+		}
+
+		for _, secret := range []string{"astronomer", "hunter2", "X-Amz-Signature", "5ec2e7"} {
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("%s: %q shows %q", name, err, secret)
+			}
+		}
 	}
 }
 

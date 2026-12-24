@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"strings"
 	"testing"
@@ -108,7 +109,7 @@ func TestDefaultEndpointsCacheDirsMatchOnDiskLayout(t *testing.T) {
 	}
 }
 
-// TestNoAPIEndpointRequiresACredential is what internal/testutil's
+// TestNoEndpointRequiresACredential is what internal/testutil's
 // SkipOnUpstreamFailure treats a 403 as the upstream's problem on the strength
 // of.
 //
@@ -133,17 +134,19 @@ func TestDefaultEndpointsCacheDirsMatchOnDiskLayout(t *testing.T) {
 // the endpoint needs a token and confirming it still answers without one. A
 // boolean would be set without either.
 //
-// The KindAPI restriction is the other half. Credentials also reach
-// CopernicusEODATA, through the AWS SDK's default chain, and a 403 from there
-// is a real configuration error a developer needs to see. It never reaches the
-// classifier: SkipOnUpstreamFailure matches errors carrying an HTTPStatus, and
-// only remote/api's HTTPError has one — a blob-backed endpoint's failures come
-// from its storage backend instead. So the invariant is specifically that
-// no *KindAPI* endpoint requires a credential.
-func TestNoAPIEndpointRequiresACredential(t *testing.T) {
-	// Every KindAPI endpoint that declares a token, and why it is optional
-	// there. Gaia@AIP serves the same DR3 tables unauthenticated; the token
-	// only raises the row limit and the queue priority.
+// # The endpoint that does require one
+//
+// CopernicusEODATA, an s3:// bucket that answers nobody anonymously. An S3
+// backend would take its credentials from the environment rather than from a
+// TokenEnv, so the list cannot show it, and a 403 from there would be a
+// configuration error a developer has to see. It cannot reach the classifier
+// today, since no backend serves s3:// and opening the endpoint fails before
+// any request. Whoever registers one has to settle this first, so the test
+// fails when that happens.
+func TestNoEndpointRequiresACredential(t *testing.T) {
+	// Every endpoint that declares a token, and why it is optional there.
+	// Gaia@AIP serves the same DR3 tables unauthenticated; the token only
+	// raises the row limit and the queue priority.
 	optional := map[EndpointID]string{
 		GaiaAIP:      "Gaia@AIP serves the same DR3 tables anonymously; a token raises row limits and queue priority",
 		GaiaAIPAsync: "the same mirror's async job endpoint, and the same token, with the same anonymous fallback",
@@ -151,10 +154,6 @@ func TestNoAPIEndpointRequiresACredential(t *testing.T) {
 
 	for _, ep := range Endpoints() {
 		if ep.TokenEnv == "" {
-			continue
-		}
-
-		if ep.Kind != KindAPI {
 			continue
 		}
 
@@ -179,5 +178,11 @@ func TestNoAPIEndpointRequiresACredential(t *testing.T) {
 		if ep.TokenEnv == "" {
 			t.Errorf("inventory names %s as token-carrying, but it declares no TokenEnv", id)
 		}
+	}
+
+	if _, err := OpenFS(t.Context(), defaultEndpoints()[CopernicusEODATA].URL); !errors.Is(err, ErrUnknownScheme) {
+		t.Errorf("opening %s: %v, want %v. A backend now serves it, and it answers no anonymous request:\n"+
+			"  internal/testutil.SkipOnUpstreamFailure must not skip its 403 as the upstream's problem.",
+			CopernicusEODATA, err, ErrUnknownScheme)
 	}
 }

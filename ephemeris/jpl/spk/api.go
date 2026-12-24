@@ -313,7 +313,7 @@ func mapHorizonsStatus(err error) error {
 	case http.StatusServiceUnavailable:
 		return fmt.Errorf("%w: %w", ErrHorizonsUnavailable, httpErr)
 	default:
-		return fmt.Errorf("%w: %d", ErrHorizonsUnexpected, httpErr.StatusCode)
+		return fmt.Errorf("%w: %w", ErrHorizonsUnexpected, httpErr)
 	}
 }
 

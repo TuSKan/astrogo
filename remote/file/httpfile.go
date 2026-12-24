@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/TuSKan/astrogo/internal/printable"
 )
 
 // httpFile is one object, read by range requests.
@@ -82,7 +84,7 @@ func (f *httpFile) Read(p []byte) (int, error) {
 	f.bodyAt = f.offset
 
 	if err != nil && !errors.Is(err, io.EOF) {
-		return n, fmt.Errorf("remote/file: read %s: %w", f.url, err)
+		return n, fmt.Errorf("remote/file: read %s: %w", printable.URL(f.url), err)
 	}
 
 	return n, err //nolint:wrapcheck // io.EOF must reach the caller unwrapped
@@ -96,7 +98,7 @@ func (f *httpFile) Read(p []byte) (int, error) {
 // truncated transfer.
 func (f *httpFile) ReadAt(p []byte, off int64) (int, error) {
 	if off < 0 {
-		return 0, &fs.PathError{Op: "readat", Path: f.url, Err: fs.ErrInvalid}
+		return 0, &fs.PathError{Op: "readat", Path: printable.URL(f.url), Err: fs.ErrInvalid}
 	}
 
 	if len(p) == 0 {
@@ -124,7 +126,7 @@ func (f *httpFile) ReadAt(p []byte, off int64) (int, error) {
 	}
 
 	if err != nil {
-		return n, fmt.Errorf("remote/file: read %s at %d: %w", f.url, off, err)
+		return n, fmt.Errorf("remote/file: read %s at %d: %w", printable.URL(f.url), off, err)
 	}
 
 	return n, nil
@@ -148,11 +150,11 @@ func (f *httpFile) Seek(offset int64, whence int) (int64, error) {
 	case io.SeekEnd:
 		abs = f.info.size + offset
 	default:
-		return 0, &fs.PathError{Op: "seek", Path: f.url, Err: fs.ErrInvalid}
+		return 0, &fs.PathError{Op: "seek", Path: printable.URL(f.url), Err: fs.ErrInvalid}
 	}
 
 	if abs < 0 {
-		return 0, &fs.PathError{Op: "seek", Path: f.url, Err: fs.ErrInvalid}
+		return 0, &fs.PathError{Op: "seek", Path: printable.URL(f.url), Err: fs.ErrInvalid}
 	}
 
 	if abs != f.offset {
@@ -175,7 +177,7 @@ func (f *httpFile) closeBody() error {
 	f.body = nil
 
 	if err != nil {
-		return fmt.Errorf("remote/file: close %s: %w", f.url, err)
+		return fmt.Errorf("remote/file: close %s: %w", printable.URL(f.url), err)
 	}
 
 	return nil

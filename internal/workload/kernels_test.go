@@ -16,6 +16,7 @@ import (
 	"github.com/TuSKan/astrogo/ephemeris/jpl"
 	"github.com/TuSKan/astrogo/ephemeris/jpl/spk"
 	"github.com/TuSKan/astrogo/epoch"
+	"github.com/TuSKan/astrogo/internal/testutil"
 	"github.com/TuSKan/astrogo/remote"
 )
 
@@ -90,6 +91,7 @@ func mustImage(tb testing.TB) kernelImage {
 
 	img, err := loadImage()
 	if err != nil {
+		testutil.SkipOnUpstreamFailure(tb, err)
 		tb.Fatalf("kernel image: %v", err)
 	}
 

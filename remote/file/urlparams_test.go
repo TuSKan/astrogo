@@ -2,6 +2,7 @@ package file_test
 
 import (
 	"bytes"
+	"errors"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -89,6 +90,38 @@ func TestKeyParamServesOneObjectUnderAnyName(t *testing.T) {
 
 	if !bytes.Equal(got, []byte(body)) {
 		t.Error("content differs from the single object")
+	}
+}
+
+// TestKeyParamErrorNamesWhatWasAskedFor: when the one object cannot be opened,
+// the caller sees the name it asked for, which it knows, and the key, which it
+// may have set months ago. The refusal inside stays readable.
+func TestKeyParamErrorNamesWhatWasAskedFor(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+
+	fsys, err := file.OpenFS(srv.URL + "/?key=exact/object.dat")
+	if err != nil {
+		t.Fatalf("OpenFS: %v", err)
+	}
+
+	_, err = fsys.Open("finals2000A.all")
+	if !errors.Is(err, file.ErrHTTPStatus) {
+		t.Fatalf("Open of an object its server refuses: %v, want %v", err, file.ErrHTTPStatus)
+	}
+
+	if failed, ok := errors.AsType[*fs.PathError](err); !ok || failed.Path != "finals2000A.all" {
+		t.Errorf("error %v, want an *fs.PathError for finals2000A.all", err)
+	}
+
+	if !strings.Contains(err.Error(), "exact/object.dat") {
+		t.Errorf("error %v does not name the object asked of the server", err)
+	}
+
+	if reason, outage := testutil.UpstreamFailure(err); !outage {
+		t.Errorf("UpstreamFailure(%v) = %q, %v, want an outage: the server's 503 is lost", err, reason, outage)
 	}
 }
 

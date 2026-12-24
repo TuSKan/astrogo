@@ -101,6 +101,327 @@ func TestExistsAgainstHTTPSource(t *testing.T) {
 	}
 }
 
+// TestAFileRefusalKeepsItsStatus: an outage at a file's source is still one at
+// the end of GetFile and Exists, through every error wrapped around it, and
+// the text names the file and what answered. STScI's 503s and a 403 from the
+// status page Harvard Dataverse redirects to while it is down both reached a
+// caller without a status, the second as "stat 2902710: permission denied".
+//
+// Every one is a download that failed, whichever request was refused. GetFile
+// says which endpoint it asked, and the name twice: as the file, and in the
+// URL.
+func TestAFileRefusalKeepsItsStatus(t *testing.T) {
+	const name = "0108/kplr010874614_lpd-targ.fits.gz"
+
+	refuse := func(code int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
+	}
+
+	statusPage := httptest.NewServer(refuse(http.StatusForbidden))
+	t.Cleanup(statusPage.Close)
+
+	var sized atomic.Bool // the source that stops answering has answered once
+
+	for _, tc := range []struct {
+		name   string
+		source http.HandlerFunc
+		code   int
+		is     error
+		ends   string // how the text of both errors ends
+
+		opens bool // the object is there, and only its body is refused
+	}{
+		{
+			name:   "a 503",
+			source: refuse(http.StatusServiceUnavailable),
+			code:   http.StatusServiceUnavailable,
+			is:     file.ErrHTTPStatus,
+			ends:   name + ": 503 Service Unavailable",
+		},
+		{
+			name: "a 503 to the body",
+			source: func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodHead {
+					w.Header().Set("Content-Length", "100")
+
+					return
+				}
+
+				w.WriteHeader(http.StatusServiceUnavailable)
+			},
+			code:  http.StatusServiceUnavailable,
+			is:    file.ErrHTTPStatus,
+			ends:  name + ": 503 Service Unavailable",
+			opens: true,
+		},
+		{
+			name: "a 503 after the size",
+			source: func(w http.ResponseWriter, _ *http.Request) {
+				if sized.CompareAndSwap(false, true) {
+					w.Header().Set("Content-Length", "100")
+
+					return
+				}
+
+				w.WriteHeader(http.StatusServiceUnavailable)
+			},
+			code: http.StatusServiceUnavailable,
+			is:   file.ErrHTTPStatus,
+			ends: name + ": 503 Service Unavailable",
+		},
+		{
+			name: "a redirect to a host that refuses",
+			source: func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, statusPage.URL+"/status", http.StatusMovedPermanently)
+			},
+			code: http.StatusForbidden,
+			is:   fs.ErrPermission,
+			ends: name + ": 403 Forbidden, answered by " + strings.TrimPrefix(statusPage.URL, "http://"),
+		},
+		{
+			name:   "a 404",
+			source: refuse(http.StatusNotFound),
+			code:   http.StatusNotFound,
+			is:     fs.ErrNotExist,
+			ends:   name + ": 404 Not Found",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cleanRemoteState(t)
+
+			srv := httptest.NewServer(tc.source)
+			t.Cleanup(srv.Close)
+
+			if err := SetURL(KeplerTargetPixels, srv.URL+"/tpf/"); err != nil {
+				t.Fatal(err)
+			}
+
+			check := func(op string, err error) {
+				t.Helper()
+
+				if !errors.Is(err, tc.is) {
+					t.Errorf("%s: %v, want it to match %v", op, err, tc.is)
+				}
+
+				var status interface{ HTTPStatus() int }
+				if !errors.As(err, &status) || status.HTTPStatus() != tc.code {
+					t.Errorf("%s: %v does not carry the status %d", op, err, tc.code)
+				}
+
+				if _, outage := testutil.UpstreamFailure(err); outage != (tc.code != http.StatusNotFound) {
+					t.Errorf("%s: UpstreamFailure(%v) = %v", op, err, outage)
+				}
+
+				if err != nil && !strings.HasSuffix(err.Error(), tc.ends) {
+					t.Errorf("%s: %q, want it to end in %q", op, err, tc.ends)
+				}
+			}
+
+			_, _, err := GetFile(context.Background(), KeplerTargetPixels, name)
+			check("GetFile", err)
+
+			if err != nil {
+				if !errors.Is(err, ErrDownloadFailed) {
+					t.Errorf("GetFile: %v, want ErrDownloadFailed", err)
+				}
+
+				if !strings.Contains(err.Error(), string(KeplerTargetPixels)) {
+					t.Errorf("GetFile: %q does not name the endpoint, %s", err, KeplerTargetPixels)
+				}
+
+				if n := strings.Count(err.Error(), name); n != 2 {
+					t.Errorf("GetFile: %q says the name %d times, want 2", err, n)
+				}
+			}
+
+			got, err := Exists(context.Background(), KeplerTargetPixels, name)
+
+			switch {
+			case tc.opens:
+				if err != nil || !got {
+					t.Errorf("Exists = (%v, %v), want (true, nil)", got, err)
+				}
+			case tc.code == http.StatusNotFound:
+				if err != nil || got {
+					t.Errorf("Exists = (%v, %v), want (false, nil)", got, err)
+				}
+			default:
+				check("Exists", err)
+
+				if got {
+					t.Errorf("Exists = true with the error %v", err)
+				}
+			}
+		})
+	}
+}
+
+// TestGetFileErrorNamesTheFileCachedUnderAnotherName: an error from storing a
+// download names the key it is cached under, and with [WithCacheName] that is
+// not the file the caller asked for. Only a check's own refusal is not a failed
+// download: the file arrived, and it is the check that says no.
+func TestGetFileErrorNamesTheFileCachedUnderAnotherName(t *testing.T) {
+	const (
+		name   = "finals2000A.all"
+		cached = "finals2000A.data"
+	)
+
+	for _, tc := range []struct {
+		name     string
+		cutOff   bool // the source sends less than it said
+		opts     []ReadOption
+		breaking func(fc *faultCache, key string)
+		is       error
+		failed   bool // is ErrDownloadFailed
+	}{
+		{
+			name: "refused by the validator",
+			opts: []ReadOption{WithValidate(func(io.Reader) error { return errRejectEverything })},
+			is:   errRejectEverything,
+		},
+		{
+			name:   "cut off",
+			cutOff: true,
+			is:     io.ErrUnexpectedEOF,
+			failed: true,
+		},
+		{
+			name:     "no room for the download",
+			breaking: func(fc *faultCache, key string) { fc.createErr[file.PartialKey(key)] = errCacheFault },
+			is:       errCacheFault,
+			failed:   true,
+		},
+		{
+			name:     "no room for its version",
+			breaking: func(fc *faultCache, key string) { fc.createErr[key+file.SourceETagSuffix] = errCacheFault },
+			is:       errCacheFault,
+			failed:   true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Once it has sent the file the source answers nothing more, or
+			// GetFile would find the copy it could not finish storing current.
+			var sent atomic.Bool
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if sent.Load() {
+					w.WriteHeader(http.StatusServiceUnavailable)
+
+					return
+				}
+
+				w.Header().Set("ETag", `"v1"`)
+				w.Header().Set("Content-Length", "100")
+
+				if r.Method != http.MethodGet {
+					return
+				}
+
+				sent.Store(true)
+
+				if tc.cutOff {
+					_, _ = w.Write(make([]byte, 10))
+					_ = http.NewResponseController(w).Flush()
+
+					panic(http.ErrAbortHandler)
+				}
+
+				_, _ = w.Write(make([]byte, 100))
+			}))
+			t.Cleanup(srv.Close)
+
+			c, fc, _ := newFaultCache(t.Context(), t)
+
+			if err := c.SetURL(IERSFinals2000A, srv.URL+"/"); err != nil {
+				t.Fatal(err)
+			}
+
+			_, prefix, err := c.CacheDir(t.Context(), IERSFinals2000A)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if tc.breaking != nil {
+				tc.breaking(fc, prefix+cached)
+			}
+
+			_, _, err = c.GetFile(t.Context(), IERSFinals2000A, name, append(tc.opts, WithCacheName(cached))...)
+			if !errors.Is(err, tc.is) {
+				t.Fatalf("GetFile: %v, want %v", err, tc.is)
+			}
+
+			if got := errors.Is(err, ErrDownloadFailed); got != tc.failed {
+				t.Errorf("GetFile: errors.Is(%v, ErrDownloadFailed) = %v, want %v", err, got, tc.failed)
+			}
+
+			if !strings.Contains(err.Error(), name) {
+				t.Errorf("GetFile: %q does not name the file asked for, %s", err, name)
+			}
+		})
+	}
+}
+
+// TestErrorsShowNoEndpointCredential: an endpoint pointed at a private mirror
+// may carry a password or a key in its URL, and a refusal names the endpoint
+// and its address without either. The first URL is refused by the policy before
+// anything is asked, and the others open no filesystem.
+func TestErrorsShowNoEndpointCredential(t *testing.T) {
+	for _, tc := range []struct {
+		url   string
+		shown string // what an error shows of it
+	}{
+		{"https://astronomer:hunter2@mirror.example/pub/?key=5ec2e7", "https://mirror.example/pub/"},
+		{"nosuch://astronomer:hunter2@mirror.example/pub/?token=5ec2e7", "nosuch://mirror.example/pub/"},
+		{"https://astronomer:hunter2/@mirror.example/pub/?token=5ec2e7", string(NAIFLSK)},
+	} {
+		c := NewClient()
+		c.SetDataDir(testutil.FileURL(t, t.TempDir()))
+
+		if err := c.SetURL(NAIFLSK, tc.url); err != nil {
+			t.Fatal(err)
+		}
+
+		check := func(op string, err error) {
+			t.Helper()
+
+			if err == nil {
+				t.Errorf("%s from %s: no error", op, tc.url)
+
+				return
+			}
+
+			if !strings.Contains(err.Error(), tc.shown) {
+				t.Errorf("%s: %q does not show %q", op, err, tc.shown)
+			}
+
+			for _, secret := range []string{"astronomer", "hunter2", "5ec2e7"} {
+				if strings.Contains(err.Error(), secret) {
+					t.Errorf("%s: %q shows %q", op, err, secret)
+				}
+			}
+		}
+
+		if !strings.HasPrefix(tc.shown, "https:") {
+			_, _, err := c.GetFile(t.Context(), NAIFLSK, "naif0012.tls")
+			check("GetFile", err)
+
+			_, err = c.Exists(t.Context(), NAIFLSK, "naif0012.tls")
+			check("Exists", err)
+
+			continue
+		}
+
+		c.SetPolicy(func(Endpoint, int64) error { return errRefusedHere })
+
+		_, _, err := c.GetFile(t.Context(), NAIFLSK, "naif0012.tls")
+		check("GetFile", err)
+
+		if !errors.Is(err, ErrDownloadDenied) {
+			t.Errorf("GetFile: %v, want ErrDownloadDenied", err)
+		}
+	}
+}
+
 // Validation runs against the staged object before promotion, so a
 // rejected download leaves nothing at the cache key for a later call to
 // reuse — the failure mode that made a corrupt Horizons kernel permanent.

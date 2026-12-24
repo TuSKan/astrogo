@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+
+	"github.com/TuSKan/astrogo/internal/printable"
 )
 
 // Every exported function in this file is a thin call onto [Default]. The
@@ -252,7 +254,7 @@ func (c *Client) CheckDownload(id EndpointID, name string, size int64) error {
 
 	if err := pol(ep, size); err != nil {
 		return fmt.Errorf("%w by the policy set with remote.SetPolicy: %s (%s from %s): %w",
-			ErrDownloadDenied, name, sizeLabel(size), ep.URL, err)
+			ErrDownloadDenied, name, sizeLabel(size), printable.URL(ep.URL), err)
 	}
 
 	return nil
