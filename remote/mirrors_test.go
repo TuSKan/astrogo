@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/TuSKan/astrogo/internal/testutil"
 )
 
 // mirrorClient is a client whose SIMBAD endpoint is primary, with mirrors,
@@ -236,6 +238,32 @@ func TestWhenNoHostAnswersEachIsNamed(t *testing.T) {
 
 	if n := mirror2Accepted.Load(); n != 0 {
 		t.Errorf("after the caller's own context ended, a mirror was connected to %d times, want none", n)
+	}
+}
+
+// TestAMirrorsSilenceIsNoVerdictOnTheRequest: a primary down behind a page that
+// says 404, and a mirror too slow, are an outage to a live test, also while the
+// mirror is only remembered as silent. The 404 alone is not.
+func TestAMirrorsSilenceIsNoVerdictOnTheRequest(t *testing.T) {
+	t.Parallel()
+
+	primary, _ := answeringHost(t, http.StatusNotFound, "This page is currently unavailable")
+	mirror, _ := silentHost(t)
+
+	c := mirrorClient(t, primary, mirror)
+
+	for i := range 2 {
+		_, err := read(c.Get(t.Context(), SIMBAD, "", nil))
+		if _, outage := testutil.UpstreamFailure(err); err == nil || !outage {
+			t.Errorf("request %d: %v, want an outage", i+1, err)
+		}
+	}
+
+	other, _ := answeringHost(t, http.StatusNotFound, "no such page")
+
+	_, err := read(mirrorClient(t, primary, other).Get(t.Context(), SIMBAD, "", nil))
+	if reason, outage := testutil.UpstreamFailure(err); err == nil || outage {
+		t.Errorf("a 404 from every host: %v, taken for an outage: %q", err, reason)
 	}
 }
 

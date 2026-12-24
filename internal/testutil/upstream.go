@@ -28,6 +28,20 @@ import (
 // built a request the service rejected, which is exactly the defect these
 // tests exist to catch, and it stays a failure.
 //
+// # When a 404 is not
+//
+// An API's mirrors are asked in turn while a host is not serving it, and a 404
+// or a 405 is one way for a host to say that. When none serves it, the error
+// holds each one's failure. A host that gave no answer, or a 5xx, could have
+// answered what the 404 did not, so then the 404 is no verdict on the request.
+// It is one when every host gave a 404, and a 400 from any of them is one
+// whatever the others did.
+//
+// SIMBAD's tests failed two nights in a row without this: CDS answered 404 with
+// a page about its outage, and both mirrors were too slow. They answered the
+// control of [SkipOnDegradedService] a moment later, while remote went on
+// remembering that they had not answered.
+//
 // # Why this is the only one a caller needs
 //
 // [Unreachable] answers the other half — a DNS failure, a refused or unroutable
@@ -109,6 +123,8 @@ func UpstreamFailure(err error) (string, bool) {
 			// credential. SkipOnUpstreamFailure's doc comment says why 401
 			// is not here, and which 403 is our mistake all the same.
 			return "refused by the service", true
+		case code == http.StatusNotFound, code == http.StatusMethodNotAllowed:
+			return anotherHostFailed(err)
 		default:
 			// 4xx other than those above means we sent a bad request.
 			return "", false
@@ -170,4 +186,54 @@ func UpstreamFailure(err error) (string, bool) {
 	}
 
 	return "", false
+}
+
+// anotherHostFailed reports whether err, in which a host answered 404 or 405,
+// also holds the upstream failure of another one, and which. It does not when
+// any of them refused the request itself.
+func anotherHostFailed(err error) (string, bool) {
+	failures := branches(err)
+	if len(failures) < 2 {
+		return "", false
+	}
+
+	var (
+		reason string
+		failed bool
+	)
+
+	for _, each := range failures {
+		if why, ok := UpstreamFailure(each); ok {
+			reason, failed = why, true
+
+			continue
+		}
+
+		var status interface{ HTTPStatus() int }
+		if !errors.As(each, &status) {
+			continue
+		}
+
+		if code := status.HTTPStatus(); code != http.StatusNotFound && code != http.StatusMethodNotAllowed {
+			return "", false
+		}
+	}
+
+	return reason, failed
+}
+
+// branches returns the errors err joins or wraps side by side, however deep, or
+// err alone if it holds only one.
+func branches(err error) []error {
+	var several interface{ Unwrap() []error }
+	if !errors.As(err, &several) {
+		return []error{err}
+	}
+
+	var all []error
+	for _, each := range several.Unwrap() {
+		all = append(all, branches(each)...)
+	}
+
+	return all
 }

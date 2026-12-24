@@ -77,6 +77,27 @@ func TestUpstreamFailureClassification(t *testing.T) {
 		// astrogo believes is public means astrogo's model of that endpoint is
 		// wrong — the URL moved, or the service grew an auth requirement.
 		{"401 unauthorized", &httpStatusError{401}, false},
+
+		// Several hosts were asked, and none served the request. A 404 is a
+		// verdict only when no other host failed to give one.
+		{"a 404, and a mirror that did not answer", fmt.Errorf("resolving: %w",
+			errors.Join(&httpStatusError{404}, fmt.Errorf("no answer: %w", context.DeadlineExceeded))), true},
+		{"a 405, and a mirror's 503", errors.Join(&httpStatusError{405}, &httpStatusError{503}), true},
+		{"a 404, and a mirror that did not answer, beside a sentinel", fmt.Errorf("%w: %w", errStaticParse,
+			errors.Join(&httpStatusError{404}, &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED})), true},
+		{"a 404 from every host", errors.Join(&httpStatusError{404}, &httpStatusError{404}), false},
+		{"a 404, and a mirror's 400", errors.Join(&httpStatusError{404}, &httpStatusError{400}), false},
+		{"a 404, a mirror that did not answer, and another's 400",
+			errors.Join(&httpStatusError{404}, context.DeadlineExceeded, &httpStatusError{400}), false},
+		{"a 400, and a mirror that did not answer", errors.Join(&httpStatusError{400}, context.DeadlineExceeded), false},
+		{"a 404 beside a sentinel", fmt.Errorf("%w: %w", errStaticParse, &httpStatusError{404}), false},
+		{"two requests, each a 404 and a mirror that did not answer", fmt.Errorf("%w: %w", errStaticParse, errors.Join(
+			errors.Join(&httpStatusError{404}, context.DeadlineExceeded),
+			fmt.Errorf("asking again: %w", errors.Join(&httpStatusError{404}, context.DeadlineExceeded)))), true},
+		{"two requests, one refused after a 404", errors.Join(
+			errors.Join(&httpStatusError{404}, context.DeadlineExceeded),
+			fmt.Errorf("asking again: %w", errors.Join(&httpStatusError{404}, &httpStatusError{400}))), false},
+
 		{"parse failure", errStaticParse, false},
 		{"Horizons refusal", errHorizonsRefusal, false},
 
@@ -107,8 +128,13 @@ func TestUpstreamFailureClassification(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if _, got := UpstreamFailure(c.err); got != c.want {
+			reason, got := UpstreamFailure(c.err)
+			if got != c.want {
 				t.Fatalf("UpstreamFailure(%v) = %v, want %v", c.err, got, c.want)
+			}
+
+			if (reason != "") != got {
+				t.Errorf("UpstreamFailure(%v) gives the reason %q with %v", c.err, reason, got)
 			}
 		})
 	}
