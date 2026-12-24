@@ -229,16 +229,17 @@ func computeDetails(obs Observable, ctx *coord.Context, over DetailOverrides) (*
 	d.Dec = pos.Dec()
 
 	// ── Topocentric position + distance ──
+	altaz, err := observedAltAz(obs, t, ctx, pos)
+	if err != nil {
+		return nil, fmt.Errorf("details: alt/az: %w", err)
+	}
+
+	d.Altitude = altaz.Alt()
+	d.Azimuth = altaz.Az()
+
 	if mb, ok := obs.(MovingBody); ok {
 		fillMovingBody(d, mb, t, ctx)
 	} else {
-		altaz, err := ctx.ICRSToAltAz(pos)
-		if err != nil {
-			return nil, fmt.Errorf("details: alt/az: %w", err)
-		}
-
-		d.Altitude = altaz.Alt()
-		d.Azimuth = altaz.Az()
 		d.DistanceUnit = "pc"
 	}
 
@@ -269,8 +270,8 @@ func computeDetails(obs Observable, ctx *coord.Context, over DetailOverrides) (*
 
 // ── Moving-body helpers ─────────────────────────────────────────────────────
 
-// fillMovingBody computes topocentric AltAz, RA/Dec, distance, and elongation
-// for a target with an ephemeris provider, all from ctx's site.
+// fillMovingBody computes topocentric RA/Dec, distance, and elongation for a
+// target with an ephemeris provider, all from ctx's site.
 func fillMovingBody(d *TargetDetails, mb MovingBody, t epoch.Time, ctx *coord.Context) {
 	in := eph.At(mb.Provider(), t)
 
@@ -283,15 +284,6 @@ func fillMovingBody(d *TargetDetails, mb MovingBody, t epoch.Time, ctx *coord.Co
 
 	ra, dec := topoVec.ToSpherical()
 	d.RA, d.Dec = angle.Rad(ra), angle.Rad(dec)
-
-	// AltAz observed from the site itself (includes refraction).
-	altaz, err := observedPlace(mb, t, ctx)
-	if err != nil {
-		return
-	}
-
-	d.Altitude = altaz.Alt()
-	d.Azimuth = altaz.Az()
 	d.Distance = unit.AU(topoDist)
 	d.DistanceUnit = "a.u."
 

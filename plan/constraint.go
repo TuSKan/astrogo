@@ -26,7 +26,9 @@ type Result struct {
 	// Value is the quantity the constraint compares, in the constraint's own
 	// unit: an altitude in degrees, an airmass, a margin in magnitudes. It is
 	// 0 when Unknown is true, and when the check has no finite number to
-	// give, such as the airmass of a target below the horizon.
+	// give, such as the airmass of a target below the horizon. A 0 given with
+	// a Reason is not a margin and must not be ranked as one:
+	// [LimitingMagnitudeConstraint.ScoreMultiplier] is what ranks.
 	Value float64
 
 	// Pass reports whether the target may be observed as far as this
@@ -70,12 +72,24 @@ func (r Result) String() string {
 }
 
 // checkMeasured refuses a measurement that is NaN or infinite, as a target with
-// no real position gives, or a caller's own ephemeris or refraction model. It is an error wrapping [coord.ErrNotFinite], so
-// that a constraint neither puts it in a [Result.Value] nor rejects the target
-// for it.
+// no real position gives, or a caller's own ephemeris. It is an error wrapping
+// [coord.ErrNotFinite], so that a constraint neither puts it in a
+// [Result.Value] nor rejects the target for it.
 func checkMeasured(what string, v float64) error {
-	if math.IsNaN(v) || math.IsInf(v, 0) {
+	if !finite(v) {
 		return fmt.Errorf("constraint: %s: %w", what, coord.ErrNotFinite)
+	}
+
+	return nil
+}
+
+// checkThreshold refuses a constraint's threshold that is NaN, with an error
+// wrapping [ErrInvalidThreshold]: every comparison with one is false, so it
+// would reject every target. A constraint calls this first, so that a target
+// which passes automatically does not hide a bad threshold.
+func checkThreshold(what string, v float64) error {
+	if math.IsNaN(v) {
+		return fmt.Errorf("constraint: %s: %w: it is not a number", what, ErrInvalidThreshold)
 	}
 
 	return nil
@@ -119,7 +133,9 @@ func (p MissingDataPolicy) String() string {
 // An error from a constraint is not a target that failed it: it ends the
 // search, the schedule or the ranking the check is part of. The constraints of
 // this package that measure from the target's position give one, wrapping
-// [coord.ErrNotFinite], for a target whose position is not finite.
+// [coord.ErrNotFinite], for a target whose position is not finite. Those that
+// have a Threshold give one for every target, wrapping [ErrInvalidThreshold],
+// when it is NaN.
 type Constraint interface {
 	// Check evaluates the constraint for a given target, time, and site.
 	Check(obj Observable, site *Site, t epoch.Time) (Result, error)
@@ -176,13 +192,17 @@ func (c Altitude) Check(obj Observable, site *Site, t epoch.Time) (Result, error
 
 // CheckCtx evaluates altitude using a pre-built coord.Context.
 func (c Altitude) CheckCtx(obj Observable, _ *Site, t epoch.Time, ctx *coord.Context) (Result, error) {
+	thresh := c.Threshold.Degrees()
+	if err := checkThreshold("altitude", thresh); err != nil {
+		return Result{}, err
+	}
+
 	aa, err := skyAltAzCtx(obj, t, ctx)
 	if err != nil {
 		return Result{}, err
 	}
 
 	val := aa.Alt().Degrees()
-	thresh := c.Threshold.Degrees()
 	pass := val >= thresh
 
 	reason := ""
@@ -214,6 +234,10 @@ func (c Airmass) Check(obj Observable, site *Site, t epoch.Time) (Result, error)
 
 // CheckCtx evaluates airmass using a pre-built coord.Context.
 func (c Airmass) CheckCtx(obj Observable, _ *Site, t epoch.Time, ctx *coord.Context) (Result, error) {
+	if err := checkThreshold("airmass", c.Threshold); err != nil {
+		return Result{}, err
+	}
+
 	am, err := skyAirmassCtx(obj, t, ctx)
 	if err != nil {
 		if errors.Is(err, atmosphere.ErrBelowHorizon) {
@@ -264,6 +288,11 @@ func (c Sun) CheckCtx(obj Observable, _ *Site, t epoch.Time, ctx *coord.Context)
 // checkSky is CheckCtx with the Sun's altitude taken from a scheduling run's
 // record, which every target at t shares (#913). A nil sky computes it.
 func (c Sun) checkSky(obj Observable, t epoch.Time, ctx *coord.Context, sky *runSky) (Result, error) {
+	thresh := c.Threshold.Degrees()
+	if err := checkThreshold("sun altitude", thresh); err != nil {
+		return Result{}, err
+	}
+
 	// If we are checking the Sun itself against a Sun constraint, don't penalize.
 	if p, ok := obj.(*Planet); ok && p.IsSun() {
 		return Result{Pass: true, Value: 0}, nil
@@ -275,7 +304,6 @@ func (c Sun) checkSky(obj Observable, t epoch.Time, ctx *coord.Context, sky *run
 	}
 
 	val := alt.Degrees()
-	thresh := c.Threshold.Degrees()
 	pass := val <= thresh
 
 	reason := ""
@@ -317,6 +345,11 @@ func (c MoonSep) CheckCtx(obj Observable, _ *Site, t epoch.Time, ctx *coord.Cont
 // record, which every target at the instant shares (#913). A nil sky computes
 // it.
 func (c MoonSep) checkSky(obj Observable, _ epoch.Time, ctx *coord.Context, sky *runSky) (Result, error) {
+	thresh := c.Threshold.Degrees()
+	if err := checkThreshold("moon separation", thresh); err != nil {
+		return Result{}, err
+	}
+
 	if obj == nil {
 		return Result{}, ErrNilTarget
 	}
@@ -340,7 +373,6 @@ func (c MoonSep) checkSky(obj Observable, _ epoch.Time, ctx *coord.Context, sky 
 		return Result{}, err
 	}
 
-	thresh := c.Threshold.Degrees()
 	pass := val >= thresh
 
 	reason := ""
@@ -397,6 +429,10 @@ func (c MoonIllum) CheckCtx(obj Observable, _ *Site, t epoch.Time, ctx *coord.Co
 // computes it. So does a caller's own Provider, since the record holds the
 // default ephemeris's answer.
 func (c MoonIllum) checkSky(obj Observable, _ epoch.Time, ctx *coord.Context, sky *runSky) (Result, error) {
+	if err := checkThreshold("moon illumination", c.Threshold); err != nil {
+		return Result{}, err
+	}
+
 	if p, ok := obj.(*Planet); ok && p.IsMoon() {
 		return Result{Pass: true, Value: 0}, nil
 	}
@@ -474,6 +510,10 @@ func (c MoonIllum) checkSky(obj Observable, _ epoch.Time, ctx *coord.Context, sk
 // cached rotation matrix and observer vector the Context already holds, so
 // this is the ~325 ns transform either way — the 91 µs Apco13 computation
 // happens once per epoch and is untouched.
+//
+// # An altitude that is not finite
+//
+// It is an error on both paths: see finiteAltAz.
 func observedAltAz(obj any, t epoch.Time, ctx *coord.Context, pos coord.ICRS) (coord.AltAz, error) {
 	mb, ok := obj.(MovingBody)
 	if !ok {
@@ -482,10 +522,23 @@ func observedAltAz(obj any, t epoch.Time, ctx *coord.Context, pos coord.ICRS) (c
 			return coord.AltAz{}, fmt.Errorf("plan: ICRS to AltAz: %w", err)
 		}
 
-		return aa, nil
+		return finiteAltAz(aa)
 	}
 
 	return observedPlace(mb, t, ctx)
+}
+
+// finiteAltAz returns aa, or an error wrapping [coord.ErrNotFinite] when its
+// altitude is not finite. A comparison reads a NaN altitude as below every
+// horizon, and a caller that compares nothing takes the target for one it can
+// observe. Either the target has no real position or the Context's refraction
+// model gave no angle, and nothing here can tell which.
+func finiteAltAz(aa coord.AltAz) (coord.AltAz, error) {
+	if !finite(aa.Alt().Degrees()) {
+		return coord.AltAz{}, fmt.Errorf("plan: no altitude, from the target's position or the refraction model: %w", coord.ErrNotFinite)
+	}
+
+	return aa, nil
 }
 
 // topocentricPosition returns the direction in which the site sees obj at t:
@@ -538,11 +591,6 @@ func skyAltAzCtx(obj Observable, t epoch.Time, ctx *coord.Context) (coord.AltAz,
 	aa, err := observedAltAz(obj, t, ctx, pos)
 	if err != nil {
 		return coord.AltAz{}, fmt.Errorf("constraint: %w", err)
-	}
-
-	// A star's place is refused before this. A moving body's vector is not.
-	if err := checkMeasured("altitude", aa.Alt().Degrees()); err != nil {
-		return coord.AltAz{}, err
 	}
 
 	return aa, nil

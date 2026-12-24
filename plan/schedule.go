@@ -579,7 +579,11 @@ func (s *GreedyStrategy) schedule(
 				// it, so it keeps no record of the Moon: one would hold only
 				// what is not asked for again, measured at 14% more bytes and
 				// no time saved (#959).
-				score := scoreBlockPlacement(b, startTime, endTime, planner, ctxAt, sky)
+				score, err := scoreBlockPlacement(b, startTime, endTime, planner, ctxAt, sky)
+				if err != nil {
+					return nil, fmt.Errorf("plan: greedy: block %s: %w", b.ID, err)
+				}
+
 				sched.Blocks = append(sched.Blocks, ScheduledBlock{
 					Block:     b,
 					Window:    Window{Start: startTime, End: endTime},

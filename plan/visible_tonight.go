@@ -3,6 +3,7 @@ package plan
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -128,7 +129,8 @@ type VisibleTonightOption func(*visibleTonightConfig)
 // included, so the default is the visible horizon, minus the site's dip.
 // That is the bar VisibilityEvents uses for rise and set, seen from the
 // other side: its threshold, site.RiseSetThreshold(), is the same horizon
-// on the geometric altitude, 34′ of refraction lower.
+// on the geometric altitude, 34′ of refraction lower. NaN is
+// [ErrInvalidThreshold], and fails the call before any catalog is asked.
 func WithMinAltitude(alt angle.Angle) VisibleTonightOption {
 	return func(c *visibleTonightConfig) { c.minAltitude = alt }
 }
@@ -310,6 +312,12 @@ func VisibleTonight(
 
 	for _, opt := range opts {
 		opt(&cfg)
+	}
+
+	// Checked once here so a caller's own mistake fails the call rather than
+	// every target in it, as an incomplete result.
+	if err := checkThreshold("minimum altitude", cfg.minAltitude.Degrees()); err != nil {
+		return nil, fmt.Errorf("plan: visible tonight: %w", err)
 	}
 
 	air := cfg.air
@@ -914,13 +922,18 @@ func defaultNightAir(site *Site) (*atmosphere.Atmosphere, error) {
 //
 // The three outcomes are distinct and stay distinct: a magnitude; ok false
 // with a nil error, meaning obj publishes none (it exposes neither interface,
-// or its catalog row carried no VMag); and a non-nil error, meaning it has one
+// its catalog row carried no VMag, or it computes magnitudes and has none to
+// compute, ErrNoMagnitude); and a non-nil error, meaning it has one
 // but the photometry could not be computed — an ephemeris lookup that failed
 // under it. Returning that last case as a bare false would drop the object
 // exactly like one too faint to make the cut, which is how it read before.
 func rawMagnitude(obj Observable, t epoch.Time) (mag float64, ok bool, err error) {
 	if mc, isMC := obj.(MagnitudeComputer); isMC {
 		m, err := mc.ApparentMagnitude(t)
+		if errors.Is(err, ErrNoMagnitude) {
+			return 0, false, nil
+		}
+
 		if err != nil {
 			return 0, false, fmt.Errorf("plan: apparent magnitude of %q: %w", obj.Name(), err)
 		}

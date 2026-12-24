@@ -9,6 +9,7 @@ import (
 	"github.com/TuSKan/astrogo/coord"
 	"github.com/TuSKan/astrogo/epoch"
 	"github.com/TuSKan/astrogo/unit"
+	"github.com/TuSKan/astrogo/vector"
 )
 
 // TestHoursUntilSetInterpolatesBetweenProbes is #554. estimateHoursUntilSet
@@ -88,5 +89,55 @@ func TestHoursUntilSetInterpolatesBetweenProbes(t *testing.T) {
 		if math.Abs(got-want) > 1 {
 			t.Errorf("rise+%.2f h: estimate %.2f h, true %.2f h", after, got, want)
 		}
+	}
+}
+
+// blinkingBody is a body a thousand AU away with no position at one instant.
+type blinkingBody struct {
+	*Planet
+
+	pos coord.ICRS
+	gap epoch.Time
+}
+
+func (b blinkingBody) Position(epoch.Time) (coord.ICRS, error) { return b.pos, nil }
+
+func (b blinkingBody) GeocentricVec(t epoch.Time) (vector.Vec3, error) {
+	if t.Equal(b.gap) {
+		return vector.Vec3{X: math.NaN()}, nil
+	}
+
+	return b.pos.ToUnitVector().MulScalar(1000), nil
+}
+
+// TestHoursUntilSetSkipsAProbeWithNoAltitude: a probe that finds no altitude
+// is passed over like one that fails, and the estimate interpolates across it
+// to the next, rather than coming out as no number at all.
+func TestHoursUntilSetSkipsAProbeWithNoAltitude(t *testing.T) {
+	t.Parallel()
+
+	_, site, ctx := skyConstraintFixture(t, 12)
+	at := ctx.Time()
+
+	// Four hours past the meridian, where the local sidereal time is 11 h. It
+	// sets between the probes at 2 and 4 h.
+	pos := coord.NewICRS(angle.Hour(7), angle.Deg(-24.6272))
+	whole := blinkingBody{Planet: NewMars(nil), pos: pos}
+	holed := blinkingBody{Planet: NewMars(nil), pos: pos, gap: at.Add(unit.Hours(2))}
+
+	eval, err := IsObservable(whole, site, at)
+	if err != nil {
+		t.Fatalf("IsObservable: %v", err)
+	}
+
+	alt := eval.AltAz.Alt().Degrees()
+
+	want := estimateHoursUntilSet(whole, at, ctx, alt)
+	if want < 2 || want > 4 {
+		t.Fatalf("the body sets in %v h; the case needs one between the probes at 2 and 4", want)
+	}
+
+	if got := estimateHoursUntilSet(holed, at, ctx, alt); math.IsNaN(got) || got < 1 || got > 4 {
+		t.Errorf("with no altitude at the 2 h probe the estimate is %v h, want one between 1 and 4", got)
 	}
 }

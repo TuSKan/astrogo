@@ -129,12 +129,12 @@
 // Errors a caller can act on wrap one of the package's sentinels, for
 // errors.Is: bad input ([ErrInvalidHorizon], [ErrReversedInterval],
 // [ErrNonFiniteInterval], [ErrStepNotPositive], [ErrNonFiniteDuration],
-// [ErrSlewTime]), a name not
-// found ([ErrUnknownSite], [ErrUnknownMeteorShower],
-// [ErrUnknownPlanetaryMoon], [ErrGeocodeNoResult]), an event that does not
-// occur ([ErrEventNotFound], [ErrNoTwilight]), a solver that failed
-// ([ErrNoConvergence], [ErrNonFiniteEvaluation]), a sky its model does not
-// cover ([ErrSkyDomainLimit]), and a result that is only partial
+// [ErrSlewTime], [ErrInvalidThreshold]), a name not found ([ErrUnknownSite],
+// [ErrUnknownMeteorShower], [ErrUnknownPlanetaryMoon], [ErrGeocodeNoResult]),
+// a quantity the target has none of ([ErrNoMagnitude], [ErrNoRadialVelocity]),
+// an event that does not occur ([ErrEventNotFound], [ErrNoTwilight]), a solver
+// that failed ([ErrNoConvergence], [ErrNonFiniteEvaluation]), a sky its model
+// does not cover ([ErrSkyDomainLimit]), and a result that is only partial
 // ([ErrIncomplete]). The index lists them all under Variables.
 //
 // # Concurrency

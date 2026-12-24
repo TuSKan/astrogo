@@ -75,6 +75,9 @@ type SkyDepth interface {
 // has Unknown set. It passes, unless both Boolean is set and Missing is
 // [MissingFailClosed].
 //
+// A magnitude the target has but could not compute, as when its ephemeris
+// fails, is neither of these. It is an error, as a failed SkyDepth is.
+//
 // # What it will not do
 //
 // Construct a sky. Sky, the instrument behind it and the detection threshold
@@ -91,13 +94,19 @@ type LimitingMagnitudeConstraint struct {
 	// instant as a [MagnitudeComputer], or else its catalog one as a
 	// [StaticMagnitude]. A target with neither has an unknown magnitude.
 	//
-	// From either source, NaN and -Inf are unknown magnitudes too, and +Inf
-	// is a target that sends no light.
+	// What a MagnitudeComputer's error means depends on what it wraps. For
+	// [ErrNoMagnitude] the catalog magnitude is used, or the magnitude is
+	// unknown without one. For [ErrSatelliteEclipsed] the target sends no
+	// light. Any other error is returned.
 	//
-	// It is not asked about a target below the horizon or a [Satellite] in
-	// Earth's shadow, which no magnitude would make detectable. A target of
-	// another type that is dark says so through ErrSatelliteEclipsed from
-	// its ApparentMagnitudeCtx, which a Required replaces.
+	// From any source, NaN and -Inf are unknown magnitudes too, and +Inf is a
+	// target that sends no light.
+	//
+	// Required is not asked about a target below the horizon, nor about a
+	// [Satellite], or a type that embeds one, in Earth's shadow: no magnitude
+	// would make either detectable. A target of another type that is dark says
+	// so through ErrSatelliteEclipsed from its ApparentMagnitudeCtx, which a
+	// Required replaces.
 	Required func(obj Observable) (float64, bool)
 
 	// Ramp is the soft-ramp half-width in magnitudes. Zero means 0.5.
@@ -300,23 +309,16 @@ type shadowed interface {
 // requiredFor is the magnitude a target must reach, and whether it is known.
 // It is +Inf for a target that sends no light at all.
 func (c LimitingMagnitudeConstraint) requiredFor(obj Observable, ctx *coord.Context) (float64, bool, error) {
-	// The time-varying magnitude first, since a planet's brightness is not a
-	// catalog constant and using one would be wrong by magnitudes.
-	if mc, ok := obj.(MagnitudeComputer); ok && c.Required == nil {
-		m, err := mc.ApparentMagnitudeCtx(ctx.Time(), ctx)
-		if err == nil {
-			return m, true, nil
-		}
+	// A Satellite's own ApparentMagnitudeCtx looks for the shadow. When it is
+	// what answers below, asking here too would compute the Sun and the
+	// satellite twice, a quarter of the whole check.
+	sat, isSatellite := obj.(*Satellite)
+	looksItself := isSatellite && sat.hasStdMag && c.Required == nil
 
-		if errors.Is(err, ErrSatelliteEclipsed) {
-			return math.Inf(1), true, nil
-		}
-	}
-
-	// A satellite that computed its magnitude has looked for the shadow. One
-	// with no standard magnitude, or with a Required to go by, has not, and is
-	// as dark there.
-	if s, ok := obj.(shadowed); ok {
+	// Otherwise the shadow first, because a satellite there is dark whatever is
+	// known of its magnitude: one with no standard magnitude, with a Required to
+	// go by, or with a type around it that has a magnitude of its own.
+	if s, ok := obj.(shadowed); ok && !looksItself {
 		dark, err := s.inShadow(ctx)
 		if err != nil {
 			return 0, false, fmt.Errorf("constraint: limiting magnitude: %w", err)
@@ -331,6 +333,23 @@ func (c LimitingMagnitudeConstraint) requiredFor(obj Observable, ctx *coord.Cont
 		m, ok := c.Required(obj)
 
 		return m, ok, nil
+	}
+
+	// The time-varying magnitude before the catalog one, since a planet's
+	// brightness is not a catalog constant and using one would be wrong by
+	// magnitudes. For the same reason a failure to compute it is an error, and
+	// only a target that has none falls through to the catalog.
+	if mc, ok := obj.(MagnitudeComputer); ok {
+		m, err := mc.ApparentMagnitudeCtx(ctx.Time(), ctx)
+
+		switch {
+		case err == nil:
+			return m, true, nil
+		case errors.Is(err, ErrSatelliteEclipsed):
+			return math.Inf(1), true, nil
+		case !errors.Is(err, ErrNoMagnitude):
+			return 0, false, fmt.Errorf("constraint: limiting magnitude: %w", err)
+		}
 	}
 
 	if sm, ok := obj.(StaticMagnitude); ok {

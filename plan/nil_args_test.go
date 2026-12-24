@@ -90,8 +90,9 @@ func TestConstraintsRefuseANilSiteOrTarget(t *testing.T) {
 
 // TestSearchesRefuseANilSiteOrTarget: IsObservable, RankObservables and the
 // interval searches that take a *Site refuse a nil one with ErrNilSite, and
-// IsObservable a nil target with ErrNilTarget; SatellitePasses refuses a nil
-// observer with coord.ErrNilGeodetic. Each used to panic (#1186).
+// IsObservable, the rankings and FilterObservable a nil target with
+// ErrNilTarget; SatellitePasses refuses a nil observer with
+// coord.ErrNilGeodetic. Each used to panic (#1186).
 func TestSearchesRefuseANilSiteOrTarget(t *testing.T) {
 	t.Parallel()
 
@@ -105,6 +106,11 @@ func TestSearchesRefuseANilSiteOrTarget(t *testing.T) {
 	star := plan.NewStar("Vega", angle.Deg(279.23), angle.Deg(38.78))
 	vega := fixedObject{coord.NewICRS(angle.Deg(279.23), angle.Deg(38.78))}
 
+	planner, err := plan.NewPlanner(site, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	for _, c := range []struct {
 		name string
 		call func() error
@@ -115,6 +121,15 @@ func TestSearchesRefuseANilSiteOrTarget(t *testing.T) {
 		{"RankObservables", func() error {
 			return errOf(plan.RankObservables([]plan.Observable{star}, nil, start))
 		}, plan.ErrNilSite},
+		{"RankObservables, nil target", func() error {
+			return errOf(plan.RankObservables([]plan.Observable{star, nil}, site, start))
+		}, plan.ErrNilTarget},
+		{"Planner.FilterObservable, nil target", func() error {
+			return errOf(planner.FilterObservable([]plan.Observable{star, nil}, start))
+		}, plan.ErrNilTarget},
+		{"Planner.RankObservable, nil target", func() error {
+			return errOf(planner.RankObservable([]plan.Observable{star, nil}, plan.Window{Start: start, End: end}))
+		}, plan.ErrNilTarget},
 		{"IsVisible", func() error { return errOf(plan.IsVisible(vega, nil, start, angle.Deg(10))) }, plan.ErrNilSite},
 		{"VisibleIntervals", func() error {
 			return errOf(plan.VisibleIntervals(vega, nil, plan.Window{Start: start, End: end}, unit.Minutes(5), angle.Deg(10)))

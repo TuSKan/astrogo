@@ -2,13 +2,14 @@ package plan
 
 import (
 	"errors"
+	"fmt"
 	"math"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/TuSKan/astrogo/angle"
 	"github.com/TuSKan/astrogo/coord"
+	eph "github.com/TuSKan/astrogo/ephemeris"
 	"github.com/TuSKan/astrogo/epoch"
 	"github.com/TuSKan/astrogo/internal/testutil"
 	"github.com/TuSKan/astrogo/unit"
@@ -486,21 +487,31 @@ func TestTimeWindowRefusesANonFiniteEdge(t *testing.T) {
 
 // TestHorizonWithoutAFiniteAnswer: a gap in the profile is not a ridge, so the
 // target fails without the constraint claiming to know why, while a direction
-// shut in entirely is known to be.
+// shut in entirely is known to be. Every reason gives the direction it is
+// about, as one for a target behind a ridge does.
 func TestHorizonWithoutAFiniteAnswer(t *testing.T) {
 	t.Parallel()
 
-	up, _, ctx := skyConstraintFixture(t, 12)
+	up, fixture, ctx := skyConstraintFixture(t, 12)
 	loc := moreSite(t).Location()
+
+	eval, err := IsObservable(up, fixture, ctx.Time())
+	if err != nil {
+		t.Fatalf("IsObservable: %v", err)
+	}
+
+	alt := eval.AltAz.Alt().Degrees()
+	direction := fmt.Sprintf(" at azimuth %.1f", eval.AltAz.Az().Degrees())
 
 	for _, c := range []struct {
 		reason  string
 		horizon float64
 		want    Result
 	}{
-		{"no horizon is known at azimuth", math.NaN(), Result{Unknown: true}},
-		{"the horizon is blocked at every altitude at azimuth", math.Inf(1), Result{}},
-		{"nothing bounds the horizon at azimuth", math.Inf(-1), Result{Pass: true}},
+		{"no horizon is known", math.NaN(), Result{Unknown: true}},
+		{"the horizon is blocked at every altitude", math.Inf(1), Result{}},
+		{"nothing bounds the horizon", math.Inf(-1), Result{Pass: true}},
+		{fmt.Sprintf("altitude %.2f is %.2f below the horizon", alt, 60-alt), 60, Result{Value: alt - 60}},
 	} {
 		site, err := NewSite("Paranal", loc.Lat(), loc.Lon(), loc.Height(),
 			WithHorizonProfile(func(angle.Angle) angle.Angle { return angle.Deg(c.horizon) }))
@@ -513,11 +524,16 @@ func TestHorizonWithoutAFiniteAnswer(t *testing.T) {
 			t.Fatalf("CheckCtx: %v", err)
 		}
 
-		if !strings.HasPrefix(got.Reason, c.reason) {
-			t.Errorf("a horizon at %v gives reason %q, want %q", c.horizon, got.Reason, c.reason)
+		if want := c.reason + direction; got.Reason != want {
+			t.Errorf("a horizon at %v gives reason %q, want %q", c.horizon, got.Reason, want)
 		}
 
 		got.Reason = ""
+
+		if math.Abs(got.Value-c.want.Value) < 1e-9 {
+			got.Value = c.want.Value
+		}
+
 		if got != c.want {
 			t.Errorf("a horizon at %v gives %+v, want %+v", c.horizon, got, c.want)
 		}
@@ -525,16 +541,19 @@ func TestHorizonWithoutAFiniteAnswer(t *testing.T) {
 }
 
 // TestHorizonRefusesANonFiniteMargin: the margin is the caller's own number, so
-// a bad one is an error and not a gap in the site's survey.
+// a bad one is an error and not a gap in the site's survey. It is found before
+// the target is looked at, so one that is nowhere does not hide it.
 func TestHorizonRefusesANonFiniteMargin(t *testing.T) {
 	t.Parallel()
 
 	up, site, ctx := skyConstraintFixture(t, 12)
 
-	for _, deg := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
-		c := Horizon{Margin: angle.Deg(deg)}
-		if got, err := c.CheckCtx(up, site, ctx.Time(), ctx); !errors.Is(err, errHorizonMargin) {
-			t.Errorf("a margin of %v gives %+v, %v; want errHorizonMargin", deg, got, err)
+	for _, target := range []Observable{up, lostBody{NewPlanet("lost", eph.Mars, eph.Default())}} {
+		for _, deg := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+			c := Horizon{Margin: angle.Deg(deg)}
+			if got, err := c.CheckCtx(target, site, ctx.Time(), ctx); !errors.Is(err, ErrInvalidThreshold) {
+				t.Errorf("a margin of %v with %s gives %+v, %v; want ErrInvalidThreshold", deg, target.Name(), got, err)
+			}
 		}
 	}
 }
