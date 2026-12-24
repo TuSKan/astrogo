@@ -54,6 +54,11 @@ var (
 	// where they live, in astrogo's internal horizons package.
 	ErrHorizonsInternalFault = horizonsfault.ErrServerFault
 
+	// ErrWrongSmallBody is returned when Horizons answers a request for a
+	// numbered asteroid with the kernel of something else. The kernel is not
+	// kept.
+	ErrWrongSmallBody = errors.New("jpl: horizons returned a different small body")
+
 	// ErrNoInterval is returned for a small body with no cached kernel when no
 	// interval was given to ask Horizons for.
 	ErrNoInterval = errors.New("jpl: a small body's kernel needs a time interval")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"iter"
 	"math"
 	"net/url"
 	"path"
@@ -21,13 +22,26 @@ import (
 // asking with the UTC times of the interval left its last 69 seconds out.
 type daySpan struct{ from, to int }
 
-// wholeDays returns the days around start to end. It is never empty, since
-// Horizons refuses an interval that is.
+// lightDays is how long before an interval a kernel has to begin, in days. A
+// body is seen where it was when its light left it, so a kernel that began with
+// the interval had no place to see Ceres at for the first half hour. A day is
+// the light time from 173 AU. Only a comet that was last near the Sun before
+// about 1855 is farther, and a caller who wants to see one at the very start of
+// an interval has to ask for an earlier start.
+const lightDays = 1
+
+// needed returns what a kernel for start to end has to cover, as Julian Dates
+// of TDB.
+func needed(start, end epoch.Time) (from, to float64) {
+	return start.TDB().JD() - lightDays, end.TDB().JD()
+}
+
+// wholeDays returns the days around what a kernel for start to end has to
+// cover. It is never empty, since Horizons refuses an interval that is.
 func wholeDays(start, end epoch.Time) daySpan {
-	return daySpan{
-		from: int(math.Floor(start.TDB().JD())),
-		to:   int(math.Floor(end.TDB().JD())) + 1,
-	}
+	from, to := needed(start, end)
+
+	return daySpan{from: int(math.Floor(from)), to: int(math.Floor(to)) + 1}
 }
 
 // generatedStem is what the name of every kernel generated for kernel starts
@@ -59,56 +73,86 @@ func parseSpan(rest string) (span daySpan, ok bool) {
 	return daySpan{from: from, to: to}, errFrom == nil && errTo == nil
 }
 
-// cachedKernels lists the cached kernels that may hold part of want, or all of
-// kernel's with no want.
+// cachedKernels yields the names of cached kernels that may hold part of want,
+// or all of kernel's with no want, the likeliest first: the one that would be
+// generated for want, and then one with no dates in its name, which need not
+// exist. An earlier version stored every kernel without them, under the SPK-ID
+// Horizons gives the body, whatever it had been asked for by.
 //
-// The first is kernel's name alone, which says nothing of the dates: every
-// generated kernel was once stored under it, and it is where a caller would put
-// a kernel of their own.
-func cachedKernels(fsys remote.FS, prefix, kernel string, want *daySpan) []string {
-	keys := []string{prefix + kernel + ".bsp"}
-	dir := path.Dir(prefix + "_")
+// The cache is only listed for the rest. It holds every body's kernels, and is
+// read again for every body of a search.
+func cachedKernels(fsys remote.FS, prefix, kernel string, want *daySpan) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		var likely []string
 
-	// A cache that cannot be listed holds nothing as far as this is concerned:
-	// the kernel is generated, as on any other miss.
-	entries, err := fs.ReadDir(fsys, dir)
-	if err != nil {
-		return keys
-	}
-
-	stem := path.Base(generatedStem(prefix, kernel))
-
-	for _, e := range entries {
-		rest, ok := strings.CutPrefix(e.Name(), stem)
-		if !ok {
-			continue
+		if want != nil {
+			likely = append(likely, generatedKey(prefix, kernel, *want))
 		}
 
-		span, ok := parseSpan(rest)
-		if ok && (want == nil || span.from <= want.to && want.from <= span.to) {
-			keys = append(keys, path.Join(dir, e.Name()))
+		likely = append(likely, prefix+kernel+".bsp")
+
+		if n, ok := numbered(kernel); ok {
+			likely = append(likely, prefix+strconv.Itoa(numberedSPKID+n)+".bsp")
+		}
+
+		for _, key := range likely {
+			if !yield(key) {
+				return
+			}
+		}
+
+		// A cache that cannot be listed holds nothing as far as this is
+		// concerned: the kernel is generated, as on any other miss.
+		dir := path.Dir(prefix + "_")
+
+		entries, err := fs.ReadDir(fsys, dir)
+		if err != nil {
+			return
+		}
+
+		stem := path.Base(generatedStem(prefix, kernel))
+
+		for _, e := range entries {
+			rest, ok := strings.CutPrefix(e.Name(), stem)
+			if !ok {
+				continue
+			}
+
+			span, ok := parseSpan(rest)
+			if !ok || want != nil && (span == *want || span.from > want.to || want.from > span.to) {
+				continue
+			}
+
+			if !yield(path.Join(dir, e.Name())) {
+				return
+			}
 		}
 	}
-
-	return keys
 }
 
-// openCached returns a cached kernel of kernel's that covers start to end. With
-// none it returns the name of one that covers part of it, or "".
+// openCached returns a cached kernel of kernel's that covers what start to end
+// needs. With none it returns the name of the one that covers most of the
+// interval, or "" if none covers any of it.
 //
 // A kernel is judged by the coverage it declares and not by its name, and one
 // that cannot be read is passed over, to be generated again.
 func openCached(ctx context.Context, fsys remote.FS, prefix, kernel string, start, end epoch.Time) (r *Reader, part string) {
-	var want *daySpan
+	var (
+		want *daySpan
+		a, b float64
+	)
 
 	// Without an interval any kernel of the body's will do.
 	anyDate := start.IsZero() || end.IsZero()
 	if !anyDate {
 		days := wholeDays(start, end)
 		want = &days
+		a, b = needed(start, end)
 	}
 
-	for _, key := range cachedKernels(fsys, prefix, kernel, want) {
+	most := -1.0 // how much of the interval part holds, in days
+
+	for key := range cachedKernels(fsys, prefix, kernel, want) {
 		if _, err := fs.Stat(fsys, key); err != nil {
 			continue
 		}
@@ -120,14 +164,15 @@ func openCached(ctx context.Context, fsys remote.FS, prefix, kernel string, star
 
 		from, to, ok := r.coverage()
 
-		if ok && (anyDate || from <= start.TDB().JD() && end.TDB().JD() <= to) {
+		if ok && (anyDate || from <= a && b <= to) {
 			return r, ""
 		}
 
 		_ = r.Close()
 
-		if ok && part == "" && from <= end.TDB().JD() && start.TDB().JD() <= to {
-			part = key
+		// The most of the interval itself is worth more than the light time.
+		if held := min(to, b) - max(from, a+lightDays); ok && held >= 0 && held > most {
+			part, most = key, held
 		}
 	}
 

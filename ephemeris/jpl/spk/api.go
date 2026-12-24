@@ -49,28 +49,57 @@ type HorizonsResponse struct {
 	Error string `json:"error"`
 }
 
-// maxNumberedAsteroidRecord is Horizons' own documented ceiling for a bare
-// numeric COMMAND to resolve directly as a numbered-asteroid record ("IAU
-// numbered asteroids: 1-895910", from its own out-of-bounds error message
+// maxNumberedAsteroidRecord is the highest number Horizons has an asteroid for
+// ("IAU numbered asteroids: 1-895910", from its own out-of-bounds error message
 // — confirmed live, not copied from documentation). Every real SBDB
 // SPK-ID uses a different numbering scheme entirely (asteroids:
 // 2000000+number; comets: their own 1000000+/900000+ ranges) and always
-// exceeds this ceiling, so a bare attempt for one is guaranteed to fail.
+// exceeds this ceiling.
 const maxNumberedAsteroidRecord = 895910
 
-// commandCandidates returns the ordered Horizons COMMAND strings CacheAPI
-// should try for kernel, stopping at the first one that produces a direct
-// SPK. The bare form is skipped when kernel is unambiguously outside the
-// numbered-asteroid record range (a real SBDB SPK-ID always is) — trying
-// it first would just be a wasted, guaranteed-to-fail round trip before
-// falling through to DES=; a genuinely short designation like "433" still
-// gets the bare form first, since "DES=433;" alone resolves to a
-// different, unrelated body (confirmed live — see CacheAPI's doc comment).
+// numberedSPKID is what Horizons adds to an asteroid's number to make the
+// SPK-ID its kernel is of: 433 Eros is 20000433.
+const numberedSPKID = 20000000
+
+// numbered returns the number of the asteroid kernel names by its number alone,
+// "433" or, as Horizons writes it, "433;". A real SBDB SPK-ID is out of the
+// range of numbers there are.
+func numbered(kernel string) (n int, ok bool) {
+	n, err := strconv.Atoi(strings.TrimSuffix(kernel, ";"))
+
+	return n, err == nil && n > 0 && n <= maxNumberedAsteroidRecord
+}
+
+// commandCandidates returns the ordered Horizons COMMAND strings generate
+// should try for kernel, stopping at the first one that produces a direct SPK.
+//
+// Horizons reads a number in four ways, all confirmed live:
+//
+//   - "433;" is the numbered asteroid, 433 Eros, whatever the number.
+//   - "433" is looked up among the planets, moons and spacecraft first. It is
+//     Eros only because none of them is 433: "1" is Mercury's barycenter, and
+//     is refused.
+//   - "DES=433;" is a designation and another body altogether, 248370.
+//   - An SPK-ID, "20000433", is out of bounds as it stands, and is a
+//     designation: "DES=20000433;" is Eros.
+//
+// So a number has one form that is right, and nothing else is tried for it: the
+// answer to "DES=433;" would be stored as 433's. Out of the range of numbered
+// asteroids it is an SPK-ID, as every one of SBDB's is, and the bare form would
+// be a round trip that cannot succeed.
+//
+// Anything else, a name or a provisional designation, is tried as it stands and
+// then as a designation. A comet's needs Horizons' "closest apparition" suffix
+// besides, without which the answer is a table of its apparitions.
 func commandCandidates(kernel string) []string {
+	if n, ok := numbered(kernel); ok {
+		return []string{strconv.Itoa(n) + ";"}
+	}
+
 	des := "DES=" + kernel + ";"
 	desCAP := des + "CAP"
 
-	if n, err := strconv.Atoi(kernel); err == nil && n > maxNumberedAsteroidRecord {
+	if _, err := strconv.Atoi(kernel); err == nil {
 		return []string{des, desCAP}
 	}
 
@@ -80,13 +109,16 @@ func commandCandidates(kernel string) []string {
 // CacheAPI returns readers for a kernel of the small body kernel names that
 // covers startTime to endTime, generating one through JPL Horizons and storing
 // it under prefix in fsys when none there does. It is generated for the whole
-// days around the interval, whose dates are in its name, so one body may have
-// several.
+// days around the interval and one before them, whose dates are in its name, so
+// one body may have several. The day before holds where the body was when the
+// light seen at startTime left it, if that was within 173 AU.
 //
-// When Horizons gives none, for want of a network or of leave to download, a
-// cached kernel that covers part of the interval is returned instead, with a
+// When Horizons gives none, for want of a network or of leave to download, the
+// cached kernel that covers most of the interval is returned instead, with a
 // warning logged. With a zero startTime or endTime any cached kernel of the
 // body serves, and [ErrNoInterval] says there is none.
+//
+// A plain number names the asteroid of that number.
 //
 // Horizons delivers a small-body kernel base64-encoded inside its JSON
 // response, so this is a real download, asked of the download policy and
@@ -115,7 +147,7 @@ func CacheAPI(ctx context.Context, fsys remote.FS, prefix, kernel string, startT
 		return nil, errors.Join(err, openErr)
 	}
 
-	logging.WarnContext(ctx, "using a cached kernel that covers part of the interval",
+	logging.WarnContext(ctx, "using a cached kernel that does not cover the interval and the light time before it",
 		"cache_key", part, "start", startTime, "end", endTime, "err", err)
 
 	return []*Reader{reader}, nil
@@ -138,40 +170,6 @@ func generate(ctx context.Context, fsys remote.FS, prefix, kernel string, startT
 
 	logging.WarnContext(ctx, "downloading", "endpoint", remote.JPLHorizonsSPK, "cache_key", spkFile)
 
-	// Horizons' COMMAND field resolves differently depending on exactly
-	// how the designation is written — confirmed live against the real
-	// API, not inferred from documentation:
-	//   - A bare small number within the numbered-asteroid record range
-	//     (roughly 1-895910, e.g. "433") resolves directly as that
-	//     numbered body — this is what this package's own doc examples
-	//     and jpl_test.go's TestSmallBodyEros already rely on, and it
-	//     must keep working unchanged.
-	//   - A bare number OUTSIDE that range — which every real SBDB
-	//     asteroid/comet SPK-ID always is (asteroids: 2000000+number;
-	//     comets: their own 1000000+/900000+ ranges) — is rejected
-	//     outright ("requested IOBJ=... is out of bounds"). It must be
-	//     wrapped as "DES=<id>;" instead.
-	//   - Confusingly, "DES=<n>;" for a SHORT number like "433" does NOT
-	//     mean the same thing as the bare-number form above — it matched
-	//     a completely different, unrelated body in live testing. So the
-	//     bare form must be tried first, not skipped in favor of DES=.
-	//   - A comet's designation additionally needs Horizons' "closest
-	//     apparition" suffix (DES=<id>;CAP) even when DES=<id>; alone
-	//     would otherwise be correct for its SPK-ID — without CAP,
-	//     Horizons returns an epoch-disambiguation table instead of a
-	//     direct SPK.
-	//
-	// So: try the bare form first (preserves existing behavior and stays
-	// a single request for every case that already worked), escalate to
-	// DES=<id>; only if that didn't produce a direct SPK, then to
-	// DES=<id>;CAP only if that didn't either — except when kernel is
-	// unambiguously outside the numbered-asteroid range (see
-	// commandCandidates), where the bare attempt is skipped entirely
-	// since it's guaranteed to fail: confirmed live that every real SBDB
-	// SPK-ID this package is actually called with (from
-	// plan.VisibleTonight's Stage 2) takes this path, so skipping the
-	// doomed bare attempt roughly halves live network round trips for
-	// that real workload.
 	var (
 		resp    *HorizonsResponse
 		refusal string
@@ -190,6 +188,12 @@ func generate(ctx context.Context, fsys remote.FS, prefix, kernel string, startT
 
 		if r.Error != "" {
 			refusal = r.Error
+		}
+
+		// A fault of its own says nothing about the command, so another one is
+		// not the answer to it.
+		if horizonsfault.ServerFault(r.Error) {
+			break
 		}
 	}
 
@@ -211,6 +215,12 @@ func generate(ctx context.Context, fsys remote.FS, prefix, kernel string, startT
 	}
 
 	if resp.SpkFileID != "" && resp.Spk != "" {
+		// It is stored under the name it was asked for by, so an answer about
+		// another body would be this one's from then on.
+		if n, ok := numbered(kernel); ok && resp.SpkFileID != strconv.Itoa(numberedSPKID+n) {
+			return nil, fmt.Errorf("%w: %s (kernel %q)", ErrWrongSmallBody, resp.SpkFileID, kernel)
+		}
+
 		// Decode base64 SPK
 		spkData, err := base64.StdEncoding.DecodeString(strings.Map(func(r rune) rune {
 			if r == '\n' || r == '\r' || r == ' ' || r == '\t' {
@@ -425,7 +435,7 @@ func openKernel(ctx context.Context, fsys remote.FS, key string) (*Reader, error
 
 	reader, err := NewReader(ra)
 	if err != nil {
-		return nil, fmt.Errorf("jpl: failed to create reader for %s: %w", key, err)
+		return nil, errors.Join(fmt.Errorf("jpl: failed to create reader for %s: %w", key, err), ra.Close())
 	}
 
 	return reader, nil

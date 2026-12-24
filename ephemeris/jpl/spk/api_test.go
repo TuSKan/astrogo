@@ -136,7 +136,7 @@ func TestCacheAPIReusesExistingFile(t *testing.T) {
 	start := epoch.FromJD(2451545.0, epoch.UTC)
 	end := epoch.FromJD(2451546.0, epoch.UTC)
 
-	storeKernel(t, fsys, "433.bsp", testKernel(2451545, 2451547))
+	storeKernel(t, fsys, "433.bsp", testKernel(2451544, 2451547))
 
 	readers, err := CacheAPI(context.Background(), fsys, "", "433", start, end)
 	if err != nil {
@@ -165,7 +165,7 @@ func TestCacheAPIGeneratesFromHorizons(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"spk_file_id":"generated433","spk":"` + spkB64 + `"}`))
+		_, _ = w.Write([]byte(`{"spk_file_id":"20000433","spk":"` + spkB64 + `"}`))
 	}))
 	defer srv.Close()
 
@@ -190,7 +190,7 @@ func TestCacheAPIGeneratesFromHorizons(t *testing.T) {
 	}
 
 	// Under the name it was asked for by, or it is never found again.
-	if _, err := fs.Stat(fsys, "433_2451545_2451547.bsp"); err != nil {
+	if _, err := fs.Stat(fsys, "433_2451544_2451547.bsp"); err != nil {
 		t.Error("expected the generated SPK object to be stored in the bucket")
 	}
 }
@@ -382,12 +382,14 @@ func TestCommandCandidates(t *testing.T) {
 		kernel string
 		want   []string
 	}{
-		{"short in-range designation tries bare form first", "433", []string{"433", "DES=433;", "DES=433;CAP"}},
+		{"a number is that asteroid and nothing else", "433", []string{"433;"}},
+		{"a number a planet has too", "1", []string{"1;"}},
+		{"a number as Horizons writes it", "433;", []string{"433;"}},
 		{"real asteroid SPK-ID skips the doomed bare attempt", "20000004", []string{"DES=20000004;", "DES=20000004;CAP"}},
 		{"real comet SPK-ID skips the doomed bare attempt", "1000036", []string{"DES=1000036;", "DES=1000036;CAP"}},
 		{"non-numeric designation tries bare form first", "2003 UB313", []string{"2003 UB313", "DES=2003 UB313;", "DES=2003 UB313;CAP"}},
-		{"boundary value at the numbered-asteroid ceiling still tries bare", "895910", []string{"895910", "DES=895910;", "DES=895910;CAP"}},
-		{"one past the ceiling skips bare", "895911", []string{"DES=895911;", "DES=895911;CAP"}},
+		{"the highest number there is", "895910", []string{"895910;"}},
+		{"one past the highest is a designation", "895911", []string{"DES=895911;", "DES=895911;CAP"}},
 	}
 
 	for _, tt := range tests {

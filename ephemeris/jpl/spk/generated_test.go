@@ -138,13 +138,17 @@ func TestCacheAPIIsPerInterval(t *testing.T) {
 		{"both, and what is between", hours(0), hours(250), 3},
 		{"what is between", hours(100), hours(110), 3},
 		{"the first night once more", hours(0), hours(10), 3},
+		// Its first instants are in the kernel already, but not the light that
+		// was on its way to them.
+		{"from noon the day before", hours(-33.5), hours(-30), 4},
 	} {
 		from, to, err := coverageOf(t, fsys, "jpl/smallbody/", "433", c.start, c.end)
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 
-		if a, b := c.start.TDB().JD(), c.end.TDB().JD(); from > a || to < b {
+		// From a day before, for the light that was on its way.
+		if a, b := c.start.TDB().JD()-1, c.end.TDB().JD(); from > a || to < b {
 			t.Errorf("%s: the kernel covers %f to %f, want %f to %f", c.name, from, to, a, b)
 		}
 
@@ -167,15 +171,18 @@ func TestCacheAPIJudgesAKernelByItsCoverage(t *testing.T) {
 		requests int
 	}{
 		{"undated, covering", "433.bsp", testKernel(2461300, 2461310), 0},
-		{"undated, covering exactly", "433.bsp", testKernel(2461309.4, 2461309.8), 0},
+		{"undated, covering exactly", "433.bsp", testKernel(2461308.4, 2461309.8), 0},
+		{"undated, under its SPK-ID", "20000433.bsp", testKernel(2461308.4, 2461309.8), 0},
+		{"undated, without the light time before", "433.bsp", testKernel(2461309.4, 2461309.8), 1},
 		{"undated, another year", "433.bsp", testKernel(2460000, 2460001), 1},
 		{"undated, ending too early", "433.bsp", testKernel(2461300, 2461309.7), 1},
 		{"undated, starting too late", "433.bsp", testKernel(2461309.5, 2461310), 1},
+		{"dated as asked, holding less than it says", "433_2461308_2461310.bsp", testKernel(2461300, 2461301), 1},
 		{"undated and unreadable", "433.bsp", []byte("not a kernel"), 1},
 		{"undated and empty", "433.bsp", testDAFHeader(), 1},
 		{"dated, covering", "433_2461300_2461400.bsp", testKernel(2461300, 2461400), 0},
 		{"dated, holding less than it says", "433_2461300_2461400.bsp", testKernel(2461300, 2461301), 1},
-		{"dated and unreadable", "433_2461309_2461310.bsp", []byte("not a kernel"), 1},
+		{"dated and unreadable", "433_2461308_2461310.bsp", []byte("not a kernel"), 1},
 		{"another body's", "4330_2461300_2461400.bsp", testKernel(2461300, 2461400), 1},
 		{"no dates in the name", "433_backup.bsp", testKernel(2461300, 2461400), 1},
 		{"half a date", "433_2461300_x.bsp", testKernel(2461300, 2461400), 1},
@@ -218,6 +225,7 @@ func TestCacheAPIServesPartWhenItCannotAsk(t *testing.T) {
 	}{
 		{"its start", 2461300, 2461310, true},
 		{"its end", 2461311, 2461320, true},
+		{"all of it but the light time before", 2461309, 2461320, true},
 		{"none of it", 2461300, 2461309, false},
 	} {
 		for _, key := range []string{"433.bsp", fmt.Sprintf("433_%.0f_%.0f.bsp", c.from, c.to)} {
@@ -235,12 +243,24 @@ func TestCacheAPIServesPartWhenItCannotAsk(t *testing.T) {
 		}
 	}
 
+	// Of several, the one that holds the most of the interval, wherever it is
+	// listed: two nights' kernels, and the second one holds both nights.
+	fsys := tempBucket(t)
+	storeKernel(t, fsys, "433_2461308_2461310.bsp", testKernel(2461308, 2461310))
+	storeKernel(t, fsys, "433_2461309_2461311.bsp", testKernel(2461309, 2461311))
+	storeKernel(t, fsys, "433_2461310_2461312.bsp", testKernel(2461310, 2461312))
+
+	from, to, err := coverageOf(t, fsys, "", "433", start, epoch.FromJD(2461310.8, epoch.TDB))
+	if err != nil || from != 2461309 || to != 2461311 {
+		t.Errorf("of three kernels the one served is %f to %f, %v; want the one that holds all of the interval", from, to, err)
+	}
+
 	if got := asked(); len(got) != 0 {
 		t.Errorf("Horizons was asked %d times without leave", len(got))
 	}
 
 	// A caller who gave up is not handed half an answer.
-	fsys := tempBucket(t)
+	fsys = tempBucket(t)
 	storeKernel(t, fsys, "433.bsp", testKernel(2461300, 2461310))
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -320,8 +340,8 @@ func (c countedFile) Close() error {
 }
 
 // TestCacheAPIClosesTheKernelsItPassesOver: one that does not cover the
-// interval is opened to find that out, and an open file cannot be replaced or
-// deleted on Windows.
+// interval, or cannot be read, is opened to find that out, and an open file cannot
+// be replaced or deleted on Windows.
 func TestCacheAPIClosesTheKernelsItPassesOver(t *testing.T) {
 	remotetest.RefuseDownloads(t)
 
@@ -330,6 +350,7 @@ func TestCacheAPIClosesTheKernelsItPassesOver(t *testing.T) {
 	for _, last := range []float64{2461310, 2461320} { // part of the interval, and all of it
 		fsys := tempBucket(t)
 		storeKernel(t, fsys, "433.bsp", testKernel(2461300, 2461301))
+		storeKernel(t, fsys, "20000433.bsp", []byte("not a kernel"))
 		storeKernel(t, fsys, "433_2461300_2461320.bsp", testKernel(2461300, last))
 
 		var n int
@@ -354,7 +375,9 @@ func TestCacheAPINamesASlash(t *testing.T) {
 
 	start, end := epoch.FromJD(2461309.4, epoch.TDB), epoch.FromJD(2461309.8, epoch.TDB)
 
-	for range 2 {
+	// The longer interval's kernel holds the shorter one, and is found by going
+	// through the names of the cache.
+	for _, end := range []epoch.Time{end.Add(unit.Days(3)), end.Add(unit.Days(3)), end} {
 		if _, _, err := coverageOf(t, fsys, "jpl/comets/", "C/2023 A3", start, end); err != nil {
 			t.Fatal(err)
 		}
@@ -362,6 +385,158 @@ func TestCacheAPINamesASlash(t *testing.T) {
 
 	if got := asked(); len(got) != 1 {
 		t.Errorf("Horizons was asked %d times, want once", len(got))
+	}
+}
+
+// TestCacheAPIReadsTheEndAsUTC: a kernel that ends at the reading of the
+// caller's UTC clock, but in TDB, ends 69 seconds before the interval does.
+func TestCacheAPIReadsTheEndAsUTC(t *testing.T) {
+	for _, c := range []struct {
+		ends     float64 // seconds after the end's reading
+		requests int
+	}{{0, 1}, {68, 1}, {70, 0}} {
+		asked := horizonsServer(t)
+		fsys := tempBucket(t)
+		storeKernel(t, fsys, "433.bsp", testKernel(2461300, 2461309.75+c.ends/86400))
+
+		start, end := epoch.FromJD(2461309.5, epoch.UTC), epoch.FromJD(2461309.75, epoch.UTC)
+		if _, _, err := coverageOf(t, fsys, "", "433", start, end); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := len(asked()); got != c.requests {
+			t.Errorf("a kernel ending %g s after the reading: Horizons was asked %d times, want %d", c.ends, got, c.requests)
+		}
+	}
+}
+
+// unlisted is a cache that says it was listed.
+type unlisted struct {
+	fs.FS
+
+	n *int
+}
+
+func (u unlisted) ReadDir(name string) ([]fs.DirEntry, error) {
+	*u.n++
+
+	return fs.ReadDir(u.FS, name) //nolint:wrapcheck // the filesystem's own answer
+}
+
+// TestCacheAPIListsTheCacheLast: the folder holds every body's kernels, and a
+// search opens a kernel for each of a hundred bodies.
+func TestCacheAPIListsTheCacheLast(t *testing.T) {
+	remotetest.RefuseDownloads(t)
+
+	start, end := epoch.FromJD(2461309.4, epoch.TDB), epoch.FromJD(2461309.8, epoch.TDB)
+
+	for _, c := range []struct {
+		key   string
+		lists int
+	}{{"433_2461308_2461310.bsp", 0}, {"433.bsp", 0}, {"433_2461300_2461320.bsp", 1}} {
+		fsys := tempBucket(t)
+		storeKernel(t, fsys, c.key, testKernel(2461300, 2461320))
+
+		var n int
+
+		readers, err := CacheAPI(t.Context(), unlisted{fsys, &n}, "", "433", start, end)
+		if err != nil {
+			t.Fatalf("%s: %v", c.key, err)
+		}
+
+		_ = readers[0].Close()
+
+		if n != c.lists {
+			t.Errorf("%s: the cache was listed %d times, want %d", c.key, n, c.lists)
+		}
+	}
+}
+
+// answers stands in for Horizons with one answer after another, the last for
+// good, and returns the commands it was sent.
+func answers(t *testing.T, bodies ...string) (commands func() []string) {
+	t.Helper()
+
+	var (
+		mu   sync.Mutex
+		sent []string
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		body := bodies[min(len(sent), len(bodies)-1)]
+		sent = append(sent, r.URL.Query().Get("COMMAND"))
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(remote.Capture(remote.JPLHorizonsSPK).Restore)
+
+	if err := remote.SetURL(remote.JPLHorizonsSPK, srv.URL); err != nil {
+		t.Fatal(err)
+	}
+
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return slices.Clone(sent)
+	}
+}
+
+func kernelOf(id string) string {
+	return `{"spk_file_id":"` + id + `","spk":"` + base64.StdEncoding.EncodeToString(testKernel(2461300, 2461320)) + `"}`
+}
+
+// TestCacheAPIKeepsNothingAfterAFault: Horizons can answer 200 with a fault of
+// its own server. The next command used to be tried then, and for a number that
+// one names another body: its kernel was stored as this one's, and every call
+// after gave it with no error.
+func TestCacheAPIKeepsNothingAfterAFault(t *testing.T) {
+	start, end := epoch.FromJD(2461309.4, epoch.TDB), epoch.FromJD(2461309.8, epoch.TDB)
+	fault := `{"error":"` + horizonsCIFault + `"}`
+
+	for _, c := range []struct{ kernel, command, id string }{
+		{"433", "'433;'", "20000433"}, {"C/2023 A3", "'C/2023 A3'", "1003947"},
+	} {
+		commands := answers(t, fault, kernelOf(c.id))
+		fsys := tempBucket(t)
+
+		if _, _, err := coverageOf(t, fsys, "", c.kernel, start, end); !errors.Is(err, ErrHorizonsInternalFault) {
+			t.Errorf("%s: error = %v, want the fault", c.kernel, err)
+		}
+
+		if entries, err := fs.ReadDir(fsys, "."); err == nil && len(entries) != 0 {
+			t.Errorf("%s: %d files were stored", c.kernel, len(entries))
+		}
+
+		// The next call asks again, and for the same thing.
+		if _, _, err := coverageOf(t, fsys, "", c.kernel, start, end); err != nil {
+			t.Errorf("%s, once it is over: %v", c.kernel, err)
+		}
+
+		if got := commands(); !slices.Equal(got, []string{c.command, c.command}) {
+			t.Errorf("%s: Horizons was sent %q, want %s twice", c.kernel, got, c.command)
+		}
+	}
+}
+
+// TestCacheAPIRefusesAnotherBody: a number says which SPK-ID the answer has to
+// have. An answer with another is not stored under that number.
+func TestCacheAPIRefusesAnotherBody(t *testing.T) {
+	start, end := epoch.FromJD(2461309.4, epoch.TDB), epoch.FromJD(2461309.8, epoch.TDB)
+
+	answers(t, kernelOf("20248370"))
+
+	fsys := tempBucket(t)
+
+	for range 2 {
+		if _, _, err := coverageOf(t, fsys, "", "433", start, end); !errors.Is(err, ErrWrongSmallBody) {
+			t.Errorf("error = %v, want ErrWrongSmallBody", err)
+		}
 	}
 }
 
@@ -377,11 +552,11 @@ func TestWholeDaysHoldTheInterval(t *testing.T) {
 		start, end epoch.Time
 		want       daySpan
 	}{
-		{"within a day", noon.Add(unit.Hours(1)), noon.Add(unit.Hours(2)), daySpan{2461309, 2461310}},
-		{"an instant", noon, noon, daySpan{2461309, 2461310}},
-		{"noon to noon", noon, noon.Add(unit.Hours(24)), daySpan{2461309, 2461311}},
-		{"just before noon", noon.Add(unit.Seconds(-1)), noon.Add(unit.Seconds(1)), daySpan{2461308, 2461310}},
-		{"up to noon UTC", noon, epoch.FromJD(2461310, epoch.UTC), daySpan{2461309, 2461311}},
+		{"within a day", noon.Add(unit.Hours(1)), noon.Add(unit.Hours(2)), daySpan{2461308, 2461310}},
+		{"an instant", noon, noon, daySpan{2461308, 2461310}},
+		{"noon to noon", noon, noon.Add(unit.Hours(24)), daySpan{2461308, 2461311}},
+		{"just before noon", noon.Add(unit.Seconds(-1)), noon.Add(unit.Seconds(1)), daySpan{2461307, 2461310}},
+		{"up to noon UTC", noon, epoch.FromJD(2461310, epoch.UTC), daySpan{2461308, 2461311}},
 	} {
 		if got := wholeDays(c.start, c.end); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
