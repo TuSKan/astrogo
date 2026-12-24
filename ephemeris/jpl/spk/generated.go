@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/TuSKan/astrogo/ephemeris/core"
 	"github.com/TuSKan/astrogo/epoch"
 	"github.com/TuSKan/astrogo/remote"
 )
@@ -91,8 +92,8 @@ func cachedKernels(fsys remote.FS, prefix, kernel string, want *daySpan) iter.Se
 
 		likely = append(likely, prefix+kernel+".bsp")
 
-		if n, ok := numbered(kernel); ok {
-			likely = append(likely, prefix+strconv.Itoa(numberedSPKID+n)+".bsp")
+		if _, id, ok := numbered(kernel); ok {
+			likely = append(likely, prefix+strconv.Itoa(int(id))+".bsp")
 		}
 
 		for _, key := range likely {
@@ -134,8 +135,9 @@ func cachedKernels(fsys remote.FS, prefix, kernel string, want *daySpan) iter.Se
 // needs. With none it returns the name of the one that covers most of the
 // interval, or "" if none covers any of it.
 //
-// A kernel is judged by the coverage it declares and not by its name, and one
-// that cannot be read is passed over, to be generated again.
+// A kernel is judged by what it declares and not by its name. One that cannot be
+// read is passed over, to be generated again, and so is one stored under an
+// asteroid's number that holds another body.
 func openCached(ctx context.Context, fsys remote.FS, prefix, kernel string, start, end epoch.Time) (r *Reader, part string) {
 	var (
 		want *daySpan
@@ -150,6 +152,8 @@ func openCached(ctx context.Context, fsys remote.FS, prefix, kernel string, star
 		a, b = needed(start, end)
 	}
 
+	_, body, _ := numbered(kernel)
+
 	most := -1.0 // how much of the interval part holds, in days
 
 	for key := range cachedKernels(fsys, prefix, kernel, want) {
@@ -162,7 +166,7 @@ func openCached(ctx context.Context, fsys remote.FS, prefix, kernel string, star
 			continue
 		}
 
-		from, to, ok := r.coverage()
+		from, to, ok := r.coverage(body)
 
 		if ok && (anyDate || from <= a && b <= to) {
 			return r, ""
@@ -179,10 +183,11 @@ func openCached(ctx context.Context, fsys remote.FS, prefix, kernel string, star
 	return nil, part
 }
 
-// coverage returns the first and the last instant the kernel's segments hold,
-// as Julian Dates of TDB, and whether it holds any. A gap between two segments
-// is not seen; Horizons makes a small body's kernel of one.
-func (r *Reader) coverage() (from, to float64, ok bool) {
+// coverage returns the first and the last instant the kernel's segments of body
+// hold, as Julian Dates of TDB, and whether it holds any. Zero, which is no small
+// body, stands for whatever bodies it is of. A gap between two segments is not
+// seen; Horizons makes a small body's kernel of one.
+func (r *Reader) coverage(body core.ID) (from, to float64, ok bool) {
 	summaries, err := r.ReadSummaries()
 	if err != nil {
 		return 0, 0, false
@@ -191,8 +196,12 @@ func (r *Reader) coverage() (from, to float64, ok bool) {
 	from, to = math.Inf(1), math.Inf(-1)
 
 	for _, s := range summaries {
-		if len(s.Doubles) < 2 {
+		if len(s.Doubles) < 2 || len(s.Integers) < 1 {
 			return 0, 0, false
+		}
+
+		if body != 0 && core.ID(s.Integers[0]) != body {
+			continue
 		}
 
 		from, to = min(from, s.Doubles[0]), max(to, s.Doubles[1])

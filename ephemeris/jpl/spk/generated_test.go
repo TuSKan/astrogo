@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -23,7 +24,10 @@ import (
 
 // testKernel builds a kernel that declares one segment, of 433 Eros about the
 // Sun, between two Julian Dates of TDB.
-func testKernel(from, to float64) []byte {
+func testKernel(from, to float64) []byte { return bodyKernel(20000433, from, to) }
+
+// bodyKernel is testKernel for another body.
+func bodyKernel(body uint32, from, to float64) []byte {
 	order := binary.LittleEndian
 
 	head := testDAFHeader()
@@ -34,7 +38,7 @@ func testKernel(from, to float64) []byte {
 	order.PutUint64(rec[24:32], math.Float64bits((from-2451545)*86400))
 	order.PutUint64(rec[32:40], math.Float64bits((to-2451545)*86400))
 
-	for i, v := range []uint32{20000433, 10, 1, 21, 1, 1} {
+	for i, v := range []uint32{body, 10, 1, 21, 1, 1} {
 		order.PutUint32(rec[40+4*i:], v)
 	}
 
@@ -108,7 +112,7 @@ func coverageOf(t *testing.T, fsys remote.FS, prefix, kernel string, start, end 
 
 	defer func() { _ = readers[0].Close() }()
 
-	from, to, ok := readers[0].coverage()
+	from, to, ok := readers[0].coverage(0)
 	if !ok {
 		t.Fatal("a kernel that declares no coverage")
 	}
@@ -187,19 +191,24 @@ func TestCacheAPIJudgesAKernelByItsCoverage(t *testing.T) {
 		{"no dates in the name", "433_backup.bsp", testKernel(2461300, 2461400), 1},
 		{"half a date", "433_2461300_x.bsp", testKernel(2461300, 2461400), 1},
 		{"another kind of file", "433_2461300_2461400", testKernel(2461300, 2461400), 1},
+		{"undated, of another body", "433.bsp", bodyKernel(20248370, 2461300, 2461310), 1},
+		{"dated as asked, of another body", "433_2461308_2461310.bsp", bodyKernel(20248370, 2461308, 2461310), 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			asked := horizonsServer(t)
 			fsys := tempBucket(t)
 			storeKernel(t, fsys, c.key, c.kernel)
 
-			from, to, err := coverageOf(t, fsys, "", "433", start, end)
-			if err != nil {
-				t.Fatal(err)
+			readers, err := CacheAPI(t.Context(), fsys, "", "433", start, end)
+			if err != nil || len(readers) != 1 {
+				t.Fatalf("%d kernels and %v, want one", len(readers), err)
 			}
 
-			if from > start.JD() || to < end.JD() {
-				t.Errorf("the kernel covers %f to %f", from, to)
+			defer func() { _ = readers[0].Close() }()
+
+			from, to, ok := readers[0].coverage(20000433)
+			if !ok || from > start.JD() || to < end.JD() {
+				t.Errorf("the kernel holds Eros: %v, from %f to %f", ok, from, to)
 			}
 
 			if got := len(asked()); got != c.requests {
@@ -368,6 +377,38 @@ func TestCacheAPIClosesTheKernelsItPassesOver(t *testing.T) {
 	}
 }
 
+// TestCacheAPIClosesTheKernelsOfAFailedList: a name that matches several bodies
+// is a kernel for each, and a caller who is given an error has none of them to
+// close.
+func TestCacheAPIClosesTheKernelsOfAFailedList(t *testing.T) {
+	const list = `{"result":"  ID#      Name                               Designation  IAU/aliases/other\n` +
+		`  -------  ---------------------------------- -----------  -------------------\n` +
+		`  433      Eros                               A898 PA                    \n` +
+		`  434      Hungaria                           A898 RB                    \n\n"}`
+
+	start, end := epoch.FromJD(2461309.4, epoch.TDB), epoch.FromJD(2461309.8, epoch.TDB)
+	fsys := tempBucket(t)
+	storeKernel(t, fsys, "433.bsp", testKernel(2461300, 2461310))
+
+	// The name is tried in three forms, and then the second body on its own.
+	commands := answers(t, list, list, list, `{"error":"no kernel for this one"}`)
+
+	var n int
+
+	readers, err := CacheAPI(t.Context(), openFiles{fsys, &n}, "", "two bodies", start, end)
+	if !errors.Is(err, ErrHorizonsRefused) || len(readers) != 0 {
+		t.Fatalf("%d kernels and %v, want none and the refusal", len(readers), err)
+	}
+
+	if got := commands(); len(got) != 4 || got[3] != "'434;'" {
+		t.Fatalf("precondition: Horizons was sent %q, want the second body last", got)
+	}
+
+	if n != 0 {
+		t.Errorf("%d files are open, want none", n)
+	}
+}
+
 // TestCacheAPINamesASlash checks a designation that is not a file name.
 func TestCacheAPINamesASlash(t *testing.T) {
 	asked := horizonsServer(t)
@@ -498,11 +539,14 @@ func kernelOf(id string) string {
 func TestCacheAPIKeepsNothingAfterAFault(t *testing.T) {
 	start, end := epoch.FromJD(2461309.4, epoch.TDB), epoch.FromJD(2461309.8, epoch.TDB)
 	fault := `{"error":"` + horizonsCIFault + `"}`
+	folded := strings.NewReplacer("required file", `required\n   file`, "not declared", `not\n   declared`).Replace(fault)
 
-	for _, c := range []struct{ kernel, command, id string }{
-		{"433", "'433;'", "20000433"}, {"C/2023 A3", "'C/2023 A3'", "1003947"},
+	for _, c := range []struct{ fault, kernel, command, id string }{
+		{fault, "433", "'433;'", "20000433"},
+		{fault, "C/2023 A3", "'C/2023 A3'", "1003947"},
+		{folded, "C/2023 A3", "'C/2023 A3'", "1003947"},
 	} {
-		commands := answers(t, fault, kernelOf(c.id))
+		commands := answers(t, c.fault, kernelOf(c.id))
 		fsys := tempBucket(t)
 
 		if _, _, err := coverageOf(t, fsys, "", c.kernel, start, end); !errors.Is(err, ErrHorizonsInternalFault) {

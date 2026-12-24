@@ -388,8 +388,9 @@ func TestCommandCandidates(t *testing.T) {
 		{"real asteroid SPK-ID skips the doomed bare attempt", "20000004", []string{"DES=20000004;", "DES=20000004;CAP"}},
 		{"real comet SPK-ID skips the doomed bare attempt", "1000036", []string{"DES=1000036;", "DES=1000036;CAP"}},
 		{"non-numeric designation tries bare form first", "2003 UB313", []string{"2003 UB313", "DES=2003 UB313;", "DES=2003 UB313;CAP"}},
-		{"the highest number there is", "895910", []string{"895910;"}},
-		{"one past the highest is a designation", "895911", []string{"DES=895911;", "DES=895911;CAP"}},
+		{"a number Horizons has no asteroid for yet", "895911", []string{"895911;"}},
+		{"the highest number there can be", "999999", []string{"999999;"}},
+		{"one past it is a designation", "1000000", []string{"DES=1000000;", "DES=1000000;CAP"}},
 	}
 
 	for _, tt := range tests {

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/TuSKan/astrogo/ephemeris/core"
 	"github.com/TuSKan/astrogo/epoch"
 	"github.com/TuSKan/astrogo/internal/horizonsfault"
 	"github.com/TuSKan/astrogo/logging"
@@ -49,25 +50,22 @@ type HorizonsResponse struct {
 	Error string `json:"error"`
 }
 
-// maxNumberedAsteroidRecord is the highest number Horizons has an asteroid for
-// ("IAU numbered asteroids: 1-895910", from its own out-of-bounds error message
-// — confirmed live, not copied from documentation). Every real SBDB
-// SPK-ID uses a different numbering scheme entirely (asteroids:
-// 2000000+number; comets: their own 1000000+/900000+ ranges) and always
-// exceeds this ceiling.
-const maxNumberedAsteroidRecord = 895910
-
-// numberedSPKID is what Horizons adds to an asteroid's number to make the
-// SPK-ID its kernel is of: 433 Eros is 20000433.
-const numberedSPKID = 20000000
-
 // numbered returns the number of the asteroid kernel names by its number alone,
-// "433" or, as Horizons writes it, "433;". A real SBDB SPK-ID is out of the
-// range of numbers there are.
-func numbered(kernel string) (n int, ok bool) {
+// "433" or, as Horizons writes it, "433;", and the SPK-ID its kernel is of,
+// 20000433.
+//
+// [core.SmallBodyID] says which numbers there can be, and not the highest one
+// Horizons has an asteroid for, 895910 when this was written: that one grows.
+// Every SPK-ID SBDB gives, 20000433 or a comet's 1000036, is beyond both.
+func numbered(kernel string) (n int, id core.ID, ok bool) {
 	n, err := strconv.Atoi(strings.TrimSuffix(kernel, ";"))
+	if err != nil {
+		return 0, 0, false
+	}
 
-	return n, err == nil && n > 0 && n <= maxNumberedAsteroidRecord
+	id, ok = core.SmallBodyID(n)
+
+	return n, id, ok
 }
 
 // commandCandidates returns the ordered Horizons COMMAND strings generate
@@ -92,7 +90,7 @@ func numbered(kernel string) (n int, ok bool) {
 // then as a designation. A comet's needs Horizons' "closest apparition" suffix
 // besides, without which the answer is a table of its apparitions.
 func commandCandidates(kernel string) []string {
-	if n, ok := numbered(kernel); ok {
+	if n, _, ok := numbered(kernel); ok {
 		return []string{strconv.Itoa(n) + ";"}
 	}
 
@@ -111,7 +109,9 @@ func commandCandidates(kernel string) []string {
 // it under prefix in fsys when none there does. It is generated for the whole
 // days around the interval and one before them, whose dates are in its name, so
 // one body may have several. The day before holds where the body was when the
-// light seen at startTime left it, if that was within 173 AU.
+// light seen at startTime left it, if that was within 173 AU. So an interval has
+// to start a day after the first one Horizons makes kernels for, 1599 December 11
+// when this was written.
 //
 // When Horizons gives none, for want of a network or of leave to download, the
 // cached kernel that covers most of the interval is returned instead, with a
@@ -192,7 +192,7 @@ func generate(ctx context.Context, fsys remote.FS, prefix, kernel string, startT
 
 		// A fault of its own says nothing about the command, so another one is
 		// not the answer to it.
-		if horizonsfault.ServerFault(r.Error) {
+		if horizonsfault.ServerFault(collapseWhitespace(r.Error)) {
 			break
 		}
 	}
@@ -217,7 +217,7 @@ func generate(ctx context.Context, fsys remote.FS, prefix, kernel string, startT
 	if resp.SpkFileID != "" && resp.Spk != "" {
 		// It is stored under the name it was asked for by, so an answer about
 		// another body would be this one's from then on.
-		if n, ok := numbered(kernel); ok && resp.SpkFileID != strconv.Itoa(numberedSPKID+n) {
+		if _, id, ok := numbered(kernel); ok && resp.SpkFileID != strconv.Itoa(int(id)) {
 			return nil, fmt.Errorf("%w: %s (kernel %q)", ErrWrongSmallBody, resp.SpkFileID, kernel)
 		}
 
@@ -285,7 +285,14 @@ func generate(ctx context.Context, fsys remote.FS, prefix, kernel string, startT
 		for _, r := range hRes {
 			sub, err := CacheAPI(ctx, fsys, prefix, r.ID, startTime, endTime)
 			if err != nil {
-				return nil, fmt.Errorf("jpl: failed to get SPK %s: %w", kernel, err)
+				err = fmt.Errorf("jpl: failed to get SPK %s: %w", kernel, err)
+
+				// The caller gets none of them to close.
+				for _, opened := range readers {
+					err = errors.Join(err, opened.Close())
+				}
+
+				return nil, err
 			}
 
 			readers = append(readers, sub...)
