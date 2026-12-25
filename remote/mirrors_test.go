@@ -131,8 +131,9 @@ func TestAPrimaryThatRefusesTheQueryIsTheAnswer(t *testing.T) {
 	c := mirrorClient(t, primary, mirror)
 
 	var httpErr *HTTPError
-	if _, err := read(c.Get(t.Context(), SIMBAD, "", nil)); !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusBadRequest {
-		t.Errorf("Get from a primary answering 400 = %v, want its HTTPError", err)
+	if _, err := read(c.Get(t.Context(), SIMBAD, "", nil)); !errors.As(err, &httpErr) ||
+		httpErr.StatusCode != http.StatusBadRequest || !strings.HasPrefix(err.Error(), hostOf(primary)+": ") {
+		t.Errorf("Get from a primary answering 400 = %v, want its HTTPError, naming %s", err, hostOf(primary))
 	}
 
 	if n := mirrorAsked.Load(); n != 0 {
@@ -259,11 +260,66 @@ func TestAMirrorsSilenceIsNoVerdictOnTheRequest(t *testing.T) {
 		}
 	}
 
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+
+	slow, _ := silentHost(t)
+
+	_, err := read(mirrorClient(t, primary, slow).Get(ctx, SIMBAD, "", nil))
+	if _, outage := testutil.UpstreamFailure(err); !errors.Is(err, context.DeadlineExceeded) || !outage {
+		t.Errorf("a mirror still silent at the caller's deadline: %v, want an outage", err)
+	}
+
 	other, _ := answeringHost(t, http.StatusNotFound, "no such page")
 
-	_, err := read(mirrorClient(t, primary, other).Get(t.Context(), SIMBAD, "", nil))
+	_, err = read(mirrorClient(t, primary, other).Get(t.Context(), SIMBAD, "", nil))
 	if reason, outage := testutil.UpstreamFailure(err); err == nil || outage {
 		t.Errorf("a 404 from every host: %v, taken for an outage: %q", err, reason)
+	}
+}
+
+// TestAMirrorsRefusalKeepsWhatTheOthersSaid: with the primary busy and a mirror
+// silent, a mirror that refuses the query ends the search with its 400, which
+// errors.As finds. The error also names each host with what it said, and says
+// that the primary may answer later: Gaia@AIP and ESA were down on 2026-12-16
+// when ARI Heidelberg, which serves DR4 alone, refused a DR3 query, and only the
+// refusal was reported (#1366).
+func TestAMirrorsRefusalKeepsWhatTheOthersSaid(t *testing.T) {
+	t.Parallel()
+
+	busy, _ := answeringHost(t, http.StatusServiceUnavailable, "down for maintenance")
+	silent, _ := silentHost(t)
+	refusing, _ := answeringHost(t, http.StatusBadRequest, "Unknown table")
+	last, lastAsked := answeringHost(t, http.StatusOK, "mirror")
+
+	_, err := read(mirrorClient(t, busy, silent, refusing, last).Get(t.Context(), SIMBAD, "", nil))
+
+	var status *HTTPError
+	if !errors.As(err, &status) || status.StatusCode != http.StatusBadRequest {
+		t.Fatalf("Get = %v, want the mirror's 400 first", err)
+	}
+
+	if !errors.Is(err, ErrRetriable) || !errors.Is(err, ErrUnreachable) {
+		t.Errorf("the error drops the primary's 503 or the silent mirror: %v", err)
+	}
+
+	lines := strings.Split(err.Error(), "\n")
+	want := [][2]string{
+		{hostOf(refusing), "Unknown table"}, {hostOf(busy), "down for maintenance"}, {hostOf(silent), "no answer"},
+	}
+
+	if len(lines) != len(want) {
+		t.Fatalf("the error has %d lines, want one for each of %d hosts: %v", len(lines), len(want), err)
+	}
+
+	for i, w := range want {
+		if !strings.Contains(lines[i], w[0]) || !strings.Contains(lines[i], w[1]) {
+			t.Errorf("line %d is %q, want host %s and %q", i+1, lines[i], w[0], w[1])
+		}
+	}
+
+	if n := lastAsked.Load(); n != 0 {
+		t.Errorf("the mirror after the refusal was asked %d times, want none", n)
 	}
 }
 

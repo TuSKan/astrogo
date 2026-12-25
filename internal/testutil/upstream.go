@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"syscall"
 	"testing"
 
@@ -31,11 +32,14 @@ import (
 // # When a 404 is not
 //
 // An API's mirrors are asked in turn while a host is not serving it, and a 404
-// or a 405 is one way for a host to say that. When none serves it, the error
-// holds each one's failure. A host that gave no answer, or a 5xx, could have
-// answered what the 404 did not, so then the 404 is no verdict on the request.
-// It is one when every host gave a 404, and a 400 from any of them is one
-// whatever the others did.
+// or a 405 is one way for a host to say that. A host that gave no answer, or a
+// 5xx, could have answered what the 404 did not, so of one request's hosts the
+// 404 is no verdict while another failed. It is one when every host gave it,
+// and a 400 from any of them is one whatever the others did. A 404 of one
+// request is a verdict whatever became of another request in the same error.
+//
+// The price is a path of ours that is wrong: it is skipped while one of the
+// hosts is down, and fails once they all answer.
 //
 // SIMBAD's tests failed two nights in a row without this: CDS answered 404 with
 // a page about its outage, and both mirrors were too slow. They answered the
@@ -105,30 +109,12 @@ func SkipOnUpstreamFailure(tb testing.TB, err error) {
 // for an outage and fail for everything else, which is the same line this
 // package draws everywhere else.
 func UpstreamFailure(err error) (string, bool) {
-	// Matched through an interface, not remote/api's concrete type: testutil is
-	// imported by nearly every test in the repository, and importing remote
-	// here would both create a cycle with remote's own tests and pull the
-	// cloud-storage dependency tree into every test binary.
-	var status interface{ HTTPStatus() int }
-	if errors.As(err, &status) {
-		switch code := status.HTTPStatus(); {
-		case code >= 500:
-			return "server error", true
-		case code == http.StatusTooManyRequests:
-			return "rate limited", true
-		case code == http.StatusRequestTimeout:
-			return "request timeout", true
-		case code == http.StatusForbidden:
-			// The service declined to serve a request that carried no
-			// credential. SkipOnUpstreamFailure's doc comment says why 401
-			// is not here, and which 403 is our mistake all the same.
-			return "refused by the service", true
-		case code == http.StatusNotFound, code == http.StatusMethodNotAllowed:
-			return anotherHostFailed(err)
-		default:
-			// 4xx other than those above means we sent a bad request.
-			return "", false
-		}
+	if refused(err) {
+		return "", false
+	}
+
+	if reason := statusFailure(err); reason != "" {
+		return reason, true
 	}
 
 	// A fault Horizons reports about its own server, in the body of a 200,
@@ -188,52 +174,86 @@ func UpstreamFailure(err error) (string, bool) {
 	return "", false
 }
 
-// anotherHostFailed reports whether err, in which a host answered 404 or 405,
-// also holds the upstream failure of another one, and which. It does not when
-// any of them refused the request itself.
-func anotherHostFailed(err error) (string, bool) {
-	failures := branches(err)
-	if len(failures) < 2 {
-		return "", false
+// httpStatus is the first HTTP status err carries, or 0. It is matched through
+// an interface, not remote/api's concrete type: testutil is imported by nearly
+// every test in the repository, and importing remote here would both create a
+// cycle with remote's own tests and pull the cloud-storage dependency tree into
+// every test binary.
+func httpStatus(err error) int {
+	var status interface{ HTTPStatus() int }
+	if !errors.As(err, &status) {
+		return 0
 	}
 
-	var (
-		reason string
-		failed bool
-	)
-
-	for _, each := range failures {
-		if why, ok := UpstreamFailure(each); ok {
-			reason, failed = why, true
-
-			continue
-		}
-
-		var status interface{ HTTPStatus() int }
-		if !errors.As(each, &status) {
-			continue
-		}
-
-		if code := status.HTTPStatus(); code != http.StatusNotFound && code != http.StatusMethodNotAllowed {
-			return "", false
-		}
-	}
-
-	return reason, failed
+	return status.HTTPStatus()
 }
 
-// branches returns the errors err joins or wraps side by side, however deep, or
-// err alone if it holds only one.
-func branches(err error) []error {
+// statusFailure is why a server whose status err carries failed a request, or
+// nothing when none did.
+func statusFailure(err error) string {
+	var several interface{ Unwrap() []error }
+	if errors.As(err, &several) {
+		for _, each := range several.Unwrap() {
+			if reason := statusFailure(each); reason != "" {
+				return reason
+			}
+		}
+
+		return ""
+	}
+
+	switch code := httpStatus(err); {
+	case code >= http.StatusInternalServerError:
+		return "server error"
+	case code == http.StatusTooManyRequests:
+		return "rate limited"
+	case code == http.StatusRequestTimeout:
+		return "request timeout"
+	case code == http.StatusForbidden:
+		// The service declined to serve a request that carried no
+		// credential. SkipOnUpstreamFailure's doc comment says why 401
+		// is not here, and which 403 is our mistake all the same.
+		return "refused by the service"
+	default:
+		// No status, or a 4xx other than those above: we sent a bad request.
+		return ""
+	}
+}
+
+// refused reports whether a server refused a request err is about, which is a
+// verdict on that request whatever became of any other.
+func refused(err error) bool {
 	var several interface{ Unwrap() []error }
 	if !errors.As(err, &several) {
-		return []error{err}
+		return httpStatus(err) != 0 && statusFailure(err) == ""
 	}
 
-	var all []error
-	for _, each := range several.Unwrap() {
-		all = append(all, branches(each)...)
+	// Remote marks the errors of one request's hosts, which are otherwise held
+	// as errors.Join holds those of several requests.
+	if _, hosts := several.(interface{ OneRequest() }); hosts {
+		return refusedByHosts(several.Unwrap())
 	}
 
-	return all
+	return slices.ContainsFunc(several.Unwrap(), refused)
+}
+
+// refusedByHosts reports whether one request, which failed on each of hosts, was
+// refused: by a host with a verdict of its own, or by every host as one it does
+// not serve. While another host failed otherwise, that one might have served it.
+func refusedByHosts(hosts []error) bool {
+	byAll := true
+
+	for _, host := range hosts {
+		if !refused(host) {
+			byAll = false
+
+			continue
+		}
+
+		if code := httpStatus(host); code != http.StatusNotFound && code != http.StatusMethodNotAllowed {
+			return true
+		}
+	}
+
+	return byAll
 }

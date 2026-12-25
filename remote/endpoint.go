@@ -397,6 +397,10 @@ type Endpoint struct {
 	// there, as for a TAP sync endpoint, never for one where it means "no such
 	// object".
 	//
+	// When no host serves a request, or a mirror refuses it, the error holds
+	// what each host asked said. errors.Is asks every one of them, while
+	// errors.As finds a single one's status: the refusal, or else the first.
+	//
 	// A mirror is asked with the endpoint's timeout, retries and pacing but
 	// no Authorization header, so a token a caller set for the endpoint
 	// (TokenEnv) never reaches another operator's host.
