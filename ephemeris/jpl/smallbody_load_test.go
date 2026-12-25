@@ -1,9 +1,18 @@
 package jpl
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/TuSKan/astrogo/ephemeris/core"
+	"github.com/TuSKan/astrogo/ephemeris/jpl/spk"
+	"github.com/TuSKan/astrogo/epoch"
+	"github.com/TuSKan/astrogo/internal/remotetest"
+	"github.com/TuSKan/astrogo/internal/testutil"
+	"github.com/TuSKan/astrogo/remote"
+	"github.com/TuSKan/astrogo/unit"
 )
 
 // TestLoadSmallBodyKernelsRefusesAnEmptyMatch covers the defect this rule
@@ -32,5 +41,92 @@ func TestLoadSmallBodyKernelsNamesTheDesignation(t *testing.T) {
 
 	if !strings.Contains(err.Error(), "totally-not-a-body-xyz") {
 		t.Errorf("error does not name the designation tried: %v", err)
+	}
+}
+
+// closedKernel is a kernel in memory that counts its closing.
+type closedKernel struct {
+	*bytes.Reader
+
+	n *int
+}
+
+func (k closedKernel) Close() error {
+	*k.n++
+
+	return nil
+}
+
+// TestLoadSmallBodyKernelsClosesWhatItDoesNotAdd: a kernel in another frame is
+// refused, and neither it nor the one after it is anybody's to close any more.
+func TestLoadSmallBodyKernelsClosesWhatItDoesNotAdd(t *testing.T) {
+	kernel := testutil.SegmentKernel(20000433, 10, 17) // in ECLIPJ2000
+
+	const kernels = 2
+
+	var closed int
+
+	readers := make([]*spk.Reader, 0, kernels)
+
+	for range kernels {
+		r, err := spk.NewReader(closedKernel{bytes.NewReader(kernel), &closed})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		readers = append(readers, r)
+	}
+
+	p := &Provider{kernel: "433"}
+	if err := p.loadSmallBodyKernels(readers); !errors.Is(err, ErrUnsupportedFrame) {
+		t.Fatalf("loadSmallBodyKernels = %v, want ErrUnsupportedFrame", err)
+	}
+
+	if closed != len(readers) {
+		t.Errorf("%d of %d kernels were closed", closed, len(readers))
+	}
+}
+
+// TestNewProviderClosesWhatItOpened: a small body is refused after the planetary
+// kernel is open, and the caller has no provider to close. A search that skips a
+// hundred bodies would hold that kernel open a hundred times.
+func TestNewProviderClosesWhatItOpened(t *testing.T) {
+	t.Cleanup(remote.Capture(remote.NAIFSPK).Restore)
+	remotetest.RefuseDownloads(t, remote.JPLHorizonsSPK)
+	remote.SetDataDir(testutil.FileURL(t, t.TempDir()))
+
+	// The planetary kernel is one made here, so the test needs no network.
+	naif := testutil.FileURL(t, t.TempDir())
+
+	source, err := remote.OpenFS(t.Context(), naif)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := remote.WriteFile(t.Context(), source, "planets/de440s.bsp", bytes.NewReader(testutil.SegmentKernel(3, 0, 1))); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := remote.SetURL(remote.NAIFSPK, naif); err != nil {
+		t.Fatal(err)
+	}
+
+	var opened *Provider
+
+	start := epoch.FromJD(2461309.4, epoch.TDB)
+
+	_, err = NewProvider(t.Context(), core.SmallBody, "no such body",
+		WithTimeInterval(start, start.Add(unit.Days(1))), func(p *Provider) { opened = p })
+	if !errors.Is(err, remote.ErrDownloadDenied) {
+		t.Fatalf("NewProvider = %v, want ErrDownloadDenied", err)
+	}
+
+	if len(opened.Kernels) != 1 {
+		t.Fatalf("%d kernels were opened, want the planetary one", len(opened.Kernels))
+	}
+
+	// A file can be closed once.
+	if err := opened.Kernels[0].Reader.Close(); err == nil {
+		t.Error("the planetary kernel was still open")
 	}
 }

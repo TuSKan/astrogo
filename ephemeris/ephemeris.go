@@ -240,7 +240,9 @@ type config struct {
 	ExtraKernels []string
 }
 
-// WithTimeInterval restricts the ephemeris coverage window (for small-body SPK).
+// WithTimeInterval is the interval a small body's kernel has to cover, and what
+// JPL Horizons is asked for when no cached kernel covers it. Planet and moon
+// kernels come whole, so it says nothing to them.
 func WithTimeInterval(start, end epoch.Time) Option {
 	return func(c *config) { c.Start = start; c.End = end }
 }

@@ -22,8 +22,8 @@ func placed(id string, kind resolve.Kind, ra, dec, mag float64, memberOf ...stri
 	return placedObject{
 		pos: pos,
 		vo: VisibleObject{
-			Target:      resolve.Target{ID: id, Name: id, Kind: kind, Coord: pos, HasCoord: true, MemberOf: memberOf},
-			ApparentMag: mag,
+			Target:  resolve.Target{ID: id, Name: id, Kind: kind, Coord: pos, HasCoord: true, MemberOf: memberOf},
+			Windows: []VisibleWindow{{ApparentMag: mag}},
 		},
 	}
 }
@@ -85,8 +85,8 @@ func TestAStarSystemIsOneRowAtItsOwnMagnitude(t *testing.T) {
 	}
 
 	row := rows[0]
-	if row.Target.ID != "* alf Cen" || row.ApparentMag != -0.1 {
-		t.Errorf("row is %q at %v, want the system's record at its own V -0.1", row.Target.ID, row.ApparentMag)
+	if row.Target.ID != "* alf Cen" || bestMag(row) != -0.1 {
+		t.Errorf("row is %q at %v, want the system's record at its own V -0.1", row.Target.ID, bestMag(row))
 	}
 
 	if want := []string{"* alf Cen", "* alf Cen A", "* alf Cen B"}; !slices.Equal(memberIDs(row), want) {
@@ -117,8 +117,8 @@ func TestDistinctStarsCombineTheirLight(t *testing.T) {
 		t.Errorf("row is %q, want the brighter star's", row.Target.ID)
 	}
 
-	if math.Abs(row.ApparentMag-0.667096) > 1e-6 {
-		t.Errorf("combined magnitude = %.6f, want 0.667096", row.ApparentMag)
+	if math.Abs(bestMag(row)-0.667096) > 1e-6 {
+		t.Errorf("combined magnitude = %.6f, want 0.667096", bestMag(row))
 	}
 
 	if want := []string{"* alf01 Cru", "* alf02 Cru"}; !slices.Equal(memberIDs(row), want) {
@@ -142,8 +142,8 @@ func TestEqualStarsAreBrighterByTheLogOfTheirCount(t *testing.T) {
 			t.Fatalf("%d stars 5\" apart in a line: got %d rows, want one", n, len(rows))
 		}
 
-		if want := 3 - 2.5*math.Log10(float64(n)); math.Abs(rows[0].ApparentMag-want) > 1e-9 {
-			t.Errorf("%d stars of magnitude 3: combined %.9f, want %.9f", n, rows[0].ApparentMag, want)
+		if want := 3 - 2.5*math.Log10(float64(n)); math.Abs(bestMag(rows[0])-want) > 1e-9 {
+			t.Errorf("%d stars of magnitude 3: combined %.9f, want %.9f", n, bestMag(rows[0]), want)
 		}
 	}
 }
@@ -178,16 +178,16 @@ func TestATelescopeSplitsTheSystem(t *testing.T) {
 	}
 
 	a := rowByID(t, rows, "* alf Cen A")
-	if a.ApparentMag != 0.01 {
-		t.Errorf("A's row is at %v, want A's own 0.01: the system's light is A's and B's", a.ApparentMag)
+	if bestMag(a) != 0.01 {
+		t.Errorf("A's row is at %v, want A's own 0.01: the system's light is A's and B's", bestMag(a))
 	}
 
 	if want := []string{"* alf Cen", "* alf Cen A"}; !slices.Equal(memberIDs(a), want) {
 		t.Errorf("A's members = %q, want %q", memberIDs(a), want)
 	}
 
-	if b := rowByID(t, rows, "* alf Cen B"); b.ApparentMag != 1.33 || b.Members != nil {
-		t.Errorf("B's row is at %v with members %q, want 1.33 alone", b.ApparentMag, memberIDs(b))
+	if b := rowByID(t, rows, "* alf Cen B"); bestMag(b) != 1.33 || b.Members != nil {
+		t.Errorf("B's row is at %v with members %q, want 1.33 alone", bestMag(b), memberIDs(b))
 	}
 }
 
@@ -204,8 +204,8 @@ func TestASystemWithEveryComponentResolvedJoinsItsBrightestComponent(t *testing.
 	}
 
 	a := rowByID(t, rows, "* alf Cen A")
-	if a.ApparentMag != 0.01 {
-		t.Errorf("A's row is at %v, want A's own 0.01", a.ApparentMag)
+	if bestMag(a) != 0.01 {
+		t.Errorf("A's row is at %v, want A's own 0.01", bestMag(a))
 	}
 
 	if want := []string{"* alf Cen", "* alf Cen A"}; !slices.Equal(memberIDs(a), want) {
@@ -288,8 +288,8 @@ func TestAParentIsFoundUnderAnyOfItsIdentifiers(t *testing.T) {
 	objs[2].vo.Target.MemberOf = []string{"*  alf  Cen"}
 
 	rows := observingGroups(objs, eyeResolution)
-	if len(rows) != 1 || rows[0].ApparentMag != -0.1 {
-		t.Errorf("got %d rows, the first at %v; want the system's alone at -0.1", len(rows), rows[0].ApparentMag)
+	if len(rows) != 1 || bestMag(rows[0]) != -0.1 {
+		t.Errorf("got %d rows, the first at %v; want the system's alone at -0.1", len(rows), bestMag(rows[0]))
 	}
 }
 
@@ -310,8 +310,8 @@ func TestAClusterIsNoStarsParent(t *testing.T) {
 		t.Fatalf("got %d rows, want the stars' group and the cluster", len(rows))
 	}
 
-	if g := rowByID(t, rows, "* 17 Tau"); math.Abs(g.ApparentMag-(3.7-2.5*math.Log10(2))) > 1e-9 {
-		t.Errorf("the two stars' row is at %v, want both counted", g.ApparentMag)
+	if g := rowByID(t, rows, "* 17 Tau"); math.Abs(bestMag(g)-(3.7-2.5*math.Log10(2))) > 1e-9 {
+		t.Errorf("the two stars' row is at %v, want both counted", bestMag(g))
 	}
 }
 
@@ -333,9 +333,9 @@ func TestGroupsDoNotDependOnOrder(t *testing.T) {
 
 	for _, w := range want {
 		g := rowByID(t, got, w.Target.ID)
-		if g.ApparentMag != w.ApparentMag || !slices.Equal(memberIDs(g), memberIDs(w)) {
+		if bestMag(g) != bestMag(w) || !slices.Equal(memberIDs(g), memberIDs(w)) {
 			t.Errorf("reversed, %q is at %v with %q; want %v with %q",
-				w.Target.ID, g.ApparentMag, memberIDs(g), w.ApparentMag, memberIDs(w))
+				w.Target.ID, bestMag(g), memberIDs(g), bestMag(w), memberIDs(w))
 		}
 	}
 }

@@ -76,7 +76,7 @@ func TestVerifyRequestedBodyLoadedAcceptsACometSPKID(t *testing.T) {
 // TestVerifyRequestedBodyLoadedStillCatchesTheSubstitution is the half that
 // must not be lost to the fix.
 //
-// Asking Horizons for "1" returns comet 1000036 rather than 1 Ceres, and
+// Horizons' answer to "DES=1;" is comet 1000036 rather than 1 Ceres, and
 // catching that is the whole reason this check exists.
 func TestVerifyRequestedBodyLoadedStillCatchesTheSubstitution(t *testing.T) {
 	t.Parallel()

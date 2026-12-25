@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/TuSKan/astrogo/angle"
 	"github.com/TuSKan/astrogo/coord"
+	eph "github.com/TuSKan/astrogo/ephemeris"
 	"github.com/TuSKan/astrogo/epoch"
 	"github.com/TuSKan/astrogo/logging"
 	"github.com/TuSKan/astrogo/unit"
@@ -29,10 +31,6 @@ var errPositionUnavailable = errors.New("predicate_errors_test: position could n
 
 // unreachableTarget is an Observable whose position lookup always fails — a
 // target whose ephemeris provider is down.
-//
-// evaluateCandidate builds its own constraint (Altitude) internally rather
-// than taking the caller's, so failingConstraint cannot reach it; failing at
-// the Observable is the way in, and is the more realistic failure anyway.
 type unreachableTarget struct{}
 
 func (unreachableTarget) Name() string { return "Unreachable" }
@@ -44,6 +42,12 @@ func (unreachableTarget) Position(_ epoch.Time) (coord.ICRS, error) {
 func (unreachableTarget) GetDetails(_ *coord.Context, _ DetailOverrides) (*TargetDetails, error) {
 	return nil, errPositionUnavailable
 }
+
+// brightUnreachableTarget is one with a magnitude. A search looks for no other
+// kind: without a magnitude there is nothing to list, wherever it is.
+type brightUnreachableTarget struct{ unreachableTarget }
+
+func (brightUnreachableTarget) StaticMagnitude() (float64, bool) { return 1, true }
 
 // predicateSite builds the site these tests share.
 func predicateSite(t *testing.T) *Site {
@@ -156,7 +160,7 @@ func TestFindReportsAConstraintThatCannotBeEvaluated(t *testing.T) {
 // TestObservableWindowsReportsAFailureDuringRefinement covers the subtler half.
 //
 // ObservableWindows already propagated the error from its sampling loop. The
-// closure handed to refineBisect did not — so a check that failed *during*
+// closure handed to the bisection did not — so a check that failed *during*
 // bisection did not drop the window, it moved the refined boundary, and the
 // caller got a rise or set time that was quietly wrong rather than absent.
 func TestObservableWindowsReportsAFailureDuringRefinement(t *testing.T) {
@@ -199,32 +203,40 @@ func TestVisibleTonightReportsWhyACandidateWasSkipped(t *testing.T) {
 
 	logging.Set(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
 
-	site := predicateSite(t)
 	start := fixedEpoch()
 
 	// A candidate whose position cannot be computed — the shape of a target
 	// backed by an ephemeris provider that could not be reached. The step is
 	// a legal one (ObservableWindows rejects anything over 15m outright), so
 	// the only thing that can fail here is the lookup itself.
-	cfg := visibleTonightConfig{step: unit.Minutes(10), minAltitude: angle.Deg(10)}
+	site := predicateSite(t)
+	w := Window{Start: start, End: start.Add(unit.Hours(2))}
+	cfg := visibleConfig{step: unit.Minutes(10), minAltitude: angle.Deg(10)}
 
-	_, ok, why := evaluateCandidate(
-		t.Context(),
-		visibleCandidate{obj: unreachableTarget{}},
-		start, start.Add(unit.Hours(2)), site, nil, 6.0, cfg,
-	)
-	if ok {
-		t.Fatal("precondition: this candidate should not evaluate cleanly")
+	search, err := newVisibleSearch(site, w, eph.Default(), 6, cfg)
+	if err != nil {
+		t.Fatalf("newVisibleSearch: %v", err)
 	}
 
-	if !errors.Is(why, errPositionUnavailable) {
-		t.Errorf("evaluateCandidate returned reason %v, want it to wrap the lookup's error.\n"+
+	var dropped skips
+
+	// Several of them: the caller is told how many, in one line.
+	candidates := slices.Repeat([]visibleCandidate{{obj: brightUnreachableTarget{}}}, 3)
+	if visible := search.run(t.Context(), candidates, &dropped); len(visible) != 0 {
+		t.Fatal("precondition: these candidates should not evaluate cleanly")
+	}
+
+	if why := dropped.err(); !errors.Is(why, errPositionUnavailable) {
+		t.Errorf("the search recorded %v, want it to wrap the lookup's error.\n"+
 			"  Without it the caller cannot tell an unreachable provider from a target that is simply not up.", why)
 	}
 
+	logSearch(t.Context(), site, 0, len(candidates), nil, &dropped)
+
 	out := buf.String()
-	if !strings.Contains(out, "candidate skipped") {
-		t.Errorf("a skipped candidate produced no warning:\n%s\n"+
+	if strings.Count(out, "level=WARN") != 1 || !strings.Contains(out, "skipped=3") ||
+		!strings.Contains(out, "3 candidate: "+errPositionUnavailable.Error()) {
+		t.Errorf("want one warning giving the count and the reason, got:\n%s\n"+
 			"  The skip is deliberate, but a silent one leaves the caller a "+
 			"short list with no way to tell why.", out)
 	}

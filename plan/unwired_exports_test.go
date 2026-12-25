@@ -102,7 +102,7 @@ func TestEventAnyPhaseFindsAllFour(t *testing.T) {
 func TestWithStepSetsTheSamplingCadence(t *testing.T) {
 	t.Parallel()
 
-	var cfg visibleTonightConfig
+	var cfg visibleConfig
 
 	if cfg.step != 0 {
 		t.Fatalf("precondition: a zero config has step %v, want 0", cfg.step)
@@ -122,7 +122,7 @@ func TestWithStepSetsTheSamplingCadence(t *testing.T) {
 
 	// Applied after another option, both must survive — options are variadic
 	// and order must not matter.
-	cfg = visibleTonightConfig{}
+	cfg = visibleConfig{}
 	WithPlanetaryMoons()(&cfg)
 	WithStep(unit.Seconds(30))(&cfg)
 

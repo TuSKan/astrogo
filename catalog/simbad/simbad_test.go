@@ -513,8 +513,8 @@ func TestProviderInterface(t *testing.T) {
 	}
 
 	caps := p.Capabilities()
-	if len(caps) != 2 || caps[0] != resolve.CapObjectResolution || caps[1] != resolve.CapMagnitudeBrowse {
-		t.Errorf("expected CapObjectResolution and CapMagnitudeBrowse, got %v", caps)
+	if want := []resolve.Capability{resolve.CapObjectResolution, resolve.CapMagnitudeBrowse, resolve.CapFixedObjects}; !slices.Equal(caps, want) {
+		t.Errorf("Capabilities() = %v, want %v", caps, want)
 	}
 
 	// The error paths, against a server that refuses every query. This used

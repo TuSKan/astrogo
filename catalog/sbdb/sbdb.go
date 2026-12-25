@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/TuSKan/astrogo/angle"
 	"github.com/TuSKan/astrogo/catalog/resolve"
@@ -25,7 +29,28 @@ var ErrAPIError = errors.New("sbdb: API error")
 type Provider struct {
 	client *remote.Client
 	cache  resolve.Cache
+
+	// bulk holds what SBDB last said to each query of a dated search, which is
+	// the same whatever the date is, and keep is for how long.
+	bulkMu sync.Mutex
+	bulk   map[string]bulkAnswer
+	keep   time.Duration
 }
+
+// bulkAnswer is what SBDB said to a bulk query, and when.
+type bulkAnswer struct {
+	at   time.Time
+	resp *sbdbQueryResponse
+}
+
+// bulkKept is how long an answer stands for the next one. It is there for one
+// search over many dates. SBDB adds comets and revises orbits every day, and a
+// provider can live for months.
+const bulkKept = time.Hour
+
+// bulkMost is how many answers a provider holds: the asteroids' and the comets'
+// for four magnitude limits, asked of the same nights in turn.
+const bulkMost = 8
 
 // New creates a new SBDB catalog provider.
 func New() *Provider {
@@ -34,6 +59,8 @@ func New() *Provider {
 	return &Provider{
 		client: client,
 		cache:  resolve.NewMapCache(),
+		bulk:   map[string]bulkAnswer{},
+		keep:   bulkKept,
 	}
 }
 
@@ -439,19 +466,27 @@ func cellString(v any) string {
 // capped separately, so up to 100 candidates total). Without a req.Limit, a
 // kind with more candidates than that gives its 50 brightest followed by an
 // error wrapping [resolve.ErrTruncated], never a short list that looks
-// complete, and only a complete list is cached. queryBright sorts
-// server-side by H/M1 ascending, among the objects that could reach the
-// bound, before this cap is applied, so the candidates kept are the lowest-H
-// of those. Sorted without the bound, the lowest-H asteroids would be
-// trans-Neptunian, and Juno, Hebe and Iris would be cut at every bound.
+// complete.
+//
+// Without req.At a complete list is cached for as long as p lives, and a cut one
+// is not. With it no list is cached: SBDB's last answer to such a search serves
+// every date for an hour, since the date is applied here.
+//
+// queryBright sorts server-side by H/M1 ascending, among the objects that
+// could reach the bound, before this cap is applied, so the candidates kept
+// are the lowest-H of those. Sorted without the bound, the lowest-H asteroids
+// would be trans-Neptunian, and Juno, Hebe and Iris would be cut at every
+// bound.
 func (p *Provider) SearchBright(ctx context.Context, req resolve.BrightRequest) resolve.SeqIterator[resolve.Target] {
 	cacheKey := fmt.Sprintf("bright:%f:%d", req.MaxVMag, req.Limit)
-	if dated := !req.At.IsZero(); dated {
-		cacheKey += ":" + strconv.FormatFloat(req.At.TT().JD(), 'f', -1, 64)
-	}
 
-	if seq, ok := p.cache.Get(cacheKey); ok {
-		return seq
+	// The cache keeps a list for good, so one for a date is not put in it. It is
+	// made again from SBDB's last answers, each of which stands for bulkKept.
+	dated := !req.At.IsZero()
+	if !dated {
+		if seq, ok := p.cache.Get(cacheKey); ok {
+			return seq
+		}
 	}
 
 	limit := req.Limit
@@ -470,7 +505,7 @@ func (p *Provider) SearchBright(ctx context.Context, req resolve.BrightRequest) 
 	}
 
 	return func(yield func(resolve.Target, error) bool) {
-		asteroids, asteroidRows, err := p.queryBright(ctx, "a", "H", req.MaxVMag, epoch.Time{}, ask)
+		asteroids, asteroidRows, err := p.queryBright(ctx, "a", "H", req.MaxVMag, epoch.Time{}, ask, dated)
 		if err != nil {
 			yield(resolve.Target{}, err)
 			return
@@ -480,13 +515,13 @@ func (p *Provider) SearchBright(ctx context.Context, req resolve.BrightRequest) 
 		// which SBDB cannot select, so it is asked for every comet the
 		// undated bound admits and the date is applied to each row here. It
 		// holds about two thousand comets with a total magnitude, so that is
-		// one answer of a few hundred kilobytes.
+		// one answer of a few hundred kilobytes, kept for the next date.
 		cometAsk := ask
-		if !req.At.IsZero() {
+		if dated {
 			cometAsk = datedCometRows
 		}
 
-		comets, cometRows, err := p.queryBright(ctx, "c", "M1", req.MaxVMag, req.At, cometAsk)
+		comets, cometRows, err := p.queryBright(ctx, "c", "M1", req.MaxVMag, req.At, cometAsk, dated)
 		if err != nil {
 			yield(resolve.Target{}, err)
 			return
@@ -504,7 +539,7 @@ func (p *Provider) SearchBright(ctx context.Context, req resolve.BrightRequest) 
 		}
 
 		cometsCut := cometRows > limit
-		if !req.At.IsZero() {
+		if dated {
 			cometsCut = cometRows >= datedCometRows || (req.Limit <= 0 && len(comets) > limit)
 		}
 
@@ -519,7 +554,7 @@ func (p *Provider) SearchBright(ctx context.Context, req resolve.BrightRequest) 
 		targets = append(targets, asteroids...)
 		targets = append(targets, comets...)
 
-		if len(cut) == 0 {
+		if len(cut) == 0 && !dated {
 			if err := p.cache.Set(cacheKey, targets); err != nil {
 				yield(resolve.Target{}, err)
 				return
@@ -632,7 +667,7 @@ func (p *Provider) lookup(ctx context.Context, key, value string) (lookupPayload
 //
 // A nonzero at bounds each comet by where its orbit has it around that date
 // rather than by its perihelion alone; see sunDistanceAround.
-func (p *Provider) queryBright(ctx context.Context, sbKind, magField string, maxVMag float64, at epoch.Time, limit int) ([]resolve.Target, int, error) {
+func (p *Provider) queryBright(ctx context.Context, sbKind, magField string, maxVMag float64, at epoch.Time, limit int, keep bool) ([]resolve.Target, int, error) {
 	fields := "full_name,spkid,H,G,class" + elementFields
 	if magField == "M1" {
 		fields = "full_name,spkid,M1,K1,class" + elementFields
@@ -650,25 +685,14 @@ func (p *Provider) queryBright(ctx context.Context, sbKind, magField string, max
 	// ResolveObject's own full-prec comment for what rounding costs.
 	params.Set("full-prec", "true")
 
-	var resp sbdbQueryResponse
-	if err := p.client.GetJSON(ctx, remote.JPLSBDBQuery, "", params, &resp); err != nil {
+	resp, err := p.askBulk(ctx, params, keep)
+	if err != nil {
 		return nil, 0, fmt.Errorf("sbdb: bulk query (sb-kind=%s): %w", sbKind, err)
 	}
 
 	col := make(map[string]int, len(resp.Fields))
 	for i, name := range resp.Fields {
 		col[name] = i
-	}
-
-	// An answer without the columns that say which body a row is cannot be
-	// the answer to this query, which asked for both. Read anyway, a missing
-	// column's index defaulted to 0 and every row took its name and SPK ID
-	// from whatever column came first (#1058).
-	for _, name := range []string{"spkid", "full_name"} {
-		if _, ok := col[name]; !ok {
-			return nil, 0, fmt.Errorf("%w: bulk query (sb-kind=%s) answered without a %s column",
-				ErrAPIError, sbKind, name)
-		}
 	}
 
 	// cell is a row's value in the named column, or "" when the answer has
@@ -804,6 +828,69 @@ func (p *Provider) queryBright(ctx context.Context, sbKind, magField string, max
 	}
 
 	return targets, len(resp.Data), nil
+}
+
+// askBulk sends one query to SBDB. With keep it answers from what SBDB said to
+// the same query within the last p.keep, and otherwise remembers what it says
+// now. The answer is shared, and only read.
+func (p *Provider) askBulk(ctx context.Context, params url.Values, keep bool) (*sbdbQueryResponse, error) {
+	query := params.Encode()
+
+	if keep {
+		p.bulkMu.Lock()
+		last, ok := p.bulk[query]
+		p.bulkMu.Unlock()
+
+		if ok && time.Since(last.at) < p.keep {
+			return last.resp, nil
+		}
+	}
+
+	resp := new(sbdbQueryResponse)
+	if err := p.client.GetJSON(ctx, remote.JPLSBDBQuery, "", params, resp); err != nil {
+		return nil, err //nolint:wrapcheck // the caller says which query it was
+	}
+
+	// An answer without the columns that say which body a row is cannot be
+	// the answer to this query, which asked for both. Read anyway, a missing
+	// column's index defaulted to 0 and every row took its name and SPK ID
+	// from whatever column came first (#1058). Kept, it would be the answer to
+	// every search for as long as an answer stands.
+	for _, name := range []string{"spkid", "full_name"} {
+		if !slices.Contains(resp.Fields, name) {
+			return nil, fmt.Errorf("%w: answered without a %s column", ErrAPIError, name)
+		}
+	}
+
+	if keep {
+		p.remember(query, resp)
+	}
+
+	return resp, nil
+}
+
+// remember keeps resp as the answer to query. It drops those too old to be given
+// again and then, for as long as there would be more than bulkMost, the oldest.
+func (p *Provider) remember(query string, resp *sbdbQueryResponse) {
+	p.bulkMu.Lock()
+	defer p.bulkMu.Unlock()
+
+	delete(p.bulk, query)
+	maps.DeleteFunc(p.bulk, func(_ string, a bulkAnswer) bool { return time.Since(a.at) >= p.keep })
+
+	for len(p.bulk) >= bulkMost {
+		oldest, at := "", time.Time{}
+
+		for q, a := range p.bulk {
+			if oldest == "" || a.at.Before(at) {
+				oldest, at = q, a.at
+			}
+		}
+
+		delete(p.bulk, oldest)
+	}
+
+	p.bulk[query] = bulkAnswer{at: time.Now(), resp: resp}
 }
 
 // earthAphelionAU is the farthest the Earth gets from the Sun, (1 + e)·a

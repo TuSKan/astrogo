@@ -9,13 +9,16 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/TuSKan/astrogo/internal/testutil"
 	"github.com/TuSKan/astrogo/remote/file"
@@ -123,6 +126,43 @@ func serve(t *testing.T, s *objectServer) fs.FS {
 	}
 
 	return fsys
+}
+
+// TestHTTPOutlivesTheDefaultConnections: closing net/http's default
+// connections, as every httptest server that closes does, takes no answer from
+// a request here. The trace closes them where net/http has put the connection
+// back and not yet handed over the answer, as happened once in CI.
+func TestHTTPOutlivesTheDefaultConnections(t *testing.T) {
+	t.Parallel()
+
+	fsys := serve(t, &objectServer{allowHEAD: true, sendLength: true})
+	returned := make(chan struct{})
+
+	var closed atomic.Bool
+
+	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{PutIdleConn: func(error) {
+		closed.Store(true)
+		http.DefaultClient.CloseIdleConnections()
+
+		// A request that lost its answer returns now. One that did not waits
+		// for this function.
+		select {
+		case <-returned:
+		case <-time.After(100 * time.Millisecond):
+		}
+	}})
+
+	_, err := fs.Stat(file.WithContext(ctx, fsys), "de440s.bsp")
+
+	close(returned)
+
+	if err != nil {
+		t.Errorf("Stat = %v, want the answer the server gave", err)
+	}
+
+	if !closed.Load() {
+		t.Error("the connection was never put back, so nothing was closed")
+	}
 }
 
 // TestHTTPReadsWholeAndRanged covers the two ways an object is read, and that

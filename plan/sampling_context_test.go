@@ -172,7 +172,7 @@ func TestTransitEstimateThroughTheContextCache(t *testing.T) {
 				t.Fatalf("%s: TransitEstimate: %v", c.name, err)
 			}
 
-			wantT, wantAlt, err := transitEstimate(c.obj, c.site, fullContexts(t, c.site), day, day.Add(unit.Days(1)))
+			wantT, wantAlt, err := transitEstimate(neverEnds, c.obj, c.site, fullContexts(t, c.site), day, day.Add(unit.Days(1)))
 			if err != nil {
 				t.Fatalf("%s: reference: %v", c.name, err)
 			}

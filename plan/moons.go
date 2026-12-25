@@ -3,12 +3,13 @@ package plan
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	eph "github.com/TuSKan/astrogo/ephemeris"
 	"github.com/TuSKan/astrogo/internal/parallel"
 
 	"github.com/TuSKan/astrogo/catalog/resolve"
-	"github.com/TuSKan/astrogo/epoch"
 )
 
 // PlanetaryMoon is a natural satellite of a planet other than Earth,
@@ -135,48 +136,74 @@ var moonSpecs = map[string]moonSpec{
 	"charon": {name: "Charon", kernel: "plu060", parent: eph.Pluto, naifID: 901, h: 1.0},
 }
 
-// gatherPlanetaryMoons builds every moon in planetaryMoons, filtered by
-// apparent magnitude at the night's midpoint like every other Solar System
-// candidate (gatherSolarSystemCandidates). Moons sharing one SPK kernel
-// (e.g. Saturn's eight) share one fetched eph.Provider, opened once per
-// distinct kernel rather than once per moon — kernels this large are worth
-// not fetching eight times over. Distinct kernels are fetched concurrently.
-//
-// The opened providers are returned separately rather than through
-// visibleCandidate.closer: several candidates can share one of these
-// providers, and VisibleTonight's per-candidate evaluation runs
-// concurrently, so closing a shared provider the moment just one of its
-// moons finishes evaluating would break the others still using it. The
-// caller must Close every returned provider once ALL candidates (not just
-// these) have finished evaluating.
-func gatherPlanetaryMoons(ctx context.Context, at epoch.Time, magLimit float64, dropped *skips) ([]visibleCandidate, []eph.Provider) {
+// moonCandidate names a planetary moon worth looking for and the kernel that
+// places it. It holds no provider, so it outlives the kernel it was found with.
+type moonCandidate struct {
+	kernel string
+	target resolve.Target
+}
+
+// gatherPlanetaryMoons finds every moon in moonSpecs that passes s, like every
+// other Solar System candidate (gatherSolarSystemCandidates). Moons sharing one SPK kernel (e.g. Saturn's
+// eight) are read from it together, so it is opened once, and each is closed
+// again before this returns. Distinct kernels are fetched concurrently.
+func gatherPlanetaryMoons(ctx context.Context, s screen, dropped *skips) []moonCandidate {
 	byKernel := make(map[string][]moonSpec)
 
-	var kernels []string
-
-	for _, m := range moonSpecs {
-		if _, ok := byKernel[m.kernel]; !ok {
-			kernels = append(kernels, m.kernel)
-		}
-
+	for _, name := range slices.Sorted(maps.Keys(moonSpecs)) {
+		m := moonSpecs[name]
 		byKernel[m.kernel] = append(byKernel[m.kernel], m)
 	}
 
 	// parallel.Map's own error return is never non-nil here: a failed
-	// kernel fetch yields a nil provider (kept in the slice, filtered
-	// below) rather than a hard error, matching gatherCandidates' own
-	// skip-on-fetch-failure convention -- this kernel's moons are simply
-	// unavailable tonight, not fatal to the others. The reason is not
-	// dropped, though: it goes to the caller's collector, so a night
-	// missing all eight Saturnian moons says why. It cannot travel as
-	// parallel.Map's error, which is errgroup's -- first one wins, rest
-	// canceled -- exactly the wrong shape for a per-item skip.
+	// kernel fetch is a recorded skip rather than a hard error, matching
+	// gatherCandidates' own skip-on-fetch-failure convention -- this
+	// kernel's moons are simply unavailable, not fatal to the others. The
+	// reason goes to the caller's collector, so a night missing all eight
+	// Saturnian moons says why. It cannot travel as parallel.Map's error,
+	// which is errgroup's -- first one wins, rest canceled -- exactly the
+	// wrong shape for a per-item skip.
+	found, _ := parallel.Map(slices.Sorted(maps.Keys(byKernel)), 0, func(_ int, kernel string) ([]moonCandidate, error) {
+		p, err := eph.NewProvider(ctx, eph.Moons, kernel)
+		if err != nil {
+			dropped.add("moon kernel", kernel, err)
+
+			return nil, nil
+		}
+
+		defer func() { _ = p.Close() }()
+
+		return moonCandidates(p, byKernel[kernel], s, dropped), nil
+	})
+
+	return slices.Concat(found...)
+}
+
+// openMoons opens the kernels the moons need, each once however many of them
+// share it, and returns the moons ready to evaluate.
+//
+// The opened providers are returned separately rather than through
+// visibleCandidate.closer: several candidates can share one of these
+// providers, and VisibleDuring's per-candidate evaluation runs
+// concurrently, so closing a shared provider the moment just one of its
+// moons finishes evaluating would break the others still using it. The
+// caller must Close every returned provider once ALL candidates (not just
+// these) have finished evaluating.
+func openMoons(ctx context.Context, moons []moonCandidate, dropped *skips) ([]visibleCandidate, []eph.Provider) {
+	var kernels []string
+
+	for _, m := range moons {
+		if !slices.Contains(kernels, m.kernel) {
+			kernels = append(kernels, m.kernel)
+		}
+	}
+
 	providers, _ := parallel.Map(kernels, 0, func(_ int, kernel string) (eph.Provider, error) {
 		p, err := eph.NewProvider(ctx, eph.Moons, kernel)
 		if err != nil {
 			dropped.add("moon kernel", kernel, err)
 
-			return nil, nil //nolint:nilnil // see comment above: a failed kernel fetch is a recorded skip, not an error
+			return nil, nil //nolint:nilnil // a failed kernel fetch is a recorded skip, as in gatherPlanetaryMoons
 		}
 
 		return p, nil
@@ -184,27 +211,31 @@ func gatherPlanetaryMoons(ctx context.Context, at epoch.Time, magLimit float64, 
 
 	var candidates []visibleCandidate
 
-	var opened []eph.Provider
-
-	for i, p := range providers {
+	for _, m := range moons {
+		p := providers[slices.Index(kernels, m.kernel)]
 		if p == nil {
 			continue
 		}
 
-		opened = append(opened, p)
+		moon, err := NewPlanetaryMoon(m.target.Name, p)
+		if err != nil {
+			dropped.add("planetary moon", m.target.Name, err)
 
-		candidates = append(candidates, moonCandidates(p, byKernel[kernels[i]], at, magLimit, dropped)...)
+			continue
+		}
+
+		candidates = append(candidates, visibleCandidate{obj: moon, target: m.target})
 	}
 
-	return candidates, opened
+	return candidates, slices.DeleteFunc(providers, func(p eph.Provider) bool { return p == nil })
 }
 
 // moonCandidates evaluates the moons one kernel's provider covers: each one
-// brighter than magLimit at the instant at is a candidate, and each one whose
-// magnitude cannot be computed is recorded in dropped rather than left out as
-// though it were too faint (#407).
-func moonCandidates(p eph.Provider, specs []moonSpec, at epoch.Time, magLimit float64, dropped *skips) []visibleCandidate {
-	var out []visibleCandidate
+// that passes s is a candidate, and each one whose magnitude cannot be computed
+// is recorded in dropped rather than left out as though it were too faint
+// (#407).
+func moonCandidates(p eph.Provider, specs []moonSpec, s screen, dropped *skips) []moonCandidate {
+	var out []moonCandidate
 
 	for _, m := range specs {
 		moon, err := NewPlanetaryMoon(m.name, p)
@@ -216,12 +247,12 @@ func moonCandidates(p eph.Provider, specs []moonSpec, at epoch.Time, magLimit fl
 			continue
 		}
 
-		mag, err := moon.ApparentMagnitude(at)
+		bright, err := s.passes(moon)
 		dropped.add("planetary moon", m.name, err)
 
-		if err == nil && mag < magLimit {
-			out = append(out, visibleCandidate{
-				obj:    moon,
+		if bright {
+			out = append(out, moonCandidate{
+				kernel: m.kernel,
 				target: resolve.Target{Name: m.name, Kind: resolve.KindPlanetaryMoon, Catalog: "ephemeris"},
 			})
 		}

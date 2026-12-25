@@ -2,7 +2,6 @@ package plan
 
 import (
 	"fmt"
-	"time"
 
 	"github.com/TuSKan/astrogo/angle"
 	"github.com/TuSKan/astrogo/coord"
@@ -69,24 +68,26 @@ func refineVisibility(
 	return refined
 }
 
-// refineBisect uses binary search to locate the precise time when a boolean
-// state transition occurs within [a, b].
+// middle is the instant halfway from a to b.
+func middle(a, b epoch.Time) epoch.Time { return a.Add(b.Sub(a) / 2) }
+
+// bisect narrows [a, b], at whose ends check gives aState and !aState, around the
+// instant where the state changes, and returns the last bracket, at whose ends
+// it still does. Twenty halvings bring a 5-minute bracket to about 0.3 ms.
 //
-// check(a) must return aState, and check(b) must return !aState.
-// After 20 bisections on a typical 5-minute bracket, precision is ~0.3 ms.
-//
-// This is used for constraint-based observability where the underlying
-// function may be discontinuous (unlike altitude, which is continuous
-// and uses Chandrupatla root-finding via refineVisibility).
-func refineBisect(a, b epoch.Time, aState bool, check func(epoch.Time) (bool, error)) (epoch.Time, error) {
+// It is for a check that may be discontinuous, as a constraint can be. An
+// altitude is continuous, and refineVisibility finds its root instead.
+func bisect(
+	a, b epoch.Time, aState bool, check func(epoch.Time) (bool, error),
+) (before, after epoch.Time, err error) {
 	const maxBisect = 20
 
 	for range maxBisect {
-		mid := a.Add(b.Sub(a) / 2)
+		mid := middle(a, b)
 
 		state, err := check(mid)
 		if err != nil {
-			return epoch.Time{}, err
+			return epoch.Time{}, epoch.Time{}, err
 		}
 
 		if state == aState {
@@ -96,7 +97,7 @@ func refineBisect(a, b epoch.Time, aState bool, check func(epoch.Time) (bool, er
 		}
 	}
 
-	return a.Add(b.Sub(a) / 2), nil
+	return a, b, nil
 }
 
 // ── Visibility Finders ───────────────────────────────────────────────────────
@@ -250,79 +251,19 @@ func TransitEstimate(obj coord.Object, site *Site, w Window) (epoch.Time, angle.
 		return epoch.Time{}, angle.Deg(0), err
 	}
 
-	return transitEstimate(obj, site, ctxAt, start, end)
+	return transitEstimate(neverEnds, obj, site, ctxAt, start, end)
 }
 
-// transitEstimate is TransitEstimate with the Context for each scan sample and
-// solver iteration supplied by ctxAt, for the reason visibleIntervals gives.
-// The altitude it returns is still read through a full Context at the refined
-// instant, so the reported culmination carries no SetTime approximation.
-func transitEstimate(
-	obj coord.Object,
-	site *Site,
-	ctxAt func(epoch.Time) *coord.Context,
-	start, end epoch.Time,
-) (epoch.Time, angle.Angle, error) {
-	if err := checkInterval(start, end); err != nil {
-		return epoch.Time{}, angle.Deg(0), err
-	}
+// altitudeSample is how high an object stands at an instant, in degrees.
+type altitudeSample struct {
+	t   epoch.Time
+	alt float64
+}
 
-	coarseStep := unit.Minutes(10)
-
-	// Stage 1: coarse scan to locate the bracket [tLeft, tRight] around the peak.
-	type sample struct {
-		t   epoch.Time
-		alt float64
-	}
-
-	samples := make([]sample, 0, int(end.Sub(start)/coarseStep)+2)
-
-	sampleAt := func(t epoch.Time) error {
-		pos, err := obj.ICRS(t)
-		if err != nil {
-			return fmt.Errorf("visibility: transit ICRS: %w", err)
-		}
-
-		aa, err := observedAltAz(obj, t, ctxAt(t), pos)
-		if err != nil {
-			return err
-		}
-
-		samples = append(samples, sample{t, aa.Alt().Degrees()})
-
-		return nil
-	}
-
-	for t := start; !t.After(end); t = t.Add(coarseStep) {
-		if err := sampleAt(t); err != nil {
-			return epoch.Time{}, angle.Deg(0), err
-		}
-	}
-
-	// The window's end, whenever the steps did not land on it. Until #540 a
-	// window that was not a whole number of steps never evaluated it, so a
-	// target still rising at the end — the common case for a window that
-	// closes at dawn — was reported at the last step before, up to 10 min
-	// early and 2.3° low. A window shorter than one step sampled only start.
-	if samples[len(samples)-1].t.Before(end) {
-		if err := sampleAt(end); err != nil {
-			return epoch.Time{}, angle.Deg(0), err
-		}
-	}
-
-	// Find index of maximum.
-	maxIdx := 0
-	for i, s := range samples {
-		if s.alt > samples[maxIdx].alt {
-			maxIdx = i
-		}
-	}
-
-	// Stage 2: Brent's minimization on altitude within the surrounding bracket.
-	a := samples[max(0, maxIdx-1)].t
-	b := samples[min(len(samples)-1, maxIdx+1)].t
-
-	altAt := func(t epoch.Time) (float64, error) {
+// altitudeOf returns the altitude of obj as a function of time, in degrees, from
+// the site of the Contexts ctxAt supplies.
+func altitudeOf(obj coord.Object, ctxAt func(epoch.Time) *coord.Context) Evaluator {
+	return func(t epoch.Time) (float64, error) {
 		pos, err := obj.ICRS(t)
 		if err != nil {
 			return 0, fmt.Errorf("visibility: transit ICRS: %w", err)
@@ -335,13 +276,125 @@ func transitEstimate(
 
 		return aa.Alt().Degrees(), nil
 	}
+}
 
-	solver := DefaultSolver()
+// scanAltitude reads altAt every 10 minutes from start to end, and at end. It
+// stops once ended gives an error.
+func scanAltitude(ended func() error, altAt Evaluator, start, end epoch.Time) ([]altitudeSample, error) {
+	coarseStep := unit.Minutes(10)
+	samples := make([]altitudeSample, 0, int(end.Sub(start)/coarseStep)+2)
 
-	resTime, _, err := solver.FindExtremum(Evaluator(altAt), Window{Start: a, End: b}, true)
+	// The last sample is the window's end, whenever the steps do not land on it.
+	// Until #540 a window that was not a whole number of steps never evaluated
+	// it, so a target still rising at the end — the common case for a window that
+	// closes at dawn — was reported at the last step before, up to 10 min early
+	// and 2.3° low. A window shorter than one step sampled only start.
+	for t, more := start, true; more; t, more = nextSample(t, end, coarseStep) {
+		// Steps are added up, so the one that should land on end can fall short
+		// of it by their rounding. It is the same instant twice, as high the
+		// second time as the first, and the top just before it would be neither's.
+		if short := end.Sub(t); t.After(start) && short > 0 && short < edgeMargin {
+			continue
+		}
+
+		if err := ended(); err != nil {
+			return nil, fmt.Errorf("visibility: search stopped: %w", err)
+		}
+
+		alt, err := altAt(t)
+		if err != nil {
+			return nil, err
+		}
+
+		samples = append(samples, altitudeSample{t, alt})
+	}
+
+	return samples, nil
+}
+
+// refineTop finds, by Brent's method, the highest point between the neighbors
+// of samples[i], which is no lower than they are.
+func refineTop(altAt Evaluator, samples []altitudeSample, i int) (altitudeSample, error) {
+	bracket := Window{Start: samples[max(0, i-1)].t, End: samples[min(len(samples)-1, i+1)].t}
+
+	t, alt, err := DefaultSolver().FindExtremum(altAt, bracket, true)
+	if err != nil {
+		return altitudeSample{}, err
+	}
+
+	return altitudeSample{t, alt}, nil
+}
+
+// culminations returns, in order, every highest point altAt has between start
+// and end: each instant it is lower on both sides of. One within the solver's
+// tolerance of start or end may be that edge of a path that has no top there. It
+// stops once ended gives an error.
+func culminations(ended func() error, altAt Evaluator, start, end epoch.Time) ([]altitudeSample, error) {
+	samples, err := scanAltitude(ended, altAt, start, end)
+	if err != nil {
+		return nil, err
+	}
+
+	var tops []altitudeSample
+
+	for i, s := range samples {
+		if i > 0 && samples[i-1].alt > s.alt || i < len(samples)-1 && samples[i+1].alt >= s.alt {
+			continue
+		}
+
+		if err := ended(); err != nil {
+			return nil, fmt.Errorf("visibility: search stopped: %w", err)
+		}
+
+		top, err := refineTop(altAt, samples, i)
+		if err != nil {
+			return nil, err
+		}
+
+		tops = append(tops, top)
+	}
+
+	return tops, nil
+}
+
+// transitEstimate is TransitEstimate with the Context for each scan sample and
+// solver iteration supplied by ctxAt, for the reason visibleIntervals gives.
+// The altitude it returns is still read through a full Context at the refined
+// instant, so the reported culmination carries no SetTime approximation. The
+// scan, which is over the whole window, stops once ended gives an error.
+func transitEstimate(
+	ended func() error,
+	obj coord.Object,
+	site *Site,
+	ctxAt func(epoch.Time) *coord.Context,
+	start, end epoch.Time,
+) (epoch.Time, angle.Angle, error) {
+	if err := checkInterval(start, end); err != nil {
+		return epoch.Time{}, angle.Deg(0), err
+	}
+
+	altAt := altitudeOf(obj, ctxAt)
+
+	// Stage 1: coarse scan to locate the bracket around the peak.
+	samples, err := scanAltitude(ended, altAt, start, end)
 	if err != nil {
 		return epoch.Time{}, angle.Deg(0), err
 	}
+
+	maxIdx := 0
+	for i, s := range samples {
+		if s.alt > samples[maxIdx].alt {
+			maxIdx = i
+		}
+	}
+
+	// Stage 2: Brent's minimization on altitude within the surrounding bracket.
+	top, err := refineTop(altAt, samples, maxIdx)
+	if err != nil {
+		return epoch.Time{}, angle.Deg(0), err
+	}
+
+	resTime := top.t
 
 	fullAlt := func(t epoch.Time) (angle.Angle, error) {
 		pos, err := obj.ICRS(t)
@@ -406,13 +459,9 @@ func MaxAltitudeInWindow(obj coord.Object, site *Site, w Window) (angle.Angle, e
 	return alt, err
 }
 
-// Find scans w in steps of step, returning every window during which obj
-// satisfies all constraints from site.
-//
-// Transition boundaries are refined using binary search (sub-second precision).
-//
-// The step must be positive and at most 15 minutes. Larger steps risk missing
-// short visibility windows entirely and will return an error.
+// Find is [ObservableWindows] for an [Observable] held as a [coord.Object]. One
+// that is not an Observable is ErrNotObservable, and a step that is not positive
+// is 5 minutes.
 func Find(
 	obj coord.Object,
 	site *Site,
@@ -432,11 +481,6 @@ func Find(
 
 // find is Find with the Context for each instant supplied by ctxAt, for the
 // reason visibleIntervals gives.
-//
-// It also shares that Context across the constraints, through ConstraintCtx,
-// as IsObservable and the scheduler do. Find called Check, and every built-in
-// Check builds its own full Context, so a sample cost one Apco13 per
-// constraint rather than one.
 func find(
 	obj coord.Object,
 	site *Site,
@@ -445,10 +489,6 @@ func find(
 	start, end epoch.Time,
 	step unit.Duration,
 ) ([]Window, error) {
-	if err := checkInterval(start, end); err != nil {
-		return nil, err
-	}
-
 	if err := checkFinite("step", step); err != nil {
 		return nil, err
 	}
@@ -457,89 +497,15 @@ func find(
 		step = unit.Minutes(5)
 	}
 
-	if step > unit.Minutes(15) {
-		return nil, fmt.Errorf("%w: %v", ErrStepTooLarge, step)
-	}
-
 	obs, ok := obj.(Observable)
 	if !ok {
 		return nil, ErrNotObservable
 	}
 
-	// Constraint check function for bisection refinement.
-	checkObs := func(t epoch.Time) (bool, error) {
-		ctx := ctxAt(t)
-
-		for _, c := range constraints {
-			var (
-				res Result
-				err error
-			)
-			if cc, ok := c.(ConstraintCtx); ok {
-				res, err = cc.CheckCtx(obs, site, t, ctx)
-			} else {
-				res, err = c.Check(obs, site, t)
-			}
-
-			if err != nil {
-				return false, fmt.Errorf("plan: constraint at %s: %w",
-					t.Format(time.RFC3339), err)
-			}
-
-			if !res.Pass {
-				return false, nil
-			}
-		}
-
-		return true, nil
+	windows, err := observableWindows(obs, start, end, step, site, ctxAt, constraints...)
+	if err == nil && windows == nil {
+		windows = []Window{} // it has never been nil, unlike ObservableWindows's
 	}
 
-	intervals := make([]Window, 0, 4)
-	inWindow := false
-
-	var (
-		winStart epoch.Time
-		prevT    epoch.Time
-	)
-
-	hasPrev := false
-	prevOK := false
-
-	for t, more := start, !start.After(end); more; t, more = nextSample(t, end, step) {
-		allOK, err := checkObs(t)
-		if err != nil {
-			return nil, err
-		}
-
-		if allOK && !inWindow {
-			if hasPrev {
-				winStart, err = refineBisect(prevT, t, prevOK, checkObs)
-				if err != nil {
-					return nil, err
-				}
-			} else {
-				winStart = t
-			}
-
-			inWindow = true
-		} else if !allOK && inWindow {
-			winEnd, err := refineBisect(prevT, t, prevOK, checkObs)
-			if err != nil {
-				return nil, err
-			}
-
-			intervals = append(intervals, Window{Start: winStart, End: winEnd})
-			inWindow = false
-		}
-
-		prevT = t
-		prevOK = allOK
-		hasPrev = true
-	}
-
-	if inWindow {
-		intervals = append(intervals, Window{Start: winStart, End: end})
-	}
-
-	return intervals, nil
+	return windows, err
 }

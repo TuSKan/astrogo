@@ -285,20 +285,24 @@ func printVisibleTonightTable(results []plan.VisibleObject, loc *time.Location) 
 			name = fmt.Sprintf("%s (group of %d)", name, len(r.Members))
 		}
 
+		// An object can be up more than once in a night, setting in the
+		// evening and rising again before dawn; this shows it at its best.
+		w, _ := r.BestWindow()
+
 		rows[i] = tableRow{
 			num:           strconv.Itoa(i + 1),
 			object:        name,
 			kind:          string(r.Target.Kind),
-			mag:           fmt.Sprintf("%+.1f", r.ApparentMag),
-			constellation: r.Constellation,
-			rise:          clock(r.RiseTime),
-			peak:          clock(r.PeakTime),
-			alt:           fmt.Sprintf("%+.0f°", r.PeakAltitude.Degrees()),
-			dir:           r.Direction,
-			set:           clock(r.SetTime),
+			mag:           fmt.Sprintf("%+.1f", w.ApparentMag),
+			constellation: w.Constellation,
+			rise:          clock(w.RiseTime),
+			peak:          clock(w.PeakTime),
+			alt:           fmt.Sprintf("%+.0f°", w.PeakAltitude.Degrees()),
+			dir:           w.Direction,
+			set:           clock(w.SetTime),
 			kindRaw:       r.Target.Kind,
-			magVal:        r.ApparentMag,
-			note:          r.SkyNote,
+			magVal:        w.ApparentMag,
+			note:          w.SkyNote,
 		}
 	}
 

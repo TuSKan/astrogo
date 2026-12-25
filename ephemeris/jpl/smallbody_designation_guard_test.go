@@ -5,6 +5,7 @@ package jpl_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,15 +16,15 @@ import (
 	"github.com/TuSKan/astrogo/internal/testutil"
 )
 
-// TestBareNumberDoesNotReturnADifferentBody covers the quietest failure this
-// path had.
+// TestBareNumberIsTheNumberedAsteroid covers the quietest failure this path
+// had.
 //
-// Asking Horizons for "1" returns comet 1000036, not 1 Ceres, because a bare
-// number resolves against the major-body and comet indices before the
-// numbered-asteroid record. Every mechanical check passed: a kernel arrived,
-// a segment parsed, and a new body appeared in SupportedBodies. The caller
-// simply got somebody else, and nothing said so.
-func TestBareNumberDoesNotReturnADifferentBody(t *testing.T) {
+// "1" is Mercury's barycenter to Horizons and "DES=1;" is comet 1000036, and
+// asking for 1 Ceres by its number went through both. Every mechanical check
+// passed: a kernel arrived, a segment parsed, and a new body appeared in
+// SupportedBodies. It was somebody else, which first nothing said and then
+// ErrWrongSmallBody did.
+func TestBareNumberIsTheNumberedAsteroid(t *testing.T) {
 	testutil.RequireReachable(t, "ssd.jpl.nasa.gov:443")
 
 	start := epoch.FromJD(2460305.5, epoch.TDB)
@@ -31,28 +32,21 @@ func TestBareNumberDoesNotReturnADifferentBody(t *testing.T) {
 
 	p, err := jpl.NewProvider(context.Background(), core.SmallBody, "1",
 		jpl.WithTimeInterval(start, stop))
-	if err == nil {
-		bodies := p.SupportedBodies()
-
-		_ = p.Close()
-
-		t.Fatalf(`NewProvider(..., "1") succeeded with bodies %v; it must not hand back `+
-			`whatever Horizons resolves a bare "1" to`, bodies)
-	}
-
-	if !errors.Is(err, jpl.ErrWrongSmallBody) {
-		// Inside the branch, not before it: the refusal this test is about
-		// must never be read as an outage. Only an error that is not the
-		// expected one is classified, and Horizons under load is one.
+	if err != nil {
 		skipIfHorizonsCouldNotAnswer(t, err)
-		t.Fatalf(`NewProvider(..., "1") = %v, want ErrWrongSmallBody`, err)
+		t.Fatalf(`NewProvider(..., "1"): %v`, err)
 	}
 
-	t.Logf("refused as it should: %v", err)
+	defer func() { _ = p.Close() }()
+
+	ceres, _ := core.SmallBodyID(1)
+	if bodies := p.SupportedBodies(); !slices.Contains(bodies, ceres) {
+		t.Errorf(`NewProvider(..., "1") has bodies %v, want %v among them`, bodies, ceres)
+	}
 }
 
-// TestSemicolonDesignationLoadsTheRequestedBody is the other half: the guard
-// must not reject the form that works.
+// TestSemicolonDesignationLoadsTheRequestedBody is the other half: the form
+// Horizons writes it in is the same asteroid.
 func TestSemicolonDesignationLoadsTheRequestedBody(t *testing.T) {
 	testutil.RequireReachable(t, "ssd.jpl.nasa.gov:443")
 
@@ -108,8 +102,9 @@ func TestHorizonsRefusalIsReported(t *testing.T) {
 	// on 2026-10-26 one went straight past this branch to the assertion on
 	// Horizons' sentence below (#858).
 	if !errors.Is(err, spk.ErrHorizonsRefused) || errors.Is(err, spk.ErrHorizonsInternalFault) {
-		// See TestBareNumberDoesNotReturnADifferentBody for why this is inside
-		// the branch.
+		// Inside the branch, not before it: the refusal this test is about must
+		// never be read as an outage. Only an error that is not the expected one
+		// is classified, and Horizons under load is one.
 		skipIfHorizonsCouldNotAnswer(t, err)
 		t.Fatalf("NewProvider for 101955; = %v, want ErrHorizonsRefused", err)
 	}
@@ -131,7 +126,7 @@ func TestHorizonsRefusalIsReported(t *testing.T) {
 // Found by the tagged sweep. These tests expect a specific refusal, so the
 // per-call-site audit for an unguarded fetch — which looked for a t.Fatal
 // straight after `if err != nil` — did not see them, and a 503 from Horizons
-// reached the "want ErrWrongSmallBody" failure instead.
+// was reported as the wrong refusal.
 func skipIfHorizonsCouldNotAnswer(t *testing.T, err error) {
 	t.Helper()
 
