@@ -120,15 +120,10 @@ func TestRetryTimeout(t *testing.T) {
 
 	ctx := context.Background()
 	req := resolve.ObjectRequest{Query: "test"}
-	iter := p.ResolveObject(ctx, req)
 
-	iter(func(_ resolve.Target, err error) bool {
-		if err == nil {
-			t.Errorf("expected error, got nil")
-		}
-
-		return false
-	})
+	if _, err := resolve.Drain(p.ResolveObject(ctx, req), 0); err == nil {
+		t.Errorf("expected error, got nil")
+	}
 
 	// More than one: this asked for "multiple attempts" but checked for any,
 	// and so passed while a POST was never retried (#845).

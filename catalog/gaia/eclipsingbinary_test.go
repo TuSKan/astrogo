@@ -332,6 +332,12 @@ func TestEclipsingBinariesReportsWhatWentWrong(t *testing.T) {
 		t.Errorf("a web page: %v, want remote.ErrNotServingData", err)
 	}
 
+	ebServer(t, http.StatusOK, nil)
+
+	if _, err := eclipsingBinaries(t, DR3, 10, 40, angle.Deg(1)); !errors.Is(err, errNoSourceID) {
+		t.Errorf("an empty body: %v, want errNoSourceID", err)
+	}
+
 	ebServer(t, http.StatusBadRequest, []byte("Unknown table"))
 
 	if got, err := eclipsingBinaries(t, DR3, 10, 40, angle.Deg(1)); err == nil {

@@ -19,7 +19,7 @@ import (
 // The bodies under testdata are SBDB's answers verbatim, fetched 2026-10-07
 // with the parameters this package sends (phys-par, full-prec), and served
 // with the status SBDB gave each: 200 for an object and for "not found", 300
-// for a list.
+// for a list. The refusal of a "+", a 400, is of 2026-12-25.
 
 // sbdbAnswer is one canned SBDB answer.
 type sbdbAnswer struct {
@@ -99,6 +99,27 @@ func TestUnknownNameIsNotFound(t *testing.T) {
 	_, err := New().Resolve(context.Background(), "Vega")
 	if !errors.Is(err, resolve.ErrNotFound) {
 		t.Fatalf("Resolve(Vega) = %v, want ErrNotFound", err)
+	}
+}
+
+// TestANameSBDBCannotReadIsNotFound: SBDB refuses a search string holding some
+// characters with a 400, which says that it holds no such object. Any other
+// 400 is a fault of the request, and stays one.
+func TestANameSBDBCannotReadIsNotFound(t *testing.T) {
+	serveSBDB(t, map[string]sbdbAnswer{
+		"sstr=IRAS 00400+40": {http.StatusBadRequest, "sstr-iras-00400+40.json"},
+		"sstr=Vega":          {http.StatusBadRequest, "sstr-vega.json"},
+		"sstr=Eros":          {http.StatusServiceUnavailable, "sstr-iras-00400+40.json"},
+	})
+
+	if _, err := New().Resolve(t.Context(), "IRAS 00400+40"); !errors.Is(err, resolve.ErrNotFound) {
+		t.Errorf("Resolve = %v, want ErrNotFound", err)
+	}
+
+	for _, name := range []string{"Vega", "Eros"} {
+		if _, err := New().Resolve(t.Context(), name); err == nil || errors.Is(err, resolve.ErrNotFound) {
+			t.Errorf("Resolve(%s) = %v, want SBDB's refusal", name, err)
+		}
 	}
 }
 
