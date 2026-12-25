@@ -318,7 +318,7 @@ func (c *Client) getFile(ctx context.Context, id EndpointID, name string, cfg re
 	// the caller's side. And before the lock, which another process can hold
 	// for as long as its download takes, or a crashed one until the lock goes
 	// stale after half an hour, all of it to be refused at the end (#424).
-	// fetchInto checks again, on the size the source reports.
+	// transfer asks again, about the size the source reports.
 	if err := c.CheckDownload(id, name, ep.ApproxSize); err != nil {
 		if !cfg.noFallback {
 			if exists, existsErr := file.Exists(ctx, cacheFS, cacheKey); existsErr == nil && exists {
@@ -549,16 +549,12 @@ func sameVersion(a, b string) bool {
 
 // fetchInto downloads srcFS/name into cacheFS/cacheKey. It owns all policy —
 // the download policy, timeout, progress, resume, validation — for every backend
-// uniformly; a filesystem only moves bytes.
+// uniformly; a filesystem only moves bytes. Its caller has asked the download
+// policy about the endpoint's registered size, and transfer asks it about the size
+// the source reports.
 func (c *Client) fetchInto(ctx context.Context, id EndpointID, ep Endpoint, srcFS, cacheFS FS,
 	name, cacheKey string, timeout time.Duration, cfg readConfig,
 ) (fetched, error) {
-	// The policy is asked twice: once on the registered estimate before any
-	// request, and again in transfer on the size the source actually reports.
-	if err := c.CheckDownload(id, name, ep.ApproxSize); err != nil {
-		return fetched{}, err
-	}
-
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
