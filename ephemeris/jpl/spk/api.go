@@ -15,6 +15,7 @@ import (
 	"github.com/TuSKan/astrogo/ephemeris/core"
 	"github.com/TuSKan/astrogo/epoch"
 	"github.com/TuSKan/astrogo/internal/horizonsfault"
+	"github.com/TuSKan/astrogo/internal/horizonsquery"
 	"github.com/TuSKan/astrogo/logging"
 	"github.com/TuSKan/astrogo/remote"
 )
@@ -305,7 +306,7 @@ func generate(ctx context.Context, fsys remote.FS, prefix, kernel string, startT
 func apiHorizonsRequest(ctx context.Context, command string, days daySpan) (*HorizonsResponse, error) {
 	params := url.Values{}
 	params.Set("format", "json")
-	params.Set("COMMAND", "'"+command+"'")
+	params.Set("COMMAND", horizonsquery.Quote(command))
 	params.Set("MAKE_EPHEM", "YES")
 	params.Set("EPHEM_TYPE", "SPK")
 	params.Set("OBJ_DATA", "NO")

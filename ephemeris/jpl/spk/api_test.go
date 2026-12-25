@@ -284,6 +284,47 @@ func TestCacheAPIEscalatesToDESForOutOfRangeIDs(t *testing.T) {
 	}
 }
 
+// TestCacheAPIAsksForANameWithAnApostropheWhole: Horizons ends a quoted value
+// at the first single apostrophe, and would generate the kernel of whatever the
+// rest names (#1394).
+func TestCacheAPIAsksForANameWithAnApostropheWhole(t *testing.T) {
+	origEndpoint, _ := remote.Lookup(remote.JPLHorizonsSPK)
+
+	t.Cleanup(func() { _ = remote.SetURL(remote.JPLHorizonsSPK, origEndpoint.URL) })
+
+	spkB64 := base64.StdEncoding.EncodeToString(testDAFHeader())
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got, want := r.URL.Query().Get("COMMAND"), "'O''Higgins'"; got != want {
+			t.Errorf("COMMAND = %s, want %s", got, want)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"spk_file_id":"generated","spk":"` + spkB64 + `"}`))
+	}))
+	defer srv.Close()
+
+	if err := remote.SetURL(remote.JPLHorizonsSPK, srv.URL); err != nil {
+		t.Fatal(err)
+	}
+
+	start := epoch.FromJD(2451545.0, epoch.UTC)
+	end := epoch.FromJD(2451546.0, epoch.UTC)
+
+	readers, err := CacheAPI(context.Background(), tempBucket(t), "", "O'Higgins", start, end)
+	if err != nil {
+		t.Fatalf("CacheAPI: %v", err)
+	}
+
+	if len(readers) != 1 {
+		t.Errorf("CacheAPI returned %d readers, want 1", len(readers))
+	}
+
+	for _, r := range readers {
+		_ = r.Close()
+	}
+}
+
 // TestCacheAPIRetriesWithCAPForComets is a regression test confirming
 // CacheAPI's fallback for comets: neither the bare form nor a plain
 // "DES=<id>;" match (unlike asteroids) returns a direct SPK for a real
