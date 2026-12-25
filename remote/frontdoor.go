@@ -223,8 +223,8 @@ func (c *Client) Get(ctx context.Context, id EndpointID, path string, query url.
 // transport and a base URL: the endpoint's own, and then, while each host in
 // turn is not serving the API, each of its [Endpoint.Mirrors]. Not serving is
 // no answer ([ErrUnreachable]), a 404 or a 405, or a 429 or a 5xx once the
-// retries are spent; any other answer ends the search. When no host serves
-// it, the error carries each one's failure.
+// retries are spent; any other answer ends the search. The error of a request
+// that a host was asked for is a [hostsError].
 //
 // A mirror is asked with no Authorization header, so a token never reaches a
 // host it was not issued for. A host remembered as unreachable is passed over
@@ -238,7 +238,8 @@ func (c *Client) call(ctx context.Context, id EndpointID, do func(inner *api.Cli
 
 	ep, _ := c.Lookup(id)
 	bases := append([]string{base}, ep.Mirrors...)
-	silent := make([]error, 0, len(bases))
+
+	var failed []error
 
 	for i, b := range bases {
 		host := hostOf(b)
@@ -253,19 +254,45 @@ func (c *Client) call(ctx context.Context, id EndpointID, do func(inner *api.Cli
 			err = c.heard(ctx, host, do(inner, b))
 		}
 
-		if !notServing(err) || ctx.Err() != nil {
-			if err == nil && i > 0 {
+		if err == nil {
+			if i > 0 {
 				logging.InfoContext(ctx, "endpoint answered by a mirror", "endpoint", id, "mirror", host)
 			}
 
-			return err
+			return nil
 		}
 
-		silent = append(silent, err)
+		// ErrUnreachable's text names its host. A status does not.
+		if !errors.Is(err, ErrUnreachable) {
+			err = fmt.Errorf("%s: %w", host, err)
+		}
+
+		if !notServing(err) || ctx.Err() != nil {
+			return &hostsError{append([]error{err}, failed...)}
+		}
+
+		failed = append(failed, err)
 	}
 
-	return errors.Join(silent...)
+	return &hostsError{failed}
 }
+
+// hostsError is the error of one request: what each host asked for it said, in
+// the order they were asked, except that the answer that ended the search comes
+// first. So errors.As finds that answer, and otherwise the first host's, while
+// errors.Is asks all of them: a query a mirror refused is still [ErrRetriable]
+// when the host before it was only busy.
+type hostsError struct{ hosts []error }
+
+func (e *hostsError) Error() string { return errors.Join(e.hosts...).Error() }
+
+func (e *hostsError) Unwrap() []error { return e.hosts }
+
+// OneRequest tells these errors from those of several requests, which
+// errors.Join holds the same way. Of one request, a host that failed might have
+// served what another did not have; internal/testutil's UpstreamFailure reads
+// a 404 by that.
+func (e *hostsError) OneRequest() {}
 
 // notServing reports whether err says the host is not serving the API, so a
 // mirror may answer: no answer; a 404 or a 405, a path or a method the host

@@ -60,9 +60,10 @@ var (
 	//
 	//	_, err := client.Get(ctx, id, path, nil)
 	//	switch {
-	//	case errors.Is(err, remote.ErrRetriable):
-	//		// The service was busy or broken and we gave up. Worth trying
-	//		// later, and worth reporting as an outage rather than a mistake.
+	//	case errors.Is(err, remote.ErrRetriable), errors.Is(err, remote.ErrUnreachable):
+	//		// The service was busy or broken and we gave up, or it gave no
+	//		// answer at all. Worth trying later, and worth reporting as an
+	//		// outage rather than a mistake.
 	//	case err != nil:
 	//		// A 404, a malformed query, a rejected token. Trying again will
 	//		// produce exactly the same answer.
