@@ -372,10 +372,14 @@ telling a user to blank-import a package that does not exist.
 
 The shape is settled and the tests exist for the equivalent HTTP backend, which
 is the same design: probe for size, hold one body for sequential `Read`, one
-ranged request per `ReadAt`, drop the body on `Seek`. Add `CreateFS` over the
-SDK's transfer manager, `CreateExclFS` over a conditional `PUT` — which since
-2024 makes the download lock exact on S3, as exact as `O_CREATE|O_EXCL` is
-locally — and `RemoveFS` with an explicit existence check, since S3's `DELETE`
-is idempotent and cannot otherwise tell "removed" from "was not there".
+ranged request per `ReadAt`, drop the body on `Seek`, and trust no answer to be
+the range asked for, or of the version read so far, until its headers say so.
+Put those headers in `Sys` as an `http.Header`, which is where `file.ETag` and
+`file.ResumeTag` read what an interrupted download can go on from. Add
+`CreateFS` over the SDK's transfer manager, `CreateExclFS` over a conditional
+`PUT` — which since 2024 makes the download lock exact on S3, as exact as
+`O_CREATE|O_EXCL` is locally — and `RemoveFS` with an explicit existence check,
+since S3's `DELETE` is idempotent and cannot otherwise tell "removed" from "was
+not there".
 
 The two defects above are the regression tests to write first.

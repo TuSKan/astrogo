@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -138,6 +139,62 @@ func TestAHostThatGivesNoAnswerIsAskedOnce(t *testing.T) {
 	}
 }
 
+// TestARedirectThatLeadsNowhereIsAnAnswer: a service whose redirects go round in
+// a circle has answered, once and not to be asked again, and so has one whose
+// redirect names no place. Its host is not one that is silent.
+func TestARedirectThatLeadsNowhereIsAnAnswer(t *testing.T) {
+	t.Parallel()
+
+	for path, reason := range map[string]string{"loop": "stopped after 10 redirects", "nowhere": "moved"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+
+			var hits atomic.Int32
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/loop":
+					hits.Add(1)
+					http.Redirect(w, r, "/loop?key=5ec2e7", http.StatusFound)
+				case "/nowhere":
+					hits.Add(1)
+					w.WriteHeader(http.StatusFound)
+					_, _ = io.WriteString(w, "moved")
+				default:
+					_, _ = io.WriteString(w, "[]")
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			// With the endpoint's own timeout: ten requests in a row can take a
+			// busy machine longer than a silentClient waits.
+			c := NewClient()
+			if err := c.SetURL(SIMBAD, srv.URL); err != nil {
+				t.Fatal(err)
+			}
+
+			_, err := c.Get(t.Context(), SIMBAD, path, nil)
+
+			var answer *HTTPError
+			if !errors.As(err, &answer) || errors.Is(err, ErrUnreachable) {
+				t.Fatalf("Get = %v, want an HTTPError and not ErrUnreachable", err)
+			}
+
+			if answer.StatusCode != http.StatusFound || answer.Body != reason {
+				t.Errorf("Get = %v, want a 302 that says %q", err, reason)
+			}
+
+			if want := map[string]int32{"loop": 10, "nowhere": 1}[path]; hits.Load() != want {
+				t.Errorf("the service was asked %d times, want %d", hits.Load(), want)
+			}
+
+			if err := c.GetJSON(t.Context(), SIMBAD, "", nil, &[]string{}); err != nil {
+				t.Errorf("the next request to the host: %v", err)
+			}
+		})
+	}
+}
+
 // TestAnAnswerIsNeverNoAnswer: a host that answers with a failing status
 // answered. It is an HTTPError, not ErrUnreachable, and the next request asks
 // again; and an answer clears a host the client remembered.
@@ -190,26 +247,53 @@ func TestAnAnswerIsNeverNoAnswer(t *testing.T) {
 func TestTheCallersOwnCancellationIsNotTheHosts(t *testing.T) {
 	t.Parallel()
 
-	base, accepted := silentHost(t)
-	c := silentClient(t, base)
-	c.SetAPIOptions(WithTimeout(5 * time.Second))
+	// It counts requests, where a silentHost counts connections: a request may
+	// be sent on the one that an earlier request opened.
+	asked := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case asked <- struct{}{}:
+			<-r.Context().Done()
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
+	c := silentClient(t, srv.URL)
+	c.SetAPIOptions(WithTimeout(time.Minute))
 
-	if _, err := c.Get(ctx, SIMBAD, "", nil); err == nil || errors.Is(err, ErrUnreachable) {
-		t.Fatalf("a request the caller canceled: err = %v, want the cancellation and not ErrUnreachable", err)
+	// get makes a request that its caller cancels once the host has it, and
+	// reports whether the host got it.
+	get := func() (sent bool, err error) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		got := make(chan bool, 1)
+
+		go func() {
+			select {
+			case <-asked:
+				got <- true
+			case <-ctx.Done():
+				got <- false
+			}
+
+			cancel()
+		}()
+
+		_, err = c.Get(ctx, SIMBAD, "", nil)
+
+		cancel()
+
+		return <-got, err
 	}
 
-	asked := accepted.Load()
+	if sent, err := get(); !sent || !errors.Is(err, context.Canceled) || errors.Is(err, ErrUnreachable) {
+		t.Fatalf("a request the caller canceled: sent = %v, err = %v, want the cancellation and not ErrUnreachable", sent, err)
+	}
 
-	ctx2, cancel2 := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel2()
-
-	_, _ = c.Get(ctx2, SIMBAD, "", nil)
-
-	if accepted.Load() == asked {
-		t.Error("the next request was not sent: the caller's own deadline was remembered against the host")
+	if sent, err := get(); !sent {
+		t.Errorf("the next request was not sent: the caller's own cancellation was remembered against the host: %v", err)
 	}
 }
 

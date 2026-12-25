@@ -472,6 +472,8 @@ func TestTAPControlAsksMirrorsAsRemoteDoes(t *testing.T) {
 			[]host{{http.StatusMethodNotAllowed, ""}, {http.StatusOK, answer}}, true, []int32{1, 1}},
 		{"a 429 passes to the mirror", false,
 			[]host{{http.StatusTooManyRequests, "Too many requests"}, {http.StatusOK, answer}}, true, []int32{1, 1}},
+		{"a redirect to no place passes to the mirror", false,
+			[]host{{http.StatusFound, ""}, {http.StatusOK, answer}}, true, []int32{1, 1}},
 		{"a serving mirror's rejection decides", false,
 			[]host{{http.StatusBadGateway, ""}, {http.StatusBadRequest, "unresolved identifiers"}}, false, []int32{1, 1}},
 		{"a primary's rejection is the answer", false,

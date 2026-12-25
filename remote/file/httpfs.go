@@ -91,6 +91,10 @@ func (h *httpFS) WithContext(ctx context.Context) fs.FS {
 // The object's size is probed before the file is returned, because [fs.File]
 // promises a Stat and [io.Seeker] needs an end to seek relative to. That costs
 // one request, and it is the request a caller would have had to make anyway.
+//
+// An open file is one version of the object. When the ETag, the Last-Modified or
+// the size of an answer is not that of the ones before it, the read is an error,
+// and the object has to be opened again.
 func (h *httpFS) Open(name string) (fs.File, error) {
 	objURL, err := h.urlFor(name)
 	if err != nil {
@@ -103,14 +107,11 @@ func (h *httpFS) Open(name string) (fs.File, error) {
 	}
 
 	return &httpFile{
-		fsys: h,
-		url:  objURL,
-		info: httpInfo{
-			name:    path.Base(name),
-			size:    size,
-			modTime: lastModified(header),
-			header:  header,
-		},
+		fsys:    h,
+		url:     objURL,
+		name:    name,
+		size:    size,
+		version: httpVersion{header: header, size: size},
 	}, nil
 }
 
@@ -127,12 +128,18 @@ func (h *httpFS) Stat(name string) (fs.FileInfo, error) {
 		return nil, pathError("stat", name, err)
 	}
 
+	return newHTTPInfo(name, size, header), nil
+}
+
+// newHTTPInfo is the metadata of the object at name, as [httpFS.probe] found
+// it.
+func newHTTPInfo(name string, size int64, header http.Header) httpInfo {
 	return httpInfo{
 		name:    path.Base(name),
-		size:    size,
+		size:    max(size, 0),
 		modTime: lastModified(header),
 		header:  header,
-	}, nil
+	}
 }
 
 // pathError is err as io/fs reports it for name, up to a "?" in it: urlFor
@@ -173,7 +180,8 @@ func (h *httpFS) urlFor(name string) (string, error) {
 	return h.base.ResolveReference(ref).String(), nil
 }
 
-// probe returns an object's headers and size.
+// probe returns an object's headers and its size, or -1 when the server does
+// not say.
 //
 // # Why this is not just a HEAD
 //
@@ -195,13 +203,15 @@ func (h *httpFS) probe(objURL string) (http.Header, int64, error) {
 	if err == nil {
 		defer drain(resp)
 
-		if size := contentLength(resp); size >= 0 {
+		if size := contentLength(resp); size > 0 {
 			return resp.Header, size, nil
 		}
 
 		// The server answered but would not say how big the object is —
 		// chunked transfer encoding sends no Content-Length at all, so
-		// "unknown" has to be distinguishable from "empty". Fall through.
+		// "unknown" has to be distinguishable from "empty". Fall through, for
+		// a zero too: a server that counts the body it did not send to a HEAD
+		// says that of every object.
 		headHeader = resp.Header
 	} else if !refusesHEAD(err) {
 		return nil, 0, err
@@ -215,13 +225,19 @@ func (h *httpFS) probe(objURL string) (http.Header, int64, error) {
 	// and that error is the one returned.
 	ranged, rangeErr := h.do(ctx, http.MethodGet, objURL, "bytes=0-0")
 	if rangeErr != nil {
-		if headHeader != nil {
-			// HEAD worked and only the size is unknown. Report what there is
-			// rather than failing a call that mostly succeeded.
+		if headHeader == nil {
+			return nil, 0, rangeErr
+		}
+
+		// An empty object has no first byte to give, and a server may refuse
+		// to with a 416.
+		if refused, ok := errors.AsType[*statusError](rangeErr); ok && refused.code == http.StatusRequestedRangeNotSatisfiable {
 			return headHeader, 0, nil
 		}
 
-		return nil, 0, rangeErr
+		// HEAD worked and only the size is unknown. Report what there is
+		// rather than failing a call that mostly succeeded.
+		return headHeader, -1, nil
 	}
 
 	defer drain(ranged)
@@ -232,20 +248,22 @@ func (h *httpFS) probe(objURL string) (http.Header, int64, error) {
 		header = headHeader
 	}
 
-	if total, ok := contentRangeTotal(ranged.Header.Get("Content-Range")); ok {
-		return header, total, nil
+	// A 206's own Content-Length is that of the one byte asked for.
+	if ranged.StatusCode == http.StatusPartialContent {
+		got, ok := parseContentRange(ranged.Header.Get("Content-Range"))
+		if !ok {
+			return header, -1, nil
+		}
+
+		return header, got.size, nil
 	}
 
-	if size := contentLength(ranged); size >= 0 {
-		return header, size, nil
-	}
-
-	return header, 0, nil
+	return header, contentLength(ranged), nil
 }
 
 // refusesHEAD reports whether err, from a HEAD, may be about the method rather
 // than the object, so that probe asks with a GET before it fails: a 405, a 401
-// or a 403.
+// or a 403, or a success that is not the object's.
 func refusesHEAD(err error) bool {
 	if errors.Is(err, fs.ErrPermission) {
 		return true
@@ -253,17 +271,31 @@ func refusesHEAD(err error) bool {
 
 	refused, ok := errors.AsType[*statusError](err)
 
-	return ok && refused.code == http.StatusMethodNotAllowed
+	return ok && (refused.code == http.StatusMethodNotAllowed || refused.code < http.StatusMultipleChoices)
 }
 
 // do issues one request and maps its status onto an error: a [statusError] for
-// a status of 400 or more, and the *url.Error net/http returns when there was
-// no answer to take a status from.
+// any that does not give the object, and the *url.Error net/http returns when
+// there was no answer to take a status from. A 200 gives the object, and a 206
+// the part of it that was asked for. No other 2xx does: a 202 is an archive
+// that has yet to fetch it, and a 204 has nothing to give.
+//
+// The object is asked for as it is. A server that is not told may compress what
+// it sends, and the size, the ranges and the ETag are then those of the
+// compressed copy.
+//
+// A redirect loop is an answer, though net/http returns a *url.Error for it: it
+// stopped following, and its response, there beside the error in this case
+// alone, is the last redirect. A redirect whose Location does not parse is one
+// as well, but comes with no response, and only the wording of the error would
+// tell it from a host that said nothing. It is left a *url.Error.
 func (h *httpFS) do(ctx context.Context, method, objURL, rng string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, objURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("remote/file: build %s %s: %w", method, printable.URL(objURL), printable.Transport(err))
 	}
+
+	req.Header.Set("Accept-Encoding", "identity")
 
 	if rng != "" {
 		req.Header.Set("Range", rng)
@@ -271,20 +303,39 @@ func (h *httpFS) do(ctx context.Context, method, objURL, rng string) (*http.Resp
 
 	resp, err := h.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("remote/file: %s %s: %w", method, printable.URL(objURL), printable.Transport(err))
+		err = printable.Transport(err)
+
+		if failed, ok := errors.AsType[*url.Error](err); ok {
+			if resp != nil {
+				return nil, newStatusError(resp, failed.Err.Error()) // its body is closed already
+			}
+
+			// What net/http says of a connection closed without an answer would
+			// be taken for the end of the file.
+			if errors.Is(failed.Err, io.EOF) {
+				failed.Err = io.ErrUnexpectedEOF
+			}
+		}
+
+		return nil, fmt.Errorf("remote/file: %s %s: %w", method, printable.URL(objURL), err)
 	}
 
-	if resp.StatusCode >= http.StatusBadRequest {
-		drain(resp)
-
-		return nil, newStatusError(req, resp)
+	switch {
+	case resp.StatusCode == http.StatusOK, resp.StatusCode == http.StatusPartialContent && rng != "":
+		return resp, nil
+	case resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices:
+		err = newStatusError(resp, "it does not hold the file")
+	default:
+		err = newStatusError(resp, "")
 	}
 
-	return resp, nil
+	drain(resp)
+
+	return nil, err
 }
 
-// statusError is an HTTP response with a status of 400 or more: what was
-// asked, and what answered.
+// statusError is an HTTP response that is no use: what was asked, what
+// answered, and what is wrong with it when the status does not say.
 //
 // It is unexported on purpose. A caller matches the error it unwraps to, or
 // reads the status through the interface [ErrHTTPStatus] documents, and needs
@@ -295,19 +346,27 @@ type statusError struct {
 	host   string // the host that answered, when redirects ended at another one
 	status string // the status line, "503 Service Unavailable"
 	code   int
+	detail string // what is wrong, or nothing when the status says it
 }
 
-// newStatusError is resp, the answer to req, as an error. net/http follows
-// redirects itself, and resp.Request is the request the last of them led to.
-func newStatusError(req *http.Request, resp *http.Response) *statusError {
-	e := &statusError{
-		method: req.Method,
-		url:    printable.URL(req.URL.String()),
-		status: strings.TrimSpace(resp.Status),
-		code:   resp.StatusCode,
+// newStatusError is resp as an error. net/http follows redirects itself, and
+// resp.Request is the request the last of them led to: the one asked is found
+// by going back over them.
+func newStatusError(resp *http.Response, detail string) *statusError {
+	asked := resp.Request
+	for asked.Response != nil {
+		asked = asked.Response.Request
 	}
 
-	if last := resp.Request.URL.Host; last != req.URL.Host {
+	e := &statusError{
+		method: asked.Method,
+		url:    printable.URL(asked.URL.String()),
+		status: strings.TrimSpace(resp.Status),
+		code:   resp.StatusCode,
+		detail: detail,
+	}
+
+	if last := resp.Request.URL.Host; last != asked.URL.Host {
 		e.host = last
 	}
 
@@ -321,6 +380,10 @@ func (e *statusError) Error() string {
 	msg := "remote/file: " + e.method + " " + e.url + ": " + e.status
 	if e.host != "" {
 		msg += ", answered by " + e.host
+	}
+
+	if e.detail != "" {
+		msg += ": " + e.detail
 	}
 
 	return msg
@@ -368,25 +431,33 @@ func contentLength(resp *http.Response) int64 {
 	return -1
 }
 
-// contentRangeTotal extracts the total from "bytes 0-0/1234". It reports false
-// for the unknown total "*".
-func contentRangeTotal(v string) (int64, bool) {
-	_, after, found := strings.CutLast(v, "/")
-	if !found {
-		return 0, false
-	}
+// contentRange is what the Content-Range of a 206 says: the offsets of the
+// first and the last byte the response holds, and the size of the whole object,
+// -1 when the server does not know it.
+type contentRange struct{ first, last, size int64 }
 
-	total := strings.TrimSpace(after)
-	if total == "" || total == "*" {
-		return 0, false
-	}
+// parseContentRange reads "bytes 0-99/1234", or "bytes 0-99/*" for an unknown
+// size. It reports false for anything else, and for numbers that cannot be.
+func parseContentRange(v string) (contentRange, bool) {
+	unit, v, _ := strings.Cut(strings.TrimSpace(v), " ")
+	span, size, _ := strings.Cut(v, "/")
+	first, last, _ := strings.Cut(span, "-")
 
-	n, err := strconv.ParseInt(total, 10, 64)
+	got := contentRange{parseOffset(first), parseOffset(last), parseOffset(size)}
+	ok := strings.EqualFold(unit, "bytes") &&
+		0 <= got.first && got.first <= got.last && (got.last < got.size || size == "*")
+
+	return got, ok
+}
+
+// parseOffset reads an unsigned decimal, and is -1 for anything else.
+func parseOffset(s string) int64 {
+	n, err := strconv.ParseUint(s, 10, 63)
 	if err != nil {
-		return 0, false
+		return -1
 	}
 
-	return n, true
+	return int64(n) // it was given the 63 bits an int64 holds
 }
 
 // lastModified parses the header, returning the zero time when absent or

@@ -90,6 +90,15 @@ func OpenFS(ctx context.Context, fsURL string) (FS, error) {
 // for an object of any size, a 3 GB kernel included — and never buffers the
 // object. Sequential Read and Seek pass through untouched, so a whole-object
 // download is still one request.
+//
+// Over HTTP each chunk is a ranged request, and a server that does not support
+// ranges answers it with the whole file, of which all that comes before the
+// chunk is downloaded and thrown away. [GetFile] is the better way to a large
+// file on such a server.
+//
+// A File is one version of the file. When a server says by its ETag, its
+// Last-Modified or its size that it answers from another one by now, the read
+// is an error, and the file has to be opened again.
 func Open(ctx context.Context, fsys FS, name string, opts ...ReaderAtOption) (File, error) {
 	//nolint:wrapcheck // pure delegation to remote/file, internal to this package; its errors are already prefixed
 	return file.Open(ctx, fsys, name, opts...)
@@ -222,9 +231,9 @@ func (c *Client) Get(ctx context.Context, id EndpointID, path string, query url.
 // call sends one request to endpoint id through do, which is handed the
 // transport and a base URL: the endpoint's own, and then, while each host in
 // turn is not serving the API, each of its [Endpoint.Mirrors]. Not serving is
-// no answer ([ErrUnreachable]), a 404 or a 405, or a 429 or a 5xx once the
-// retries are spent; any other answer ends the search. The error of a request
-// that a host was asked for is a [hostsError].
+// no answer ([ErrUnreachable]), a redirect that leads nowhere, a 404 or a 405,
+// or a 429 or a 5xx once the retries are spent; any other answer ends the
+// search. The error of a request that a host was asked for is a [hostsError].
 //
 // A mirror is asked with no Authorization header, so a token never reaches a
 // host it was not issued for. A host remembered as unreachable is passed over
@@ -295,9 +304,11 @@ func (e *hostsError) Unwrap() []error { return e.hosts }
 func (e *hostsError) OneRequest() {}
 
 // notServing reports whether err says the host is not serving the API, so a
-// mirror may answer: no answer; a 404 or a 405, a path or a method the host
-// does not serve; a 429, the host turning this client away; or a 5xx. A query
-// a host refuses, a 400, would be refused by a mirror too, and is the answer.
+// mirror may answer: no answer; a redirect that was not followed to an answer,
+// being one of a loop or naming no place; a 404 or a 405, a path or a method the
+// host does not serve; a 429, the host turning this client away; or a 5xx. A
+// query a host refuses, a 400, would be refused by a mirror too, and is the
+// answer.
 func notServing(err error) bool {
 	if errors.Is(err, ErrUnreachable) {
 		return true
@@ -312,7 +323,9 @@ func notServing(err error) bool {
 	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusTooManyRequests:
 		return true
 	default:
-		return status.StatusCode >= http.StatusInternalServerError
+		redirect := status.StatusCode > http.StatusMultipleChoices && status.StatusCode < http.StatusBadRequest
+
+		return redirect || status.StatusCode >= http.StatusInternalServerError
 	}
 }
 
@@ -395,7 +408,8 @@ func (c *Client) Close() error {
 // [Client.SetAPIOptions].
 type APIOption = api.Option
 
-// HTTPError is a non-2xx response, carrying its status and body.
+// HTTPError is a non-2xx response, carrying its status and body. A 300 is none:
+// its body is data, the list of what a request matches.
 type HTTPError = api.HTTPError
 
 // RetryPolicy decides whether a failed attempt is worth repeating.

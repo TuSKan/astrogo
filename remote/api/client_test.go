@@ -166,6 +166,24 @@ func TestNon2xxBecomesHTTPError(t *testing.T) {
 	}
 }
 
+// TestMultipleChoicesIsAnAnswer: SBDB gives the objects that a name matches
+// with a 300, which a caller has to read.
+func TestMultipleChoicesIsAnAnswer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusMultipleChoices)
+		fmt.Fprint(w, `{"count":2}`) //nolint:errcheck // failure surfaces in the assertions below
+	}))
+	defer srv.Close()
+
+	var got struct {
+		Count int `json:"count"`
+	}
+
+	if err := newClient(t).GetJSON(context.Background(), srv.URL, "", nil, &got); err != nil || got.Count != 2 {
+		t.Errorf("GetJSON = %+v, %v, want a count of 2", got, err)
+	}
+}
+
 func TestRetriesServerErrorThenSucceeds(t *testing.T) {
 	// Atomic: a retried request can overlap the attempt it retries (#1012).
 	var attempts atomic.Int32

@@ -239,7 +239,8 @@ func refused(err error) bool {
 
 // refusedByHosts reports whether one request, which failed on each of hosts, was
 // refused: by a host with a verdict of its own, or by every host as one it does
-// not serve. While another host failed otherwise, that one might have served it.
+// not serve, which a 404, a 405 and a redirect that leads nowhere say. While
+// another host failed otherwise, that one might have served it.
 func refusedByHosts(hosts []error) bool {
 	byAll := true
 
@@ -250,7 +251,10 @@ func refusedByHosts(hosts []error) bool {
 			continue
 		}
 
-		if code := httpStatus(host); code != http.StatusNotFound && code != http.StatusMethodNotAllowed {
+		switch code := httpStatus(host); {
+		case code == http.StatusNotFound, code == http.StatusMethodNotAllowed,
+			code > http.StatusMultipleChoices && code < http.StatusBadRequest:
+		default:
 			return true
 		}
 	}

@@ -264,10 +264,14 @@ func BenchmarkSequentialRead(b *testing.B) {
 		gets.Add(1)
 
 		start, end := benchRange(r.Header.Get("Range"), len(data))
-
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
 		w.Header().Set("Content-Length", strconv.Itoa(end-start+1))
-		w.WriteHeader(http.StatusPartialContent)
+
+		// A part is the answer to a Range alone, and the probe is a HEAD.
+		if r.Method != http.MethodHead {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
+			w.WriteHeader(http.StatusPartialContent)
+		}
+
 		_, _ = w.Write(data[start : end+1])
 	}))
 	b.Cleanup(srv.Close)
