@@ -125,6 +125,44 @@ func TestMapHorizonsStatus(t *testing.T) {
 	}
 }
 
+// TestAHorizonsOutageKeepsItsMark sends each status through the client, whose
+// error holds more than the HTTP error: [remote.ErrRetriable] on a status it
+// retried, and the host. Wrapping the HTTP error alone lost both (#1391), which
+// TestMapHorizonsStatus cannot see, since it builds that error itself.
+func TestAHorizonsOutageKeepsItsMark(t *testing.T) {
+	t.Cleanup(remote.Capture().Restore)
+
+	for _, c := range []struct {
+		status    int
+		want      error
+		retriable bool
+	}{
+		{http.StatusBadRequest, ErrHorizonsBadRequest, false},
+		{http.StatusMethodNotAllowed, ErrHorizonsMethodNA, false},
+		{http.StatusInternalServerError, ErrHorizonsServerError, true},
+		{http.StatusServiceUnavailable, ErrHorizonsUnavailable, true},
+		{http.StatusTooManyRequests, ErrHorizonsUnexpected, true},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "no", c.status)
+		}))
+		t.Cleanup(srv.Close)
+
+		if err := remote.SetURL(remote.JPLHorizonsSPK, srv.URL); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err := apiHorizonsRequest(t.Context(), "433;", daySpan{from: 2460000, to: 2460010})
+		if !errors.Is(err, c.want) || errors.Is(err, remote.ErrRetriable) != c.retriable {
+			t.Errorf("a %d: %v; want %v, retriable %v", c.status, err, c.want, c.retriable)
+		}
+
+		if err != nil && !strings.Contains(err.Error(), srv.URL) {
+			t.Errorf("a %d: %q does not name the host", c.status, err)
+		}
+	}
+}
+
 func TestCacheAPIReusesExistingFile(t *testing.T) {
 	fsys := tempBucket(t)
 

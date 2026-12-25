@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
@@ -649,10 +650,24 @@ func (p *Provider) lookup(ctx context.Context, key, value string) (lookupPayload
 
 	var payload lookupPayload
 	if err := p.client.GetJSON(ctx, remote.JPLSBDB, "", params, &payload); err != nil {
+		if unreadable(err) {
+			return lookupPayload{}, fmt.Errorf("%w: %q in sbdb: %w", resolve.ErrNotFound, value, err)
+		}
+
 		return lookupPayload{}, fmt.Errorf("sbdb: %w", err)
 	}
 
 	return payload, nil
+}
+
+// unreadable reports whether err is SBDB refusing the characters of a search
+// string, a "+", an "&" or a Greek letter among them. No name SBDB can look up
+// has one, so it holds no object of that name. Any other 400 is a request this
+// package built wrongly.
+func unreadable(err error) bool {
+	refusal, ok := errors.AsType[*remote.HTTPError](err)
+
+	return ok && refusal.StatusCode == http.StatusBadRequest && strings.Contains(refusal.Body, "unexpected characters")
 }
 
 // queryBright issues one sb-kind-scoped bulk query against

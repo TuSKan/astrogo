@@ -189,14 +189,10 @@ func TestJPLResolveObject_ZeroMatches(t *testing.T) {
 func TestJPLResolveObject_UnrecognizedShape(t *testing.T) {
 	prov := newMockProvider(t, jsonResultPayload(t, "Some entirely novel Horizons output shape with no recognizable marker text.\n"))
 
-	iter := prov.ResolveObject(context.Background(), resolve.ObjectRequest{Query: "???"})
-	iter(func(_ resolve.Target, err error) bool {
-		if !errors.Is(err, ErrNotImplemented) {
-			t.Fatalf("expected ErrNotImplemented, got %v", err)
-		}
-
-		return false
-	})
+	_, err := resolve.Drain(prov.ResolveObject(context.Background(), resolve.ObjectRequest{Query: "???"}), 0)
+	if !errors.Is(err, ErrNotImplemented) {
+		t.Fatalf("expected ErrNotImplemented, got %v", err)
+	}
 }
 
 // TestJPLResolve_ReturnsRealMatch confirms Provider.Resolve (the
@@ -231,27 +227,48 @@ func TestJPLErrorResponse(t *testing.T) {
 	redirect(t, server.URL)
 
 	req := resolve.ObjectRequest{Query: "!!!ERROR!!!"}
-	iter := prov.ResolveObject(context.Background(), req)
-	iter(func(_ resolve.Target, err error) bool {
-		if err == nil {
-			t.Fatalf("Expected explicit json payload error")
-		}
 
-		if !errors.Is(err, ErrAPIError) {
-			t.Fatalf("Expected ErrAPIError, got: %v", err)
-		}
+	// Drained, so that an answer of nothing fails here too: a refusal Horizons
+	// has not been seen to mean "no such object" by is an error.
+	_, err := resolve.Drain(prov.ResolveObject(context.Background(), req), 0)
+	if !errors.Is(err, ErrAPIError) {
+		t.Fatalf("Expected ErrAPIError, got: %v", err)
+	}
 
-		if !strings.Contains(err.Error(), "unrecognized command") {
-			t.Fatalf("Unexpected error mapping: %v", err)
-		}
+	if !strings.Contains(err.Error(), "unrecognized command") {
+		t.Fatalf("Unexpected error mapping: %v", err)
+	}
 
-		// A refusal is about the query, so a live test must fail on it.
-		if errors.Is(err, horizonsfault.ErrServerFault) {
-			t.Fatalf("a refusal reported as a fault on Horizons' server: %v", err)
-		}
+	// A refusal is about the query, so a live test must fail on it.
+	if errors.Is(err, horizonsfault.ErrServerFault) {
+		t.Fatalf("a refusal reported as a fault on Horizons' server: %v", err)
+	}
+}
 
-		return false
-	})
+// TestANumberPastHorizonsRecordsIsNotFound: Horizons' answer of 2026-12-25 to
+// 9999999, a number outside its records, is an error to it and says that it
+// holds no such object.
+func TestANumberPastHorizonsRecordsIsNotFound(t *testing.T) {
+	const answer = `{
+  "signature": {"version": "1.2", "source": "NASA/JPL Horizons API"},
+  "error": "DXREAD: requested IOBJ=  9999999 is out of bounds, no action taken.; Record boundaries: ;  IAU numbered asteroids:        1-  895910 "
+}`
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, answer)
+	}))
+	t.Cleanup(server.Close)
+
+	redirect(t, server.URL)
+
+	if _, err := New().Resolve(t.Context(), "9999999"); !errors.Is(err, resolve.ErrNotFound) {
+		t.Errorf("Resolve = %v, want resolve.ErrNotFound", err)
+	}
+
+	if got, err := New().Search(t.Context(), "9999999"); err != nil || len(got) != 0 {
+		t.Errorf("Search = %d targets, %v; want none and no error", len(got), err)
+	}
 }
 
 // TestJPLServerFaultIsRecognized: the fault that failed 45 live tests on

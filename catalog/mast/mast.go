@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"strings"
 
 	"github.com/TuSKan/astrogo/angle"
 	"github.com/TuSKan/astrogo/catalog/internal/finite"
@@ -111,10 +112,14 @@ func (p *Provider) ResolveObject(ctx context.Context, req resolve.ObjectRequest)
 		// The request above always sets "format": "json", but MAST has been
 		// observed to ignore it and return its default XML body anyway —
 		// sniff the actual content instead of trusting the requested format.
-		var targets []resolve.Target
+		var (
+			targets []resolve.Target
+			status  string
+		)
 
 		if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && trimmed[0] == '<' {
 			var xmlPayload struct {
+				Status             string `xml:"status"`
 				ResolvedCoordinate []struct {
 					CanonicalName string   `xml:"canonicalName"`
 					RA            *float64 `xml:"ra"`
@@ -126,6 +131,8 @@ func (p *Provider) ResolveObject(ctx context.Context, req resolve.ObjectRequest)
 				yield(resolve.Target{}, fmt.Errorf("mast: decode XML response: %w", err))
 				return
 			}
+
+			status = xmlPayload.Status
 
 			targets = make([]resolve.Target, 0, len(xmlPayload.ResolvedCoordinate))
 			for _, match := range xmlPayload.ResolvedCoordinate {
@@ -152,10 +159,21 @@ func (p *Provider) ResolveObject(ctx context.Context, req resolve.ObjectRequest)
 				return
 			}
 
+			status = jsonPayload.Status
+
 			targets = make([]resolve.Target, 0, len(jsonPayload.ResolvedCoordinate))
 			for _, match := range jsonPayload.ResolvedCoordinate {
 				targets = append(targets, newMASTTarget(match.CanonicalName, match.RA, match.Decl))
 			}
+		}
+
+		// MAST asks other services for the name. With no object, this status
+		// says that one of them did not answer ("SantaError: Unable to connect
+		// to SimbadCFA Service"), and not that none holds the name. A
+		// "SantaWarning" alone names a service MAST has stopped asking.
+		if len(targets) == 0 && strings.Contains(status, "SantaError") {
+			yield(resolve.Target{}, fmt.Errorf("%w: %s", ErrAPIError, status))
+			return
 		}
 
 		if err := p.cache.Set(cacheKey, targets); err != nil {
