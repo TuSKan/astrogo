@@ -40,8 +40,8 @@ var registerFaultCaches = sync.OnceFunc(func() {
 })
 
 // faultCache is a local cache directory that fails where a test says: listing
-// a directory, describing an entry, opening, creating or removing a name, or
-// creating the lock.
+// a directory, describing an entry or a name, opening, creating or removing a
+// name, or creating the lock.
 type faultCache struct {
 	inner fs.FS
 
@@ -50,6 +50,7 @@ type faultCache struct {
 	failListAt map[string]int   // fail a directory's nth listing, from 1; -1 fails every one
 	missingDir map[string]bool  // report the directory as absent
 	infoErr    map[string]error // what Info of a name returns
+	statErr    map[string]error
 	openErr    map[string]error
 	createErr  map[string]error
 	removeErr  map[string]error
@@ -75,6 +76,7 @@ func newFaultCache(ctx context.Context, t *testing.T) (c *Client, fc *faultCache
 		failListAt: map[string]int{},
 		missingDir: map[string]bool{},
 		infoErr:    map[string]error{},
+		statErr:    map[string]error{},
 		openErr:    map[string]error{},
 		createErr:  map[string]error{},
 		removeErr:  map[string]error{},
@@ -87,6 +89,15 @@ func newFaultCache(ctx context.Context, t *testing.T) (c *Client, fc *faultCache
 	c.SetDataDir("cachefault://" + host)
 
 	return c, fc, dir
+}
+
+func (f *faultCache) Stat(name string) (fs.FileInfo, error) {
+	if err := f.statErr[name]; err != nil {
+		return nil, err
+	}
+
+	//nolint:wrapcheck // a test double passing the inner filesystem's answer through
+	return fs.Stat(f.inner, name)
 }
 
 func (f *faultCache) Open(name string) (fs.File, error) {

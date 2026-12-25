@@ -55,6 +55,11 @@ type httpFile struct {
 // download's.
 var errChanged = errors.New("the file changed while it was read")
 
+// errTooShort is a server's answer with the whole file, of which the server said
+// neither the length nor that it was cut off, and which is shorter than the file
+// on record. It is another file, or a part of this one that does not say so.
+var errTooShort = errors.New("the server's whole file ends there")
+
 // errSizeUnknown is a seek from the end of a file that has none on record.
 var errSizeUnknown = errors.New("the server did not say how long the file is")
 
@@ -65,7 +70,8 @@ var errSizeUnknown = errors.New("the server did not say how long the file is")
 // The first answer that gives bytes of the file settles which version of it is
 // read. What Open found is only a forecast of that one: a file can be replaced
 // between the two requests, and a server can describe it otherwise to a HEAD
-// than to a GET.
+// than to a GET. Its size alone is held to, when that answer gives none: a body
+// that ends before it may have been cut off.
 type httpVersion struct {
 	mu sync.Mutex
 
@@ -96,26 +102,28 @@ func (v *httpVersion) stat() (http.Header, int64) {
 	return v.header, v.size
 }
 
-// agree takes in one more answer that gives bytes from off on, with header and
+// agree takes in one more answer that gives bytes of the file, with header and
 // the file's size, or -1, and returns the size the file has. An answer of
 // another version than the earlier ones is [errChanged]. whole is whether all
 // of the file was asked for: only then is a first answer free to give another
 // size than Open found, since nothing was cut to that one yet.
 //
-// Two answers with the same strong ETag are of the same bytes, whatever their
-// Last-Modified: a file served by several machines has one of each. Without
-// that proof a Last-Modified that moved is a file that changed.
-func (v *httpVersion) agree(header http.Header, size, off int64, whole bool) (int64, error) {
+// An answer that leaves out the ETag or the Last-Modified an earlier one gave is
+// taken for one of another version as well: a server gives them with every part
+// of the file, or with none. Two answers with the same strong ETag are of the
+// same bytes whatever their Last-Modified, since a file served by several
+// machines has one of each.
+func (v *httpVersion) agree(header http.Header, size int64, whole bool) (int64, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
 	etag, modified := header.Get("ETag"), header.Get("Last-Modified")
 
-	switch same := etag == v.etag && provesSameBytes(serverETag(etag)); {
-	case v.etag != "" && etag != "" && etag != v.etag:
-		return 0, fmt.Errorf("%w: its ETag was %s and is now %s", errChanged, v.etag, etag)
-	case !same && v.modified != "" && modified != "" && modified != v.modified:
-		return 0, fmt.Errorf("%w: it was last modified %s and is now %s", errChanged, v.modified, modified)
+	switch same := etag == v.etag && strongETag(etag); {
+	case v.etag != "" && etag != v.etag:
+		return 0, fmt.Errorf("%w: its ETag was %s and is now %s", errChanged, v.etag, cmp.Or(etag, "missing"))
+	case !same && v.modified != "" && modified != v.modified:
+		return 0, fmt.Errorf("%w: it was last modified %s and is now %s", errChanged, v.modified, cmp.Or(modified, "undated"))
 	case v.size >= 0 && size >= 0 && size != v.size && (v.read || !whole):
 		return 0, fmt.Errorf("%w: it was %d bytes long and is now %d", errChanged, v.size, size)
 	}
@@ -128,21 +136,28 @@ func (v *httpVersion) agree(header http.Header, size, off int64, whole bool) (in
 
 	if !v.read {
 		v.read = true
-		v.describe(header, off)
+		v.describe(header)
 	}
 
 	return v.size, nil
 }
 
 // describe makes header, of the first answer that gives bytes, what Stat
-// reports. What the answer leaves out is as Open found it, except the ETag when
-// the bytes were asked for from within the file: a caller tells by it that they
-// go on from those it has, and an answer without one does not say so.
-func (v *httpVersion) describe(header http.Header, off int64) {
-	for _, name := range []string{"ETag", "Last-Modified"} {
-		if found := v.header.Get(name); found != "" && header.Get(name) == "" && (off == 0 || name != "ETag") {
-			header.Set(name, found)
+// reports. What the answer leaves out is as Open found it, and does not count as
+// said of these bytes: a strong ETag becomes a weak one, and the Date goes, which
+// would vouch for a Last-Modified that is not of its own answer.
+func (v *httpVersion) describe(header http.Header) {
+	if found := v.header.Get("ETag"); found != "" && header.Get("ETag") == "" {
+		if strongETag(found) {
+			found = "W/" + found
 		}
+
+		header.Set("ETag", found)
+	}
+
+	if found := v.header.Get("Last-Modified"); found != "" && header.Get("Last-Modified") == "" {
+		header.Set("Last-Modified", found)
+		header.Del("Date")
 	}
 
 	v.header = header
@@ -297,7 +312,8 @@ func (f *httpFile) Seek(offset int64, whence int) (int64, error) {
 //
 // A 206 is trusted only for the bytes its Content-Range names. A 200 is the
 // whole file, from a server that does not support ranges, so what comes before
-// off is read and thrown away.
+// off is read and thrown away. One whose Content-Range says that it starts later
+// is not the whole file.
 //
 // The Range is sent for the whole file too, since the Content-Range of a 206
 // says how long the file is also where its Content-Length is missing.
@@ -339,20 +355,18 @@ func (f *httpFile) accept(resp *http.Response, off, end int64) (*httpBody, error
 	// Where the answer starts, where it ends, and how long the file is.
 	var start, stop, size int64 = 0, -1, contentLength(resp)
 
-	if partial {
-		got, ok := parseContentRange(resp.Header.Get("Content-Range"))
-		if !ok {
-			return nil, newStatusError(resp, "it does not say which bytes of the file it holds")
-		}
-
-		if got.first != off {
-			return nil, newStatusError(resp, fmt.Sprintf("it holds the file from byte %d on, not from byte %d", got.first, off))
-		}
-
+	switch got, named := parseContentRange(resp.Header.Get("Content-Range")); {
+	case partial && !named:
+		return nil, newStatusError(resp, "it does not say which bytes of the file it holds")
+	case partial && got.first != off:
+		return nil, newStatusError(resp, fmt.Sprintf("it holds the file from byte %d on, not from byte %d", got.first, off))
+	case partial:
 		start, stop, size = off, got.last+1, got.size
+	case named && got.first != 0:
+		return nil, newStatusError(resp, fmt.Sprintf("it holds the file from byte %d on, not all of it", got.first))
 	}
 
-	size, err := f.version.agree(resp.Header, size, off, off == 0 && end == 0)
+	size, err := f.version.agree(resp.Header, size, off == 0 && end == 0)
 	if err != nil {
 		return nil, fmt.Errorf("remote/file: read %s: %w", printable.URL(f.url), err)
 	}
@@ -365,7 +379,7 @@ func (f *httpFile) accept(resp *http.Response, off, end int64) (*httpBody, error
 			printable.URL(f.url), errChanged, size, stop-1)
 	}
 
-	body := &httpBody{file: f, body: resp.Body, at: start, stop: stop, size: size, end: end}
+	body := &httpBody{file: f, body: resp.Body, at: start, stop: stop, size: size, end: end, whole: !partial}
 
 	if start < off {
 		if _, err := io.CopyN(io.Discard, body, off-start); err != nil {
@@ -406,6 +420,8 @@ type httpBody struct {
 	stop int64 // where the answer ends, or -1 when it did not say
 	size int64 // where the file ends, or -1 when no answer said
 	end  int64 // where the range asked for ends, or 0 for the file's end
+
+	whole bool // the answer is all of the file, not a part of it
 }
 
 // Read implements [io.Reader].
@@ -441,8 +457,20 @@ func (b *httpBody) Read(p []byte) (int, error) {
 	}
 }
 
+// Close implements [io.Closer].
+func (b *httpBody) Close() error {
+	return b.body.Close() //nolint:wrapcheck // httpFile.closeBody wraps it, and nothing else reports it
+}
+
 // goOn replaces an answer that has ended before the file with the answer to a
 // request for the rest. Each has at least one byte more, so it comes to an end.
+//
+// [httpVersion.agree] holds the two to one version, by what they say of it. Of a
+// source that says nothing, or the same of two versions, they can be of two. A
+// download that goes on from a partial asks for a proof, [ResumeTag], because it
+// can do without the partial. This one cannot do without the rest: to ask for a
+// proof here would be to have no file at all from a server that sends pieces and
+// gives none.
 func (b *httpBody) goOn() error {
 	_ = b.body.Close()
 
@@ -458,11 +486,6 @@ func (b *httpBody) goOn() error {
 	*b = *next
 
 	return nil
-}
-
-// Close implements [io.Closer].
-func (b *httpBody) Close() error {
-	return b.body.Close() //nolint:wrapcheck // httpFile.closeBody wraps it, and nothing else reports it
 }
 
 // finish is io.EOF, with every byte of the file read, unless the body goes on:
@@ -486,6 +509,8 @@ func (b *httpBody) cutOff(err error) error {
 	}
 
 	switch {
+	case b.whole && errors.Is(err, io.EOF):
+		return fmt.Errorf("remote/file: read %s: %w: %w", at, errTooShort, io.ErrUnexpectedEOF)
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return fmt.Errorf("remote/file: read %s: cut off: %w", at, io.ErrUnexpectedEOF)
 	case b.file.fsys.context().Err() != nil:
@@ -508,8 +533,9 @@ type httpInfo struct {
 	size    int64
 	modTime time.Time
 	// header is that of the response that described the object, exposed through
-	// Sys so [ETag] can reach it. fs.FileInfo has no ETag and should not grow one
-	// — Sys is the standard library's own escape hatch for exactly this.
+	// Sys so [ETag] and [ResumeTag] can reach it. fs.FileInfo has no ETag and
+	// should not grow one — Sys is the standard library's own escape hatch for
+	// exactly this.
 	header http.Header
 }
 

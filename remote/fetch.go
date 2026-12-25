@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -140,10 +142,13 @@ func WithProgress(f func(downloaded, total int64)) ReadOption {
 // turns these fallbacks off.
 //
 // A download that is cut off keeps what arrived, and the next call asks only
-// for the rest, when the source can prove it still serves the same bytes: by a
-// strong ETag, or by the size and modification time of a file:// source. What is
-// cached is always one version of the file. A source that changes it while it is
-// downloaded fails the call, and the next call fetches the new version.
+// for the rest, when the source proves that it still serves the same bytes;
+// [file.ResumeTag] says what proves it.
+//
+// A file that changes while it is downloaded fails the call, or has it start
+// over, when the source shows the change by its ETag, its Last-Modified or its
+// size. A source that gives none of them, or the same ones for two versions,
+// cannot be held to one: [WithValidate] can check what is in the copy.
 func GetFile(ctx context.Context, id EndpointID, name string, opts ...ReadOption) (fsys FS, key string, err error) {
 	return Default().GetFile(ctx, id, name, opts...)
 }
@@ -512,10 +517,6 @@ var errSourceUnasked = errors.New("remote: the source could not be asked whether
 // IERS bulletin every process start and re-downloading it when it actually
 // grows, and an endpoint whose content changes without changing size is one
 // astrogo would need a checksum for regardless.
-//
-// The ETags are compared as weak ones, which is what HTTP asks of a cache's
-// check. The one on record came with the file and the current one with its
-// metadata, and a server can write W/"x" in one and "x" in the other.
 func unchanged(ctx context.Context, srcFS, cacheFS FS, name, cacheKey string) (bool, error) {
 	want, err := fs.Stat(cacheFS, cacheKey)
 	if err != nil {
@@ -532,10 +533,18 @@ func unchanged(ctx context.Context, srcFS, cacheFS FS, name, cacheKey string) (b
 	}
 
 	if recorded, current := file.RecordedETag(ctx, cacheFS, cacheKey), file.ETag(got); recorded != "" && current != "" {
-		return strings.TrimPrefix(recorded, `W/"`) == strings.TrimPrefix(current, `W/"`), nil
+		return sameVersion(recorded, current), nil
 	}
 
 	return want.Size() > 0 && want.Size() == got.Size(), nil
+}
+
+// sameVersion compares two of a source's [file.ETag] as weak ones, which is what
+// HTTP asks of a cache's check. The one on record came with the file and the
+// current one with its metadata, and a server can write W/"x" in one and "x" in
+// the other.
+func sameVersion(a, b string) bool {
+	return strings.TrimPrefix(a, `W/"`) == strings.TrimPrefix(b, `W/"`)
 }
 
 // fetchInto downloads srcFS/name into cacheFS/cacheKey. It owns all policy —
@@ -604,7 +613,8 @@ func (c *Client) transfer(ctx context.Context, id EndpointID, ep Endpoint, src, 
 		return fetched{}, fmt.Errorf("%w: %w", ErrDownloadFailed, err)
 	}
 
-	sourceETag := file.ETag(info)
+	// What a copy of this version is on record as, and what a part of it is.
+	sourceETag, tag := file.ETag(info), partialTag(ep, name, file.ResumeTag(info))
 
 	if err := c.notRejected(name, cacheKey, sourceETag); err != nil {
 		return fetched{}, err
@@ -617,7 +627,7 @@ func (c *Client) transfer(ctx context.Context, id EndpointID, ep Endpoint, src, 
 	var offset int64
 
 	if !cfg.fromStart {
-		if offset, err = file.ResumePoint(ctx, cacheFS, cacheKey, sourceETag); err != nil {
+		if offset, err = file.ResumePoint(ctx, cacheFS, cacheKey, tag); err != nil {
 			return fetched{}, fmt.Errorf("%w: %s: %w", ErrDownloadFailed, name, err)
 		}
 	}
@@ -650,26 +660,28 @@ func (c *Client) transfer(ctx context.Context, id EndpointID, ep Endpoint, src, 
 		return fetched{}, fmt.Errorf("%w: %w", ErrDownloadFailed, err)
 	}
 
-	switch same := file.ETag(served) == sourceETag && served.Size() == info.Size(); {
-	case offset > 0:
-		if !same || empty && served.Size() != offset {
-			return fetched{}, fmt.Errorf("%w: %s", errPartialUnusable, name)
-		}
-	case !same:
-		sourceETag = file.ETag(served)
+	servedTag := partialTag(ep, name, file.ResumeTag(served))
+	if offset > 0 && (servedTag != tag || empty && served.Size() != offset) {
+		return fetched{}, fmt.Errorf("%w: %s", errPartialUnusable, name)
+	}
+
+	// A source whose metadata always has another ETag than its file has a Mutable
+	// one fetched by every call: for all it says, the copy is out of date.
+	if now := versionOnRecord(info, served); now != sourceETag {
+		sourceETag = now
 
 		if err := c.notRejected(name, cacheKey, sourceETag); err != nil {
 			return fetched{}, err
 		}
+	}
 
-		if served.Size() != info.Size() {
-			if err := c.CheckDownload(id, name, served.Size()); err != nil {
-				return fetched{}, err
-			}
+	if served.Size() != info.Size() {
+		if err := c.CheckDownload(id, name, served.Size()); err != nil {
+			return fetched{}, err
 		}
 	}
 
-	info = served
+	info, tag = served, servedTag
 
 	if cfg.progress != nil {
 		body = &progressReader{r: body, total: info.Size(), read: offset, onProgress: cfg.progress}
@@ -726,7 +738,7 @@ func (c *Client) transfer(ctx context.Context, id EndpointID, ep Endpoint, src, 
 		return nil
 	}
 
-	if err := file.StageAndPromote(ctx, cacheFS, cacheKey, body, offset, sourceETag, check); err != nil {
+	if err := file.StageAndPromote(ctx, cacheFS, cacheKey, body, offset, tag, check); err != nil {
 		if offset > 0 {
 			if left, leftErr := file.Exists(ctx, cacheFS, file.PartialKey(cacheKey)); leftErr == nil && !left {
 				return fetched{}, fmt.Errorf("%w: %w", errPartialUnusable, err)
@@ -767,6 +779,38 @@ func (c *Client) transfer(ctx context.Context, id EndpointID, ep Endpoint, src, 
 	return got, nil
 }
 
+// partialTag is what a partial download of ep's file name is kept under: tag, its
+// [file.ResumeTag], and the source it came from. That tag compares versions of
+// one file, while [SetURL] can point ep at another, and [WithCacheName] can have
+// two under one cache key. The source is there as a hash, since a URL can hold a
+// credential. No tag stays none.
+func partialTag(ep Endpoint, name, tag string) string {
+	if tag == "" {
+		return ""
+	}
+
+	source := sha256.Sum256([]byte(ep.URL + "\x00" + name))
+
+	return tag + " of " + hex.EncodeToString(source[:])
+}
+
+// versionOnRecord is the [file.ETag] to keep beside a copy of the file that was
+// served, for the next call to compare with that of the source's metadata, which
+// found is. Metadata without an ETag gives one made of the size and the time, and
+// the file's own ETag would never match it.
+func versionOnRecord(found, served fs.FileInfo) string {
+	if made := file.ETag(untagged{served}); made != "" && file.ETag(found) == file.ETag(untagged{found}) {
+		return made
+	}
+
+	return file.ETag(served)
+}
+
+// untagged is an object without the headers it came with.
+type untagged struct{ fs.FileInfo }
+
+func (untagged) Sys() any { return nil }
+
 // notRejected refuses the source version sourceETag of name when this client
 // has refused it before: the same bytes would fail the same way, so they are
 // not fetched.
@@ -782,21 +826,28 @@ func (c *Client) notRejected(name, cacheKey, sourceETag string) error {
 // begin reads the first bytes of r, which is when a source is asked for them,
 // and returns all of r, its error included, and whether it ends there.
 func begin(r io.Reader) (body io.Reader, empty bool) {
-	first := make([]byte, 32<<10)
+	var (
+		first = make([]byte, 32<<10)
+		n     int
+		err   error
+	)
 
-	n, err := io.ReadAtLeast(r, first, 1)
+	for n == 0 && err == nil {
+		n, err = r.Read(first)
+	}
 
-	switch {
-	case err == nil:
+	switch err {
+	case nil:
 		return io.MultiReader(bytes.NewReader(first[:n]), r), false
-	case err == io.EOF:
-		return bytes.NewReader(nil), true
+	case io.EOF:
+		return bytes.NewReader(first[:n]), n == 0
 	default:
-		return failedReader{err}, false
+		return io.MultiReader(bytes.NewReader(first[:n]), failedReader{err}), false
 	}
 }
 
-// failedReader is a source that gave no byte: it is not to be asked again.
+// failedReader is a source that failed: it is not to be asked again, which has an
+// HTTP one go on with whatever it serves by then.
 type failedReader struct{ err error }
 
 func (r failedReader) Read([]byte) (int, error) { return 0, r.err }

@@ -54,7 +54,7 @@ func (f *hookFile) ReadAt(p []byte, off int64) (int, error) {
 		err = io.EOF // which io.ReaderAt allows beside the last byte
 	}
 
-	return n, err //nolint:wrapcheck // a pass-through
+	return n, err
 }
 
 func (f *hookFile) Close() error {

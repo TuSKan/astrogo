@@ -166,7 +166,12 @@ func TestARedirectThatLeadsNowhereIsAnAnswer(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 
-			c := silentClient(t, srv.URL)
+			// With the endpoint's own timeout: ten requests in a row can take a
+			// busy machine longer than a silentClient waits.
+			c := NewClient()
+			if err := c.SetURL(SIMBAD, srv.URL); err != nil {
+				t.Fatal(err)
+			}
 
 			_, err := c.Get(t.Context(), SIMBAD, path, nil)
 

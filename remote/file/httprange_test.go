@@ -220,6 +220,22 @@ func TestHTTPRangeIsTheBytesAskedForOrAnError(t *testing.T) {
 			status: http.StatusNoContent,
 		},
 		{
+			name: "the whole file, by its range",
+			get: func(w http.ResponseWriter, _, _ int) {
+				w.Header().Set("Content-Range", "bytes 0-999/1000")
+				answerWhole(w, body, 1000)
+			},
+		},
+		{
+			name: "the range, as the whole file",
+			get: func(w http.ResponseWriter, first, last int) {
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/1000", first, last))
+				answerUnsized(w, body[first:])
+			},
+			is:     ErrHTTPStatus,
+			status: http.StatusOK,
+		},
+		{
 			name: "a promise",
 			get: func(w http.ResponseWriter, _, _ int) {
 				w.WriteHeader(http.StatusAccepted)
@@ -399,6 +415,7 @@ func TestHTTPRangeIsTheBytesAskedForOrAnError(t *testing.T) {
 					}
 
 					first, last := asked(t, r, len(body))
+
 					if good {
 						good = false
 
@@ -541,7 +558,7 @@ func TestHTTPFirstAnswerSettlesTheVersion(t *testing.T) {
 		modified string
 	}{
 		{"of another ETag", http.Header{"Etag": {`"v2"`}, "Last-Modified": {newer}}, "v2", newer},
-		{"of no ETag", http.Header{"Last-Modified": {newer}}, "v1", newer},
+		{"of no ETag", http.Header{"Last-Modified": {newer}}, `W/"v1`, newer},
 		{"of no time", http.Header{"Etag": {`"v2"`}}, "v2", older},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -593,18 +610,28 @@ func TestHTTPLaterAnswerIsOfTheFirstVersion(t *testing.T) {
 	const older, newer = "Wed, 21 Oct 2015 07:27:59 GMT", "Wed, 21 Oct 2015 07:28:00 GMT"
 
 	for _, tc := range []struct {
-		name     string
-		etag     string
-		modified string // that of the later answers
-		size     int    // likewise
-		is       error
+		name string
+		etag string // that of the first answer
+		// Those of the later answers.
+		again    string
+		modified string
+		size     int
+
+		is error
 	}{
-		{"the same", "", older, 1000, nil},
-		{"of another size", "", older, 1010, errChanged},
-		{"of another size, by the same ETag", `"v1"`, older, 1010, errChanged},
-		{"newer, by the same strong ETag", `"v1"`, newer, 1000, nil},
-		{"newer, by the same weak ETag", `W/"v1"`, newer, 1000, errChanged},
-		{"newer, by no ETag", "", newer, 1000, errChanged},
+		{"the same", "", "", older, 1000, nil},
+		{"of another size", "", "", older, 1010, errChanged},
+		{"of another size, by the same ETag", `"v1"`, `"v1"`, older, 1010, errChanged},
+		{"of another ETag", `"v1"`, `"v2"`, older, 1000, errChanged},
+		{"of a weak ETag that was strong", `"v1"`, `W/"v1"`, older, 1000, errChanged},
+		{"of no ETag any more", `"v1"`, "", older, 1000, errChanged},
+		{"of an ETag by now", "", `"v1"`, older, 1000, nil},
+		{"newer, by the same strong ETag", `"v1"`, `"v1"`, newer, 1000, nil},
+		{"newer, by the same weak ETag", `W/"v1"`, `W/"v1"`, newer, 1000, errChanged},
+		{"newer, by no ETag", "", "", newer, 1000, errChanged},
+		{"newer, by an ETag by now", "", `"v1"`, newer, 1000, errChanged},
+		{"of no time any more, by the same strong ETag", `"v1"`, `"v1"`, "", 1000, nil},
+		{"of no time any more, by no ETag", "", "", "", 1000, errChanged},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -612,12 +639,12 @@ func TestHTTPLaterAnswerIsOfTheFirstVersion(t *testing.T) {
 			var gets atomic.Int32
 
 			f := openRanged(t.Context(), t, func(w http.ResponseWriter, r *http.Request) {
-				modified, size := older, 1000
+				etag, modified, size := tc.etag, older, 1000
 				if r.Method == http.MethodGet && gets.Add(1) > 1 {
-					modified, size = tc.modified, tc.size
+					etag, modified, size = tc.again, tc.modified, tc.size
 				}
 
-				w.Header().Set("ETag", tc.etag)
+				w.Header().Set("ETag", etag)
 				w.Header().Set("Last-Modified", modified)
 				answerWhole(w, payload(size), size)
 			})
@@ -679,45 +706,89 @@ func TestHTTPReadAtAsksForNoMoreThanItsRange(t *testing.T) {
 	}
 }
 
-// TestHTTPStatOfARestThatNamesNoETag: a download that goes on from a partial
-// asks Stat which version its bytes are of. An answer that does not say leaves
-// that open, and what the HEAD said does not close it.
-func TestHTTPStatOfARestThatNamesNoETag(t *testing.T) {
+// TestHTTPStatVouchesForNoMoreThanTheAnswer: a download asks Stat which version
+// its bytes are of. An answer that does not say leaves that open, and what the
+// HEAD said does not close it.
+func TestHTTPStatVouchesForNoMoreThanTheAnswer(t *testing.T) {
 	t.Parallel()
 
+	const modified, date = "Wed, 19 Jun 2013 14:47:30 GMT", "Wed, 01 Jul 2026 00:00:00 GMT"
+
 	body := payload(1000)
+	dated := `"` + modified + `", 1000 bytes`
 
-	f := openRanged(t.Context(), t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodHead {
-			w.Header().Set("ETag", `"v1"`)
-			w.Header().Set("Content-Length", "1000")
+	for _, tc := range []struct {
+		name        string
+		head, get   http.Header
+		found, read string // the ResumeTag of each
+		etag        string // the ETag once it is read
+	}{
+		{"all of it", http.Header{"Etag": {`"v1"`}}, http.Header{"Etag": {`"v1"`}}, `"v1"`, `"v1"`, "v1"},
+		{"no ETag", http.Header{"Etag": {`"v1"`}}, nil, `"v1"`, "", `W/"v1`},
+		{"no ETag, that was weak", http.Header{"Etag": {`W/"v1"`}}, nil, "", "", `W/"v1`},
+		{
+			"no ETag, but a time", http.Header{"Etag": {`"v1"`}}, http.Header{"Last-Modified": {modified}},
+			`"v1"`, "", `W/"v1`,
+		},
+		{
+			"a time", http.Header{"Last-Modified": {modified}}, http.Header{"Last-Modified": {modified}},
+			dated, dated, "W/1000-1371653250000000000",
+		},
+		{"no time", http.Header{"Last-Modified": {modified}}, nil, dated, "", "W/1000-1371653250000000000"},
+		{"an ETag of its own", http.Header{"Last-Modified": {modified}}, http.Header{"Etag": {`"v1"`}}, dated, `"v1"`, "v1"},
+	} {
+		for _, from := range []int{0, 400} {
+			t.Run(fmt.Sprintf("%s, from %d", tc.name, from), func(t *testing.T) {
+				t.Parallel()
 
-			return
+				f := openRanged(t.Context(), t, func(w http.ResponseWriter, r *http.Request) {
+					header := tc.get
+					if r.Method == http.MethodHead {
+						header = tc.head
+					}
+
+					w.Header().Set("Date", date)
+
+					for name := range header {
+						w.Header().Set(name, header.Get(name))
+					}
+
+					if r.Method == http.MethodHead {
+						w.Header().Set("Content-Length", "1000")
+
+						return
+					}
+
+					first, last := asked(t, r, len(body))
+					answerPart(w, body, first, last, 1000)
+				})
+
+				stat := func() fs.FileInfo {
+					info, err := f.Stat()
+					if err != nil {
+						t.Fatalf("Stat: %v", err)
+					}
+
+					return info
+				}
+
+				if got := ResumeTag(stat()); got != tc.found {
+					t.Errorf("ResumeTag before the first read = %s, want the HEAD's %s", got, tc.found)
+				}
+
+				if got, err := ways["Read after Seek"](f, from, 0); err != nil || !bytes.Equal(got, body[from:]) {
+					t.Fatalf("read %d bytes, %v", len(got), err)
+				}
+
+				if got := ResumeTag(stat()); got != tc.read {
+					t.Errorf("ResumeTag of what was read = %s, want %s", got, tc.read)
+				}
+
+				if got := ETag(stat()); got != tc.etag {
+					t.Errorf("ETag of what was read = %s, want %s", got, tc.etag)
+				}
+			})
 		}
-
-		first, last := asked(t, r, len(body))
-		answerPart(w, body, first, last, 1000)
-	})
-
-	stat := func() string {
-		info, err := f.Stat()
-		if err != nil {
-			t.Fatalf("Stat: %v", err)
-		}
-
-		return ETag(info)
-	}
-
-	if got := stat(); got != "v1" {
-		t.Errorf("ETag before the first read = %q, want the HEAD's", got)
-	}
-
-	if got, err := ways["Read after Seek"](f, 400, 0); err != nil || !bytes.Equal(got, body[400:]) {
-		t.Fatalf("the rest = %d bytes, %v", len(got), err)
-	}
-
-	if got := stat(); got != "" {
-		t.Errorf("ETag of a rest that names none = %q, want none", got)
 	}
 }
 

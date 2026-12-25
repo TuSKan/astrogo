@@ -50,9 +50,10 @@
 // controls apply uniformly to files and APIs alike.
 //
 // An endpoint's [Endpoint.Mirrors] are asked in turn when its own host is not
-// serving: no answer, a 404 or a 405, or a 429 or a 5xx after its retries,
-// and asked without the endpoint's token. SIMBAD carries the CfA and IDIA
-// copies, and each Gaia archive two of ESA, Gaia@AIP and ARI Heidelberg.
+// serving: no answer, a redirect that leads nowhere, a 404 or a 405, or a 429 or
+// a 5xx after its retries, and asked without the endpoint's token. SIMBAD carries
+// the CfA and IDIA copies, and each Gaia archive two of ESA, Gaia@AIP and ARI
+// Heidelberg.
 // [SetURL] clears them, since a URL you chose is the one you want, and takes
 // any URL [OpenFS] understands, including its two portable wrappers: ?prefix=
 // scopes into a subdirectory, and ?key= serves one exact object under
@@ -124,16 +125,16 @@
 // validating them before anything appears at the cache key.
 //
 // A transfer that is cut off keeps what arrived, and the next GetFile asks for
-// the rest, when the source proves that it is the rest of the same file: by the
-// same strong ETag, or for a file:// source by the same size and modification
-// time, to a fraction of a second. With a weak ETag, with a Last-Modified
-// alone, or with a file that has changed, the file is fetched from its start. A
-// source that does not support ranges sends the whole file, and the bytes that
-// are already here are skipped.
+// the rest alone, when the source proves that it is the rest of the same file;
+// [github.com/TuSKan/astrogo/remote/file.ResumeTag] says what proves it. Any
+// other file is fetched from its start. A source that does not support ranges
+// sends the whole file, and the bytes that are already here are skipped.
 //
-// A copy is cached only when it has the length the source gave and is one
-// version of the file. A source that changes the file while it is downloaded
-// fails the call, and the next call fetches the new version.
+// A copy is cached only when it has the length the source gave, if it gave one. A
+// file that changes while it is downloaded fails the call, or has it start over,
+// when the source shows the change by its ETag, its Last-Modified or its size. Of
+// a source that shows it by none of them a copy can hold two versions, which only
+// [WithValidate] or [WithRead] can find.
 //
 // The policy is asked before any request. A caller whose policy refuses is
 // served what is cached, mutable or not, as offline mode serves it, and

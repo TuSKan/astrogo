@@ -9,13 +9,15 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// SourceETagSuffix names the sidecar recording the source ETag a partially
-// downloaded object was fetched under.
+// SourceETagSuffix names the sidecar that says which version of its source an
+// object is of: the [ETag] of a cached one, and the tag that one which is
+// partially downloaded is kept under, see [ResumeTag].
 //
 // # A sidecar, not object metadata
 //
@@ -270,19 +272,18 @@ func TryLock(ctx context.Context, fsys fs.FS, cacheKey string) (release func(), 
 // PartialKey names the in-progress body for cacheKey.
 func PartialKey(cacheKey string) string { return cacheKey + ".part" }
 
-// ResumePoint reports how many bytes of cacheKey a previous attempt
-// already fetched and can be safely reused, given the source's current
-// ETag. It returns 0 — discarding any unusable leftover on the way — when
-// there is no partial, the partial is empty, it recorded no ETag, the
-// source has changed since it was written, or its ETag is no proof of the same
-// bytes: a weak one, or a Last-Modified in whole seconds.
+// ResumePoint reports how many bytes of cacheKey a previous attempt already
+// fetched that can be gone on from, when tag is that of the source as it is now,
+// see [ResumeTag]. It returns 0 when there is no partial, or an empty one, and
+// also, discarding the partial on the way, when that was recorded under another
+// tag or under none, or when tag is "".
 //
 // A partial whose ETag sidecar exists but cannot be read is neither resumed
 // nor discarded: the error is returned, and the caller must not start over,
 // since a fresh download is written over the partial: a transient sharing
 // violation on Windows must not throw away what a multi-gigabyte download has
 // fetched so far.
-func ResumePoint(ctx context.Context, fsys fs.FS, cacheKey, sourceETag string) (int64, error) {
+func ResumePoint(ctx context.Context, fsys fs.FS, cacheKey, tag string) (int64, error) {
 	bound := WithContext(ctx, fsys)
 	pKey := PartialKey(cacheKey)
 
@@ -306,7 +307,7 @@ func ResumePoint(ctx context.Context, fsys fs.FS, cacheKey, sourceETag string) (
 		return 0, err
 	}
 
-	if recorded != sourceETag || !provesSameBytes(sourceETag) {
+	if tag == "" || recorded != tag {
 		// One that cannot be removed now stops writePartial, if it still
 		// cannot be by then.
 		_ = discardPartial(ctx, fsys, pKey)
@@ -333,8 +334,8 @@ func RecordedETag(ctx context.Context, fsys fs.FS, key string) string {
 }
 
 // ETag returns a validator for an object: a token that changes when the object
-// does, used to decide whether a cached copy is still current and whether a
-// partial download can be resumed onto.
+// does, used to decide whether a cached copy is still current. It does not prove
+// two objects the same to the byte, as [ResumeTag] does.
 //
 // Two sources, in order.
 //
@@ -348,19 +349,17 @@ func RecordedETag(ctx context.Context, fsys fs.FS, key string) string {
 // different content of the same length in the same nanosecond would not be
 // noticed — which is why the server's is preferred whenever offered.
 //
-// Both decide whether a cached copy is current. A partial download is gone on
-// with only after a server's strong ETag, or the size and time of a source
-// whose clock counts fractions of a second, as a file:// one's does: see
-// [ResumePoint].
-//
 // When there is neither, "" — meaning "cannot tell", which every caller here
 // treats as "assume changed" rather than as "unchanged". A zero modification
 // time is the case that produces it: a backend that reports no time at all has
 // told us nothing, and a validator built from nothing would match itself
 // forever.
+//
+// It is on record beside cached copies, and written otherwise it would have each
+// of them fetched again.
 func ETag(info fs.FileInfo) string {
 	if header, ok := info.Sys().(http.Header); ok {
-		if tag := serverETag(header.Get("ETag")); tag != "" {
+		if tag := strings.Trim(header.Get("ETag"), `"`); tag != "" {
 			return tag
 		}
 	}
@@ -370,49 +369,105 @@ func ETag(info fs.FileInfo) string {
 		return ""
 	}
 
-	// The seconds and the nanoseconds apart, since an int64 of nanoseconds holds
-	// only the years 1678 to 2262 and a server may say any.
-	return fmt.Sprintf("W/%d-%d%09d", info.Size(), mod.Unix(), mod.Nanosecond())
+	return "W/" + strconv.FormatInt(info.Size(), 10) + "-" + strconv.FormatInt(mod.UnixNano(), 10)
 }
 
-// serverETag is the ETag header a server sent as [ETag] gives it: what a strong
-// one, "x", has between its quotes, and W/"x for any other, which leaves none to
-// be taken for the validator ETag makes itself. A strong ETag is a promise, and
-// a header that is not written as one, w/"x" or a bare x, does not make it.
-func serverETag(header string) string {
-	header = strings.TrimSpace(header)
+// ResumeTag returns the tag that a partial download of the object info describes
+// is kept under, or "" when nothing proves that every version of the object with
+// that tag has the same bytes. A download goes on from a partial only when three
+// tags are equal, and not "": the partial's, that of the source as it is now, and
+// that of the answer that gives the rest.
+//
+// This is what proves it:
+//
+//   - A strong ETag, "x", which promises just that. A weak one, W/"x", says that
+//     the bytes may differ, and a header written like neither promises nothing.
+//     Beside either of those, nothing else counts.
+//   - Without an ETag, a Last-Modified together with the size, when the same
+//     answer was given a day later or more, by its Date and its Age: a file that
+//     is written to after that answer gets a later one. RFC 9110, section
+//     8.8.2.2, takes it for strong for that reason. Many archives, NAIF's among
+//     them, give no more.
+//   - Without a server, as for a file:// source, the size and a modification
+//     time that counts fractions of a second. A file can be written to twice
+//     within a whole one.
+//
+// A Last-Modified from before there were web servers, or a Date that is yet to
+// come, is that of a clock that is wrong, and proves nothing. A file replaced by
+// one that was given the same time, and has the same size, is not noticed.
+//
+// Two objects can have the same tag, since it tells apart the versions of one. A
+// caller whose source can become another one keeps a partial under the name of its
+// source as well.
+func ResumeTag(info fs.FileInfo) string {
+	mod := info.ModTime().UTC()
 
-	if tag, ok := strings.CutPrefix(header, `"`); ok {
-		if tag, ok = strings.CutSuffix(tag, `"`); ok && !strings.Contains(tag, `"`) {
-			return tag
+	header, served := info.Sys().(http.Header)
+	if !served {
+		if mod.Nanosecond() == 0 {
+			return ""
 		}
+
+		return ETag(info)
 	}
 
-	tag := strings.TrimPrefix(strings.TrimPrefix(header, "W/"), "w/")
-	if tag = strings.Trim(tag, `"`); tag == "" {
+	switch etag := header.Get("ETag"); {
+	case strongETag(etag):
+		return etag
+	case etag != "":
 		return ""
 	}
 
-	return `W/"` + tag
-}
-
-// provesSameBytes reports whether two objects with the [ETag] tag are the same
-// to the byte, which is what it takes to go on from a part of one with the rest
-// of the other.
-//
-// A server's strong ETag promises that, and its weak one, W/"x, says in so many
-// words that it does not. One made from size and time is as good as its clock:
-// a disk's counts in fractions of a second, and HTTP's Last-Modified in whole
-// ones, within which a file can be written twice.
-func provesSameBytes(tag string) bool {
-	made, weak := strings.CutPrefix(tag, "W/")
-	if !weak {
-		return tag != ""
+	date, err := http.ParseTime(header.Get("Date"))
+	if err != nil || mod.Year() < firstWebServer || time.Until(date) > clockMargin {
+		return ""
 	}
 
-	_, at, ok := strings.Cut(made, "-")
+	// A cache can write its own time as the Date. How long ago the server
+	// answered, its Age then says. One that keeps the server's Date is taken to
+	// be older than it is, which errs on the safe side.
+	if value := header.Get("Age"); value != "" {
+		age, err := strconv.ParseUint(value, 10, 31) // seconds: RFC 9111, section 1.2.2
+		if err != nil {
+			return ""
+		}
 
-	return ok && !strings.HasPrefix(made, `"`) && !strings.HasSuffix(at, "000000000")
+		date = date.Add(-time.Duration(age) * time.Second)
+	}
+
+	if date.Sub(mod) < clockMargin {
+		return ""
+	}
+
+	// The size too, for a file replaced by one that was given the same time. No
+	// ETag header ends like this, and none that an earlier astrogo recorded
+	// begins like this: it took the quotes off, and held a Last-Modified to be
+	// proof whatever the Date.
+	return `"` + mod.Format(http.TimeFormat) + `", ` + strconv.FormatInt(info.Size(), 10) + " bytes"
+}
+
+// clockMargin is how far apart two clocks may be, that by which a file is dated
+// and that by which an answer is: a file written to after an answer that is this
+// much later than its Last-Modified cannot get the same one again. RFC 7232,
+// section 2.2.2, allowed a minute, which covers clocks that drift. One that takes
+// its local time for GMT is up to 14 hours off, and a day covers that and the
+// drift. It does not cover two that do so on opposite sides of the date line,
+// which are up to 26 hours apart. A day costs only that a file published since
+// yesterday is fetched from its start.
+const clockMargin = 24 * time.Hour
+
+// firstWebServer is the year in which there was one for the public. A server
+// that does not know when a file was written may give the zero of some clock,
+// the same for every version of the file: 1601 is that of Windows, 1970 of
+// Unix, and 1980 of a ZIP archive.
+const firstWebServer = 1991
+
+// strongETag reports whether an ETag header is written as a strong one, "x".
+func strongETag(header string) bool {
+	tag, opened := strings.CutPrefix(header, `"`)
+	tag, closed := strings.CutSuffix(tag, `"`)
+
+	return opened && closed && tag != "" && !strings.Contains(tag, `"`)
 }
 
 // readETag returns the ETag recorded beside a staged object, or "".
@@ -455,8 +510,8 @@ const (
 // Exported because whether a cached object keeps its ETag is a policy question
 // and policy lives in remote: only a Mutable endpoint's freshness check ever
 // reads one, so an immutable kernel — the multi-gigabyte case — gets no sidecar
-// at all. Inside this package it is used for the partial download, where resume
-// needs it whatever the endpoint is.
+// at all. Inside this package it records the tag of a partial download, whatever
+// the endpoint is.
 func WriteETag(ctx context.Context, fsys fs.FS, key, sourceETag string) error {
 	if sourceETag == "" {
 		return nil
@@ -480,23 +535,24 @@ func WriteETag(ctx context.Context, fsys fs.FS, key, sourceETag string) error {
 // file over when offset is zero.
 //
 // A body that ends in an error leaves what it gave as the partial for the next
-// attempt, also when ctx has ended, unless sourceETag is no proof that the next
-// attempt will be given the same bytes. One that gives nothing before the error
-// leaves everything as it was. The partial is removed when it is what failed:
-// check refused it, or the source has other bytes at offset than those that go
-// on from it. So a caller whose offset was not zero, and who finds no partial
-// after an error, can start over.
+// attempt, also when ctx has ended, recorded under tag, that of the answer that
+// gave it, see [ResumeTag]. When that is "", nothing could go on from it, and it
+// is not kept. A body that gives nothing before the error leaves everything as it
+// was. The partial is removed when it is what failed: check refused it, or the
+// source has other bytes at offset than those that go on from it. So a caller
+// whose offset was not zero, and who finds no partial after an error, can start
+// over.
 //
 // A filesystem here replaces an object and adds to none, so going on from a
 // partial costs one copy of it, made once body has given its first bytes.
 //
 // Two calls for one cacheKey must not overlap: see [AcquireLock].
 func StageAndPromote(ctx context.Context, fsys fs.FS, cacheKey string,
-	body io.Reader, offset int64, sourceETag string, check func(fsys fs.FS, key string) error,
+	body io.Reader, offset int64, tag string, check func(fsys fs.FS, key string) error,
 ) error {
 	pKey := PartialKey(cacheKey)
 
-	if err := writePartial(ctx, fsys, pKey, body, offset, sourceETag); err != nil {
+	if err := writePartial(ctx, fsys, pKey, body, offset, tag); err != nil {
 		return err
 	}
 
@@ -545,22 +601,26 @@ func promote(ctx context.Context, fsys fs.FS, cacheKey, writeKey string) error {
 }
 
 // writePartial makes the partial at pKey what it holds up to offset followed by
-// body, with sourceETag on record beside it. An error from body leaves behind
-// what [StageAndPromote] says it does.
+// body, with tag on record beside it. An error from body leaves behind what
+// [StageAndPromote] says it does.
 //
 // Nothing is written before body has given a byte. A source that refuses, or is
 // out of service, costs no copy of a partial that may be gigabytes, and leaves
-// no ETag of a download that never began.
+// no tag of a download that never began.
 //
 // # The order of the writes
 //
-// A partial beside the ETag of another version would be continued with that
+// A partial beside the tag of another version would be continued with that
 // version's bytes. So a download from the start first removes the old partial,
-// and goes no further if it cannot, then records the ETag, and only then writes
-// the new one. A crash anywhere between leaves an ETag with no partial, which
-// is inert. One that goes on from a partial leaves the ETag alone, and replaces
-// the partial in one step with a longer one of the same version.
-func writePartial(ctx context.Context, fsys fs.FS, pKey string, body io.Reader, offset int64, sourceETag string) error {
+// and goes no further if it cannot, then records the tag, and only then writes
+// the new one. A crash anywhere between leaves a tag with no partial, which is
+// inert. One that goes on from a partial leaves the tag alone, and replaces the
+// partial in one step with a longer one of the same version.
+//
+// The tag is read again before a partial is kept. A download that takes longer
+// than its lock is honored, [staleLockAge], can be joined by another, which by
+// then has put its own there.
+func writePartial(ctx context.Context, fsys fs.FS, pKey string, body io.Reader, offset int64, tag string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("remote: open staging %s: %w", pKey, err)
 	}
@@ -576,32 +636,42 @@ func writePartial(ctx context.Context, fsys fs.FS, pKey string, body io.Reader, 
 		return fmt.Errorf("remote: open staging %s: %w", pKey, ErrReadOnly)
 	}
 
-	first := make([]byte, 32<<10)
+	var (
+		first   = make([]byte, 32<<10)
+		n       int
+		bodyErr error
+	)
 
-	n, err := io.ReadAtLeast(body, first, 1)
+	for n == 0 && bodyErr == nil {
+		n, bodyErr = body.Read(first)
+	}
 
 	switch {
-	case err == io.EOF && offset > 0:
+	case bodyErr == nil:
+		body = io.MultiReader(bytes.NewReader(first[:n]), body)
+	case n > 0:
+		// An error that came with bytes is not to be asked for again: a source
+		// that is read after it may go on with other bytes.
+		body = io.MultiReader(bytes.NewReader(first[:n]), readerFunc(func([]byte) (int, error) {
+			return 0, bodyErr //nolint:wrapcheck // the body's own error, which is wrapped below
+		}))
+	case bodyErr == io.EOF && offset > 0:
 		return nil // the partial was all of it
-	case err != nil && err != io.EOF:
-		if contradictsPartial(err) {
+	case bodyErr != io.EOF:
+		if contradictsPartial(bodyErr) {
 			_ = discardPartial(ctx, fsys, pKey)
 		}
 
-		return fmt.Errorf("remote: write staging %s: %w", pKey, err)
+		return fmt.Errorf("remote: write staging %s: %w", pKey, bodyErr)
 	}
-
-	resumable := provesSameBytes(sourceETag)
 
 	if offset == 0 {
 		if err := discardPartial(ctx, fsys, pKey); err != nil {
 			return err
 		}
 
-		if resumable {
-			if err := WriteETag(ctx, fsys, pKey, sourceETag); err != nil {
-				return fmt.Errorf("remote: record etag for %s: %w", pKey, err)
-			}
+		if err := WriteETag(ctx, fsys, pKey, tag); err != nil {
+			return fmt.Errorf("remote: record etag for %s: %w", pKey, err)
 		}
 	}
 
@@ -610,17 +680,17 @@ func writePartial(ctx context.Context, fsys fs.FS, pKey string, body io.Reader, 
 		return fmt.Errorf("remote: open staging %s: %w", pKey, err)
 	}
 
-	added, err := appendTo(caller, w, bound, pKey, offset, io.MultiReader(bytes.NewReader(first[:n]), body))
+	added, err := appendTo(caller, w, bound, pKey, offset, body)
 
 	switch {
 	case err != nil && contradictsPartial(err):
 		abort(w)
 
 		_ = discardPartial(ctx, fsys, pKey)
-	case err != nil && (added == 0 || !resumable):
+	case err != nil && (added == 0 || tag == "" || RecordedETag(ctx, fsys, pKey) != tag):
 		abort(w)
 	default:
-		err = errors.Join(err, w.Close())
+		err = errors.Join(err, commit(w))
 	}
 
 	if err != nil {
@@ -628,6 +698,22 @@ func writePartial(ctx context.Context, fsys fs.FS, pKey string, body io.Reader, 
 	}
 
 	return nil
+}
+
+// commit closes w, the write of a partial, once what it holds is on the disk. A
+// file system can write a file's name and length down before its bytes, and after
+// a power cut the next download would go on from the zeros that are there
+// instead. A writer to no disk, as that of a mem:// filesystem, has no Sync.
+func commit(w io.WriteCloser) error {
+	if disk, ok := w.(interface{ Sync() error }); ok {
+		if err := disk.Sync(); err != nil {
+			abort(w)
+
+			return fmt.Errorf("sync: %w", err)
+		}
+	}
+
+	return w.Close() //nolint:wrapcheck // writePartial names the object
 }
 
 // appendTo writes the first offset bytes of the partial at pKey into w, then
@@ -647,7 +733,7 @@ func appendTo(ctx context.Context, w io.Writer, fsys fs.FS, pKey string, offset 
 				return 0, err //nolint:wrapcheck // the caller's own, wrapped below
 			}
 
-			return old.Read(p) //nolint:wrapcheck // io.EOF must pass as it is, and the rest is wrapped below
+			return old.Read(p)
 		}), offset)
 		_ = old.Close()
 
@@ -666,20 +752,28 @@ func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
 
 // contradictsPartial reports whether err, from a source asked for the bytes
 // after a partial, says that it has none that go on from it: it serves another
-// version by now, or answers with another range than the one asked for. Any
-// other error, a cut-off transfer or a server out of service, says nothing about
-// the partial.
+// version by now, or answers with another range than the one asked for, or with a
+// part of the file as if it were the whole. Any other error, a cut-off transfer
+// or a server out of service, says nothing about the partial.
 func contradictsPartial(err error) bool {
-	if errors.Is(err, errChanged) {
+	if errors.Is(err, errChanged) || errors.Is(err, errTooShort) {
 		return true
 	}
 
 	answer, ok := errors.AsType[*statusError](err)
+	if !ok {
+		return false
+	}
 
-	return ok && (answer.code == http.StatusPartialContent || answer.code == http.StatusRequestedRangeNotSatisfiable)
+	switch answer.code {
+	case http.StatusOK, http.StatusPartialContent, http.StatusRequestedRangeNotSatisfiable:
+		return true
+	default:
+		return false
+	}
 }
 
-// discardPartial removes the partial at pKey, and then the ETag beside it: the
+// discardPartial removes the partial at pKey, and then the tag beside it: the
 // other way round, a crash or a failure between the two would leave a partial
 // that says nothing of its version. A missing one is no error. It does its work
 // after ctx has ended too, since what it leaves behind can be gigabytes.

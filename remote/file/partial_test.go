@@ -2,6 +2,7 @@ package file
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -153,18 +154,16 @@ func cutAfter(b []byte) io.Reader {
 // TestACrashMixesNoTwoVersions kills a download before each of the changes it
 // makes to the cache, in turn, and has the next process take up what is left.
 //
-// Whatever that is, a partial beside an ETag must be of the version the ETag
-// names, since the next download goes on from it with that version's bytes. And
-// one that can be gone on with must have its ETag, or it was kept for nothing.
+// Whatever that is, a partial beside a tag must be of the version the tag names,
+// since the next download goes on from it with that version's bytes. And one
+// that can be gone on with must have its tag, or it was kept for nothing.
 func TestACrashMixesNoTwoVersions(t *testing.T) {
 	t.Parallel()
 
 	versions := map[string][]byte{
 		"v1": bytes.Repeat([]byte("1"), 1000),
 		"v2": bytes.Repeat([]byte("2"), 900),
-		// No ETag proves these the same twice.
-		`W/"v3`: bytes.Repeat([]byte("3"), 800),
-		"":      bytes.Repeat([]byte("4"), 700),
+		"":   bytes.Repeat([]byte("3"), 800), // which nothing proves the same twice
 	}
 
 	pKey := PartialKey(partialCacheKey)
@@ -178,8 +177,8 @@ func TestACrashMixesNoTwoVersions(t *testing.T) {
 		}
 
 		for tag, body := range versions {
-			if body[0] == partial[0] && recorded != tag && (recorded != "" || provesSameBytes(tag)) {
-				t.Fatalf("a partial of the version %q beside the ETag %q", tag, recorded)
+			if body[0] == partial[0] && recorded != tag {
+				t.Fatalf("a partial of the version %q beside the tag %q", tag, recorded)
 			}
 		}
 	}
@@ -239,7 +238,7 @@ func TestACrashMixesNoTwoVersions(t *testing.T) {
 	}
 }
 
-// download gets body, the version the ETag tag names, as remote.GetFile does:
+// download gets body, the version tag names, as remote.GetFile does:
 // from where the last one got to, and only 200 bytes of it when cut.
 func download(t *testing.T, fsys fs.FS, tag string, body []byte, cut bool) error {
 	t.Helper()
@@ -263,38 +262,19 @@ func downloadFrom(t *testing.T, fsys fs.FS, tag string, body []byte, offset int,
 	return StageAndPromote(t.Context(), fsys, partialCacheKey, rest, int64(offset), tag, nil)
 }
 
-// TestADownloadCutOffIsGoneOnWithIfItsETagIsAProof: what a cut-off transfer
-// leaves, for each kind of ETag.
-func TestADownloadCutOffIsGoneOnWithIfItsETagIsAProof(t *testing.T) {
+// TestADownloadCutOffIsGoneOnWithIfItHasATag: what a cut-off transfer leaves.
+func TestADownloadCutOffIsGoneOnWithIfItHasATag(t *testing.T) {
 	t.Parallel()
 
 	body := payload(1000)
-	second := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	pKey := PartialKey(partialCacheKey)
-
-	served := func(etag string) string { return ETag(httpInfo{header: http.Header{"Etag": {etag}}}) }
 
 	for name, tc := range map[string]struct {
 		tag    string
 		resume bool
 	}{
-		"strong":                        {ETag(httpInfo{header: http.Header{"Etag": {`"3f-5e"`}}}), true},
-		"weak":                          {ETag(httpInfo{header: http.Header{"Etag": {`W/"3f-5e"`}}}), false},
-		"weak, of digits":               {ETag(httpInfo{header: http.Header{"Etag": {`W/"30-55"`}}}), false},
-		"weak, without quotes":          {served(`W/30-55`), false},
-		"weak, in lower case":           {served(`w/"3f-5e"`), false},
-		"no more than its text":         {served(`3f-5e`), false},
-		"without its last quote":        {served(`"3f-5e`), false},
-		"without its first quote":       {served(`3f-5e"`), false},
-		"in two pairs of quotes":        {served(`"W/"3f-5e""`), false},
-		"of nothing":                    {served(`""`), false},
-		"a Last-Modified":               {ETag(httpInfo{size: 1000, modTime: second}), false},
-		"a Last-Modified in 1601":       {ETag(httpInfo{size: 1000, modTime: second.AddDate(-425, 0, 0)}), false},
-		"a Last-Modified in 9999":       {ETag(httpInfo{size: 1000, modTime: second.AddDate(7973, 0, 0)}), false},
-		"a disk's time":                 {ETag(memInfo{size: 1000, modTime: second.Add(1234567)}), true},
-		"a disk's time, to the second":  {ETag(memInfo{size: 1000, modTime: second}), false},
-		"nothing":                       {ETag(httpInfo{size: 1000}), false},
-		"strong, and looks synthesized": {"30-55", true},
+		"a tag":  {`"3f-5e"`, true},
+		"no tag": {"", false},
 	} {
 		for backend, open := range backends {
 			t.Run(name+"/"+backend, func(t *testing.T) {
@@ -375,8 +355,17 @@ func TestASourceIsAskedBeforeTheCacheIsTouched(t *testing.T) {
 
 		state := &crashState{} // which dies of the first thing it is asked
 
-		err := StageAndPromote(t.Context(), crashFS{inner, state}, partialCacheKey,
-			iotest.ErrReader(&statusError{code: http.StatusServiceUnavailable}), offset, "v1", nil)
+		// A read that gives nothing, not even an error, is not the answer yet.
+		reads := 0
+		body := readerFunc(func([]byte) (int, error) {
+			if reads++; reads == 1 {
+				return 0, nil
+			}
+
+			return 0, &statusError{code: http.StatusServiceUnavailable}
+		})
+
+		err := StageAndPromote(t.Context(), crashFS{inner, state}, partialCacheKey, body, offset, "v1", nil)
 		if !errors.Is(err, ErrHTTPStatus) || state.died {
 			t.Errorf("from %d: %v, with the cache used: %v, want the source's 503 and an unused cache", offset, err, state.died)
 		}
@@ -466,6 +455,75 @@ func TestAPartialThatIsNotWhatItWasIsNotGoneOnWith(t *testing.T) {
 	}
 }
 
+// TestADownloadIsKeptUnderItsOwnTagAlone: a lock is honored for 30 minutes, so
+// two downloads that take longer can overlap. When both are cut off, the bytes of
+// one must not come to lie beside the tag of the other.
+func TestADownloadIsKeptUnderItsOwnTagAlone(t *testing.T) {
+	t.Parallel()
+
+	older, newer := bytes.Repeat([]byte("1"), 1000), bytes.Repeat([]byte("2"), 1000)
+	pKey := PartialKey(partialCacheKey)
+
+	for backend, open := range backends {
+		for _, offset := range []int{0, 100} {
+			t.Run(fmt.Sprintf("%s/from %d", backend, offset), func(t *testing.T) {
+				t.Parallel()
+
+				fsys := open(t)
+
+				if offset > 0 {
+					put(t, fsys, pKey, older[:offset])
+					put(t, fsys, pKey+SourceETagSuffix, []byte("v1"))
+				}
+
+				overtaken := readerFunc(func([]byte) (int, error) {
+					if err := download(t, fsys, "v2", newer, true); !errors.Is(err, io.ErrUnexpectedEOF) {
+						t.Errorf("the second download: %v, want io.ErrUnexpectedEOF", err)
+					}
+
+					return 0, io.ErrUnexpectedEOF
+				})
+
+				body := io.MultiReader(bytes.NewReader(older[offset:500]), overtaken)
+				if err := StageAndPromote(t.Context(), fsys, partialCacheKey, body, int64(offset), "v1", nil); !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Errorf("the first download: %v, want io.ErrUnexpectedEOF", err)
+				}
+
+				if got, tag := held(t, fsys, pKey), string(held(t, fsys, pKey+SourceETagSuffix)); !bytes.Equal(got, newer[:200]) || tag != "v2" {
+					t.Errorf("%d bytes, %.10q..., are left under the tag %q, want the second's 200", len(got), got, tag)
+				}
+			})
+		}
+	}
+}
+
+// TestADownloadCutOffInItsFirstBytesEndsThere: an error can come with bytes, and
+// a source that is read after it may give bytes of another version.
+func TestADownloadCutOffInItsFirstBytesEndsThere(t *testing.T) {
+	t.Parallel()
+
+	fsys := seedFS(t, PartialKey(partialCacheKey), []byte("0123"))
+	put(t, fsys, PartialKey(partialCacheKey)+SourceETagSuffix, []byte("v1"))
+
+	reads := 0
+	body := readerFunc(func(p []byte) (int, error) {
+		if reads++; reads > 1 {
+			return 0, io.EOF
+		}
+
+		return copy(p, "45"), io.ErrUnexpectedEOF
+	})
+
+	err := StageAndPromote(t.Context(), fsys, partialCacheKey, body, 4, "v1", nil)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || reads != 1 {
+		t.Errorf("StageAndPromote = %v after %d reads, want io.ErrUnexpectedEOF after one", err, reads)
+	}
+
+	if got := string(held(t, fsys, PartialKey(partialCacheKey))); got != "012345" {
+		t.Errorf("the partial is %q, want all 6 bytes", got)
+	}
+}
+
 // TestADownloadThatCannotBePromoted fails, and is kept for the next attempt.
 func TestADownloadThatCannotBePromoted(t *testing.T) {
 	t.Parallel()
@@ -510,21 +568,46 @@ func TestACheckIsBoundToItsCaller(t *testing.T) {
 		strings.NewReader("0123"), 0, "v1", func(fsys fs.FS, _ string) error {
 			cancel()
 
-			return fsys.(strictFS).ctx.Err() //nolint:forcetypeassert,wrapcheck // the filesystem given above
+			return fsys.(strictFS).ctx.Err() //nolint:forcetypeassert // the filesystem given above
 		})
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("a check whose caller has gone = %v, want context.Canceled", err)
 	}
 }
 
-// TestAPartialUnderAWeakETagIsDiscarded: one that an earlier astrogo recorded.
-func TestAPartialUnderAWeakETagIsDiscarded(t *testing.T) {
+// TestAPartialOfAnEarlierAstrogoIsDiscarded: it kept one of any source, under
+// what [ETag] gives, which for a server is never what [ResumeTag] gives.
+func TestAPartialOfAnEarlierAstrogoIsDiscarded(t *testing.T) {
+	t.Parallel()
+
+	modified := time.Date(2013, 6, 19, 14, 47, 30, 0, time.UTC)
+
+	for _, etag := range []string{`"v1"`, `W/"v1"`, "v1", `"`, ""} {
+		info := httpInfo{size: 1000, modTime: modified, header: http.Header{
+			"Etag": {etag}, "Date": {"Wed, 01 Jul 2026 00:00:00 GMT"},
+		}}
+
+		fsys := seedFS(t, PartialKey(partialCacheKey), payload(100))
+		put(t, fsys, PartialKey(partialCacheKey)+SourceETagSuffix, []byte(ETag(info)))
+
+		if n, err := ResumePoint(t.Context(), fsys, partialCacheKey, ResumeTag(info)); n != 0 || err != nil {
+			t.Errorf("ResumePoint with the ETag header %s = %d, %v, want 0", etag, n, err)
+		}
+
+		if left := held(t, fsys, PartialKey(partialCacheKey)); left != nil {
+			t.Errorf("with the ETag header %s, %d bytes of partial are left", etag, len(left))
+		}
+	}
+}
+
+// TestAPartialUnderNoTagIsDiscarded, also for a source that has none either: two
+// of them are no more alike than two others.
+func TestAPartialUnderNoTagIsDiscarded(t *testing.T) {
 	t.Parallel()
 
 	fsys := seedFS(t, PartialKey(partialCacheKey), payload(100))
-	put(t, fsys, PartialKey(partialCacheKey)+SourceETagSuffix, []byte(`W/"v1`))
 
-	if n, err := ResumePoint(t.Context(), fsys, partialCacheKey, `W/"v1`); n != 0 || err != nil {
+	if n, err := ResumePoint(t.Context(), fsys, partialCacheKey, ""); n != 0 || err != nil {
 		t.Errorf("ResumePoint = %d, %v, want 0", n, err)
 	}
 
@@ -669,6 +752,63 @@ func TestADownloadItsCallerEndedKeepsWhatArrived(t *testing.T) {
 	}
 }
 
+// TestAPartialIsOnTheDiskBeforeItHasItsName: a power cut can leave a file with its
+// name and its length and without its bytes, and the next download would go on
+// from that. A partial that does not get to the disk is not kept.
+func TestAPartialIsOnTheDiskBeforeItHasItsName(t *testing.T) {
+	t.Parallel()
+
+	pKey := PartialKey(partialCacheKey)
+
+	for _, fault := range []error{nil, errHeld} {
+		var did []string
+
+		inner := backends["mem"](t)
+		fsys := strictFS{
+			FS: inner, open: map[string]int{},
+			synced: func(name string) error {
+				did = append(did, "sync "+name)
+
+				return fault
+			},
+			closed: func(name string) { did = append(did, "close "+name) },
+		}
+
+		err := download(t, fsys, "v1", payload(1000), true)
+		if !errors.Is(err, io.ErrUnexpectedEOF) || !errors.Is(err, cmp.Or(fault, io.ErrUnexpectedEOF)) {
+			t.Errorf("a download cut off, with the disk's error %v: %v", fault, err)
+		}
+
+		want := []string{"close " + pKey + SourceETagSuffix, "sync " + pKey, "close " + pKey}
+		if fault != nil {
+			want = want[:2]
+		}
+
+		if !slices.Equal(did, want) {
+			t.Errorf("with the disk's error %v, the cache was asked to %q, want %q", fault, did, want)
+		}
+	}
+
+	// The cache's own backend can do that, and reports what the disk says.
+	w, err := backends["file"](t).(CreateFS).Create(pKey) //nolint:forcetypeassert // the local backend creates
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	disk, ok := w.(interface{ Sync() error })
+	if !ok {
+		t.Fatalf("a %T has no Sync", w)
+	}
+
+	if err := errors.Join(disk.Sync(), w.Close()); err != nil {
+		t.Errorf("Sync and Close: %v", err)
+	}
+
+	if err := disk.Sync(); !errors.Is(err, fs.ErrClosed) {
+		t.Errorf("Sync of a closed file = %v, want fs.ErrClosed", err)
+	}
+}
+
 // strictFS is a filesystem that needs the bound context to the last, as one
 // over a network would, and does not replace a file that is open. The one named
 // failing cannot be written, and the one named unread not opened.
@@ -679,8 +819,10 @@ type strictFS struct {
 	failing string
 	unread  string
 	open    map[string]int
-	// closed, when set, is told the name of each file written.
+	// closed, when set, is told the name of each file written, and synced that of
+	// each that is to be on the disk.
 	closed func(name string)
+	synced func(name string) error
 }
 
 func (s strictFS) WithContext(ctx context.Context) fs.FS {
@@ -736,6 +878,14 @@ type strictWriter struct {
 
 	fsys strictFS
 	name string
+}
+
+func (w strictWriter) Sync() error {
+	if w.fsys.synced == nil {
+		return nil
+	}
+
+	return w.fsys.synced(w.name)
 }
 
 func (w strictWriter) Close() error {

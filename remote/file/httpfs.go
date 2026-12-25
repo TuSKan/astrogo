@@ -92,9 +92,9 @@ func (h *httpFS) WithContext(ctx context.Context) fs.FS {
 // promises a Stat and [io.Seeker] needs an end to seek relative to. That costs
 // one request, and it is the request a caller would have had to make anyway.
 //
-// An open file is one version of the object. When the server says that another
-// request was answered from another one, by the ETag, the Last-Modified or the
-// size, the read is an error, and the object has to be opened again.
+// An open file is one version of the object. When the ETag, the Last-Modified or
+// the size of an answer is not that of the ones before it, the read is an error,
+// and the object has to be opened again.
 func (h *httpFS) Open(name string) (fs.File, error) {
 	objURL, err := h.urlFor(name)
 	if err != nil {
@@ -280,9 +280,9 @@ func refusesHEAD(err error) bool {
 // the part of it that was asked for. No other 2xx does: a 202 is an archive
 // that has yet to fetch it, and a 204 has nothing to give.
 //
-// The object is asked for as it is, not compressed for the way: the size, the
-// ranges and the ETag of a compressed copy are not the object's. net/http asks
-// for one unless it is told, and so may a server that was told nothing.
+// The object is asked for as it is. A server that is not told may compress what
+// it sends, and the size, the ranges and the ETag are then those of the
+// compressed copy.
 //
 // A redirect loop is an answer, though net/http returns a *url.Error for it: it
 // stopped following, and its response, there beside the error in this case

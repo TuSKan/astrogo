@@ -49,7 +49,7 @@ func (c *Client) rejection(cacheKey, sourceETag string) (rejection, bool) {
 
 	r, ok := c.rejected[key]
 
-	return r, ok && r.sourceETag == sourceETag
+	return r, ok && sameVersion(r.sourceETag, sourceETag)
 }
 
 // forgetRejection drops what was recorded against cacheKey, once a different

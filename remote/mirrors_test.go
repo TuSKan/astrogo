@@ -168,6 +168,36 @@ func TestAPrimaryNotServingIsAnsweredByItsMirror(t *testing.T) {
 	}
 }
 
+// TestAPrimaryWhoseRedirectsLeadNowhereIsAnsweredByItsMirror: a primary that
+// redirects to itself, or to no place at all, serves the API no more than one
+// that answers with a 404 page (#1385).
+func TestAPrimaryWhoseRedirectsLeadNowhereIsAnsweredByItsMirror(t *testing.T) {
+	t.Parallel()
+
+	for name, location := range map[string]string{"to itself": "/sync", "to no place": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if location != "" {
+					w.Header().Set("Location", location)
+				}
+
+				w.WriteHeader(http.StatusFound)
+			}))
+			t.Cleanup(primary.Close)
+
+			mirror, mirrorAsked := answeringHost(t, http.StatusOK, "mirror")
+
+			got, err := read(mirrorClient(t, primary.URL+"/sync", mirror).
+				PostForm(t.Context(), SIMBAD, "", url.Values{"QUERY": {"SELECT 1"}}))
+			if err != nil || got != "mirror" || mirrorAsked.Load() != 1 {
+				t.Errorf("PostForm = %q, %v, with the mirror asked %d times; want its one answer", got, err, mirrorAsked.Load())
+			}
+		})
+	}
+}
+
 // TestAPrimaryTurningTheClientAwayIsNotWaitedOut: a primary answering 429
 // with a Retry-After longer than the call's budget is not asked again, since
 // the wait would outlast the call, and its mirror answers at once rather than

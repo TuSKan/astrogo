@@ -305,7 +305,10 @@ func (c *Client) do(ctx context.Context, method, full, contentType string, body 
 			a.StatusCode = resp.StatusCode
 		}
 
-		if err == nil && resp.StatusCode < http.StatusMultipleChoices {
+		// A 300 has content: SBDB lists the objects a name matches under it. The
+		// redirects above it are net/http's to follow, so one that is here leads
+		// nowhere.
+		if err == nil && resp.StatusCode <= http.StatusMultipleChoices {
 			return &budgetedBody{ReadCloser: resp.Body, cancel: cancel}, nil
 		}
 
@@ -527,9 +530,10 @@ const maxErrorBody = 64 << 10
 // keeping the message to one readable line.
 const maxExcerpt = 300
 
-// HTTPError is a non-2xx response from an API endpoint. The body is
-// captured because these services put the actual reason in it — a bad ADQL
-// query, an unknown designation, a rate-limit notice.
+// HTTPError is a non-2xx response from an API endpoint, but for a 300, which is
+// data: the list of what a request matches. The body is captured because these
+// services put the actual reason in it — a bad ADQL query, an unknown
+// designation, a rate-limit notice.
 type HTTPError struct {
 	// Body is the response as it arrived, up to 64 KiB.
 	Body       string

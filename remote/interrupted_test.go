@@ -2,7 +2,6 @@ package remote
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -32,15 +31,19 @@ const interruptedName = "de440s.bsp"
 type interruptedSource struct {
 	t *testing.T
 
-	body     []byte
-	etag     string // the header, quotes and all
-	modified string // the header, or "" for one of this year
+	body []byte
+
+	// Its headers, quotes and all. An empty one is not sent.
+	etag, modified, date string
 
 	// noRanges makes it answer a range with the whole file.
 	noRanges bool
 	// drops is how many bytes the coming answers to a GET send before the
 	// connection drops, one after the other. The ones after that are whole.
 	drops []int
+	// hold, when set, keeps the connection open after an answer until it is
+	// closed.
+	hold <-chan struct{}
 	// before, when set, is called at the start of each answer to a GET, and
 	// answers itself when it returns true.
 	before func(w http.ResponseWriter, first int) (answered bool)
@@ -91,6 +94,12 @@ func (s *interruptedSource) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// net/http's server closes the connection of a handler that sent less than
 	// it said.
 	_, _ = w.Write(rest)
+
+	if s.hold != nil {
+		_ = http.NewResponseController(w).Flush()
+
+		<-s.hold
+	}
 }
 
 // serve points NAIFSPK at s.
@@ -106,10 +115,10 @@ func (s *interruptedSource) serve() {
 }
 
 func (s *interruptedSource) describe(w http.ResponseWriter) {
-	w.Header().Set("Last-Modified", cmp.Or(s.modified, "Thu, 01 Jan 2026 00:00:00 GMT"))
-
-	if s.etag != "" {
-		w.Header().Set("ETag", s.etag)
+	for name, value := range map[string]string{"Etag": s.etag, "Last-Modified": s.modified, "Date": s.date} {
+		if w.Header()[name] = nil; value != "" {
+			w.Header().Set(name, value)
+		}
 	}
 }
 
@@ -134,11 +143,20 @@ func numbered(size int) []byte {
 func TestGetFileGoesOnWithADownloadThatWasCutOff(t *testing.T) {
 	kernel := numbered(300_000)
 
+	const (
+		modified = "Tue, 11 Feb 2020 14:21:05 GMT"
+		later    = "Tue, 11 Feb 2020 14:21:06 GMT"
+		date     = "Wed, 01 Jul 2026 00:00:00 GMT"
+	)
+
+	replace := func(s *interruptedSource) { s.changeTo(version('2', 300_000), "") }
+
 	for _, tc := range []struct {
-		name     string
-		etag     string
-		modified string
-		drops    []int
+		name string
+		// The source's headers.
+		etag, modified, date string
+
+		drops []int
 		// between is called after the first GetFile, which was cut off.
 		between func(s *interruptedSource)
 
@@ -203,6 +221,47 @@ func TestGetFileGoesOnWithADownloadThatWasCutOff(t *testing.T) {
 			asked: []string{"bytes=0-", "bytes=200000-", "bytes=0-"},
 		},
 		{
+			// Of which 200000 bytes are skipped for those that are here, and it
+			// has not as many.
+			name:  "from a source that calls the rest the whole file",
+			etag:  `"v1"`,
+			drops: []int{200_000},
+			between: func(s *interruptedSource) {
+				s.before = func(w http.ResponseWriter, first int) bool { return first > 0 && s.callWhole(w, kernel[first:]) }
+			},
+			asked: []string{"bytes=0-", "bytes=200000-", "bytes=0-"},
+		},
+		{
+			// Of which 100000 bytes are skipped, and the others are taken for
+			// those after them.
+			name:  "from a source that calls a longer rest the whole file",
+			etag:  `"v1"`,
+			drops: []int{100_000},
+			between: func(s *interruptedSource) {
+				s.before = func(w http.ResponseWriter, first int) bool { return first > 0 && s.callWhole(w, kernel[first:]) }
+			},
+			asked: []string{"bytes=0-", "bytes=100000-", "bytes=0-"},
+		},
+		{
+			// And is cut off besides, so that no end shows how much it is.
+			name:  "from a source that calls the rest the whole file, and names it",
+			etag:  `"v1"`,
+			drops: []int{100_000},
+			between: func(s *interruptedSource) {
+				s.before = func(w http.ResponseWriter, first int) bool {
+					if first == 0 {
+						return false
+					}
+
+					w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-299999/300000", first))
+					s.callWhole(w, kernel[first:250_000])
+
+					panic(http.ErrAbortHandler)
+				}
+			},
+			asked: []string{"bytes=0-", "bytes=100000-", "bytes=0-"},
+		},
+		{
 			name:  "from a source with no such range",
 			etag:  `"v1"`,
 			drops: []int{200_000},
@@ -224,22 +283,11 @@ func TestGetFileGoesOnWithADownloadThatWasCutOff(t *testing.T) {
 			asked: []string{"bytes=0-", "bytes=0-"},
 		},
 		{
-			name:  "with a Last-Modified alone",
-			drops: []int{200_000},
-			asked: []string{"bytes=0-", "bytes=0-"},
-		},
-		{
-			name:     "with a Last-Modified of 1601, twice",
-			modified: "Mon, 01 Jan 1601 00:00:00 GMT",
+			name:     "with a weak ETag and a Last-Modified",
+			etag:     `W/"v1"`,
+			modified: modified,
+			date:     date,
 			drops:    []int{200_000},
-			between:  func(s *interruptedSource) { s.changeTo(version('2', 300_000), "") },
-			asked:    []string{"bytes=0-", "bytes=0-"},
-		},
-		{
-			name:     "with a Last-Modified of 9999, twice",
-			modified: "Fri, 31 Dec 9999 23:59:59 GMT",
-			drops:    []int{200_000},
-			between:  func(s *interruptedSource) { s.changeTo(version('2', 300_000), "") },
 			asked:    []string{"bytes=0-", "bytes=0-"},
 		},
 		{
@@ -247,6 +295,119 @@ func TestGetFileGoesOnWithADownloadThatWasCutOff(t *testing.T) {
 			etag:    "v1",
 			drops:   []int{200_000},
 			between: func(s *interruptedSource) { s.changeTo(version('2', 300_000), "v1") },
+			asked:   []string{"bytes=0-", "bytes=0-"},
+		},
+		{
+			// As NAIF serves its kernels.
+			name:     "with a Last-Modified years before the Date",
+			modified: modified,
+			date:     date,
+			drops:    []int{200_000, 50_000},
+			asked:    []string{"bytes=0-", "bytes=200000-", "bytes=250000-"},
+		},
+		{
+			name:     "with a Last-Modified years before the Date, by another Date",
+			modified: modified,
+			date:     date,
+			drops:    []int{200_000},
+			between:  func(s *interruptedSource) { s.date = "Wed, 01 Jul 2026 09:30:00 GMT" },
+			asked:    []string{"bytes=0-", "bytes=200000-"},
+		},
+		{
+			name:     "with a Last-Modified that is later by then",
+			modified: modified,
+			date:     date,
+			drops:    []int{200_000},
+			between: func(s *interruptedSource) {
+				replace(s)
+
+				s.modified = later
+			},
+			asked: []string{"bytes=0-", "bytes=0-"},
+		},
+		{
+			name:     "with a Last-Modified that is later as it is asked for the rest",
+			modified: modified,
+			date:     date,
+			drops:    []int{200_000},
+			between: func(s *interruptedSource) {
+				s.before = func(http.ResponseWriter, int) bool {
+					replace(s)
+
+					s.modified = later
+
+					return false
+				}
+			},
+			asked: []string{"bytes=0-", "bytes=200000-", "bytes=0-"},
+		},
+		{
+			name:     "with a Last-Modified that the rest does not have",
+			modified: modified,
+			date:     date,
+			drops:    []int{200_000},
+			between: func(s *interruptedSource) {
+				s.before = func(http.ResponseWriter, int) bool {
+					replace(s)
+
+					s.modified = ""
+
+					return false
+				}
+			},
+			asked: []string{"bytes=0-", "bytes=200000-", "bytes=0-"},
+		},
+		{
+			name:     "with the same Last-Modified, and another size",
+			modified: modified,
+			date:     date,
+			drops:    []int{200_000},
+			between:  func(s *interruptedSource) { s.changeTo(version('2', 300_001), "") },
+			asked:    []string{"bytes=0-", "bytes=0-"},
+		},
+		{
+			name:     "with a Last-Modified of today",
+			modified: "Tue, 30 Jun 2026 00:00:01 GMT",
+			date:     date,
+			drops:    []int{200_000},
+			between:  replace,
+			asked:    []string{"bytes=0-", "bytes=0-"},
+		},
+		{
+			name:     "with a Last-Modified and no Date",
+			modified: modified,
+			drops:    []int{200_000},
+			between:  replace,
+			asked:    []string{"bytes=0-", "bytes=0-"},
+		},
+		{
+			name:     "with a Last-Modified after the Date",
+			modified: date,
+			date:     modified,
+			drops:    []int{200_000},
+			between:  replace,
+			asked:    []string{"bytes=0-", "bytes=0-"},
+		},
+		{
+			name:     "with a Last-Modified of 1601",
+			modified: "Mon, 01 Jan 1601 00:00:00 GMT",
+			date:     date,
+			drops:    []int{200_000},
+			between:  replace,
+			asked:    []string{"bytes=0-", "bytes=0-"},
+		},
+		{
+			name:     "with a Last-Modified of 9999",
+			modified: "Fri, 31 Dec 9999 23:59:59 GMT",
+			date:     date,
+			drops:    []int{200_000},
+			between:  replace,
+			asked:    []string{"bytes=0-", "bytes=0-"},
+		},
+		{
+			name:    "with nothing",
+			drops:   []int{200_000},
+			between: replace,
 			asked:   []string{"bytes=0-", "bytes=0-"},
 		},
 	} {
@@ -258,7 +419,7 @@ func TestGetFileGoesOnWithADownloadThatWasCutOff(t *testing.T) {
 					SetDataDir("mem://" + strings.NewReplacer("/", "-", "_", "-").Replace(strings.ToLower(t.Name())))
 				}
 
-				s := &interruptedSource{t: t, body: kernel, etag: tc.etag, modified: tc.modified, drops: tc.drops}
+				s := &interruptedSource{t: t, body: kernel, etag: tc.etag, modified: tc.modified, date: tc.date, drops: tc.drops}
 				s.serve()
 
 				cacheFS, prefix, err := CacheDir(t.Context(), NAIFSPK)
@@ -297,6 +458,137 @@ func TestGetFileGoesOnWithADownloadThatWasCutOff(t *testing.T) {
 				assertPartialCleared(t, fsys, key)
 			})
 		}
+	}
+}
+
+// callWhole answers with a 200 and rest, which is not all of the file, and does
+// not say how much it is.
+func (s *interruptedSource) callWhole(w http.ResponseWriter, rest []byte) (answered bool) {
+	s.describe(w)
+	w.WriteHeader(http.StatusOK)
+	_ = http.NewResponseController(w).Flush() // so net/http cannot count it either
+	_, _ = w.Write(rest)
+
+	return true
+}
+
+// TestGetFileGoesOnFromItsOwnSourceAlone: what proves two parts of one file the
+// same version proves nothing of two files. Two that were written in the same
+// second, of the same size, have the same Last-Modified, and the ETag that nginx
+// makes of the two.
+func TestGetFileGoesOnFromItsOwnSourceAlone(t *testing.T) {
+	const modified, date = "Tue, 11 Feb 2020 14:21:05 GMT", "Wed, 01 Jul 2026 00:00:00 GMT"
+
+	files := map[string][]byte{"/north/sky.fits": version('n', 300_000), "/south/sky.fits": version('s', 300_000)}
+
+	for name, get := range map[string]func(t *testing.T, base, place string) (FS, string, error){
+		"by SetURL": func(t *testing.T, base, place string) (FS, string, error) {
+			t.Helper()
+
+			if err := SetURL(NAIFSPK, base+place+"/"); err != nil {
+				t.Fatal(err)
+			}
+
+			return GetFile(t.Context(), NAIFSPK, "sky.fits")
+		},
+		"by WithCacheName": func(t *testing.T, base, place string) (FS, string, error) {
+			t.Helper()
+
+			if err := SetURL(NAIFSPK, base); err != nil {
+				t.Fatal(err)
+			}
+
+			return GetFile(t.Context(), NAIFSPK, place+"/sky.fits", WithCacheName("sky.fits"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cleanRemoteState(t)
+
+			s := &interruptedSource{t: t, modified: modified, date: date, drops: []int{200_000}}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				s.body = files[r.URL.Path]
+				s.ServeHTTP(w, r)
+			}))
+			t.Cleanup(srv.Close)
+
+			base := strings.Replace(srv.URL, "://", "://astronomer:hunter2@", 1) + "/"
+
+			if _, _, err := get(t, base, "north"); !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("GetFile of the north, cut off: %v, want io.ErrUnexpectedEOF", err)
+			}
+
+			cacheFS, prefix, err := CacheDir(t.Context(), NAIFSPK)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			tag := readCached(t, cacheFS, file.PartialKey(prefix+"sky.fits")+file.SourceETagSuffix)
+			if tag == "" || strings.Contains(tag, "hunter2") {
+				t.Errorf("the partial is kept under the tag %q, want one that shows no credential", tag)
+			}
+
+			fsys, key, err := get(t, base, "south")
+			if err != nil {
+				t.Fatalf("GetFile of the south: %v", err)
+			}
+
+			if got := readCached(t, fsys, key); got != string(files["/south/sky.fits"]) {
+				t.Errorf("cached %d bytes that are not the south's", len(got))
+			}
+
+			if want := []string{"bytes=0-", "bytes=0-"}; !slices.Equal(s.asked, want) {
+				t.Errorf("the sources were asked for %q, want %q", s.asked, want)
+			}
+		})
+	}
+}
+
+// TestGetFileKeepsAPartialUnderItsOwnAnswersTag: the metadata speaks of version
+// 1 throughout, as that of a source of several machines can, while the first
+// GET is answered with something else. The rest of version 1 does not go on from
+// that.
+func TestGetFileKeepsAPartialUnderItsOwnAnswersTag(t *testing.T) {
+	const modified, date = "Tue, 11 Feb 2020 14:21:05 GMT", "Wed, 01 Jul 2026 00:00:00 GMT"
+
+	kernel := numbered(300_000)
+
+	for _, tc := range []struct {
+		name string
+		// The headers of version 1, and of the first answer to a GET.
+		etag, modified           string
+		firstETag, firstModified string
+	}{
+		{"another ETag", `"v1"`, "", `"v2"`, ""},
+		{"no ETag", `"v1"`, "", "", ""},
+		{"a weak ETag", `"v1"`, "", `W/"v1"`, ""},
+		{"another Last-Modified", "", modified, "", "Tue, 11 Feb 2020 14:21:06 GMT"},
+		{"no Last-Modified", "", modified, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cleanRemoteState(t)
+
+			s := &interruptedSource{t: t, body: kernel, etag: tc.etag, modified: tc.modified, date: date, drops: []int{200_000}}
+			s.before = func(http.ResponseWriter, int) bool {
+				if len(s.asked) == 1 {
+					s.changeTo(version('2', len(kernel)), tc.firstETag)
+					s.modified = tc.firstModified
+				}
+
+				return false
+			}
+			s.serve()
+
+			assertNotCached(t, io.ErrUnexpectedEOF, ErrDownloadFailed)
+
+			s.changeTo(kernel, tc.etag)
+			s.modified = tc.modified
+
+			assertCached(t, NAIFSPK, kernel)
+
+			if want := []string{"bytes=0-", "bytes=0-"}; !slices.Equal(s.asked, want) {
+				t.Errorf("the source was asked for %q, want %q", s.asked, want)
+			}
+		})
 	}
 }
 
@@ -386,6 +678,19 @@ func TestGetFileCachesOnlyAFileOfTheLengthItsSourceGave(t *testing.T) {
 		})
 	}
 
+	// Also when a part of it was here already.
+	t.Run("a file shorter than it said, gone on with", func(t *testing.T) {
+		cleanRemoteState(t)
+		registerMisjudgedSource()
+
+		if err := SetURL(NAIFSPK, "misjudged://size/?is=2000&seek=works"); err != nil {
+			t.Fatal(err)
+		}
+
+		seedInterrupted(t, kernel[:300])
+		assertNotCached(t, errWrongLength, ErrDownloadFailed)
+	})
+
 	// One that cannot be read from where the partial ends has not said that the
 	// partial is wrong.
 	t.Run("a file that does not go there", func(t *testing.T) {
@@ -436,14 +741,24 @@ func TestGetFileCachesOnlyAFileOfTheLengthItsSourceGave(t *testing.T) {
 func seedInterrupted(t *testing.T, partial []byte) {
 	t.Helper()
 
+	seedPartialOf(t, partial, `"v1"`)
+}
+
+// seedPartialOf leaves partial in the cache as a download of the version with the
+// [file.ResumeTag] tag would.
+func seedPartialOf(t *testing.T, partial []byte, tag string) {
+	t.Helper()
+
 	fsys, prefix, err := CacheDir(t.Context(), NAIFSPK)
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	ep, _ := Lookup(NAIFSPK)
 	pKey := file.PartialKey(prefix + interruptedName)
+	tag = partialTag(ep, interruptedName, tag)
 
-	for key, content := range map[string][]byte{pKey: partial, pKey + file.SourceETagSuffix: []byte("v1")} {
+	for key, content := range map[string][]byte{pKey: partial, pKey + file.SourceETagSuffix: []byte(tag)} {
 		if err := WriteFile(t.Context(), fsys, key, bytes.NewReader(content)); err != nil {
 			t.Fatalf("seed %s: %v", key, err)
 		}
@@ -451,8 +766,15 @@ func seedInterrupted(t *testing.T, partial []byte) {
 }
 
 // assertNotCached fails t unless GetFile fails with want, and with and unless
-// that is nil, and caches nothing. It returns GetFile's error.
-func assertNotCached(t *testing.T, want, and error, opts ...ReadOption) error {
+// that is nil, and caches nothing.
+func assertNotCached(t *testing.T, want, and error, opts ...ReadOption) {
+	t.Helper()
+
+	_ = notCached(t, want, and, opts...)
+}
+
+// notCached is assertNotCached, and returns GetFile's error.
+func notCached(t *testing.T, want, and error, opts ...ReadOption) error {
 	t.Helper()
 
 	_, _, got := GetFile(t.Context(), NAIFSPK, interruptedName, opts...)
@@ -474,12 +796,13 @@ func assertNotCached(t *testing.T, want, and error, opts ...ReadOption) error {
 
 // registerMisjudgedSource registers the misjudged scheme, whose files hold 1000
 // bytes and report the size their URL gives, once per test binary: registering
-// a scheme twice panics. With seek=fails they have a Seek, which does.
+// a scheme twice panics. They have a Seek when the URL's seek says what it does:
+// it works, or it fails.
 var registerMisjudgedSource = sync.OnceFunc(func() {
 	file.Register("misjudged", func(u *url.URL) (fs.FS, error) {
 		size, err := strconv.ParseInt(u.Query().Get("is"), 10, 64)
 
-		return misjudgedFS{size, u.Query().Has("seek")}, err //nolint:wrapcheck // a test double
+		return misjudgedFS{size, u.Query().Get("seek")}, err //nolint:wrapcheck // a test double
 	})
 })
 
@@ -490,8 +813,8 @@ var misjudgedOpen atomic.Int64
 var errMisjudgedSeek = errors.New("no such place")
 
 type misjudgedFS struct {
-	size  int64
-	seeks bool
+	size int64
+	seek string
 }
 
 func (m misjudgedFS) WithContext(context.Context) fs.FS { return m }
@@ -513,16 +836,26 @@ func (m misjudgedFS) Open(name string) (fs.File, error) {
 
 	misjudgedOpen.Add(1)
 
-	if m.seeks {
-		return misjudgedSeeker{misjudgedFile{f, m.size}}, nil
+	if m.seek != "" {
+		return misjudgedSeeker{misjudgedFile{f, m.size}, m.seek == "works"}, nil
 	}
 
 	return misjudgedFile{f, m.size}, nil
 }
 
-type misjudgedSeeker struct{ misjudgedFile }
+type misjudgedSeeker struct {
+	misjudgedFile
 
-func (misjudgedSeeker) Seek(int64, int) (int64, error) { return 0, errMisjudgedSeek }
+	works bool
+}
+
+func (m misjudgedSeeker) Seek(offset int64, whence int) (int64, error) {
+	if !m.works {
+		return 0, errMisjudgedSeek
+	}
+
+	return m.File.(io.Seeker).Seek(offset, whence) //nolint:forcetypeassert,wrapcheck // a test double over mem://, which seeks
+}
 
 type misjudgedFile struct {
 	fs.File
@@ -653,10 +986,13 @@ func TestGetFileDoesNotRejectASourceForAPartialThatStays(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	ep, _ := c.Lookup(NAIFSPK)
 	pKey := file.PartialKey(prefix + interruptedName)
 	fc.removeErr[pKey] = errCacheFault
 
-	for key, content := range map[string]string{pKey: "damaged", pKey + file.SourceETagSuffix: "v1"} {
+	for key, content := range map[string]string{
+		pKey: "damaged", pKey + file.SourceETagSuffix: partialTag(ep, interruptedName, `"v1"`),
+	} {
 		if err := WriteFile(t.Context(), fc, key, strings.NewReader(content)); err != nil {
 			t.Fatalf("seed %s: %v", key, err)
 		}
@@ -672,12 +1008,72 @@ func TestGetFileDoesNotRejectASourceForAPartialThatStays(t *testing.T) {
 	}
 }
 
+// TestGetFileCachesNoCopyItCannotMeasure: one whose length is not known may not
+// be all of the file.
+func TestGetFileCachesNoCopyItCannotMeasure(t *testing.T) {
+	c, fc, _ := newFaultCache(t.Context(), t)
+
+	s := &interruptedSource{t: t, body: numbered(1000), etag: `"v1"`}
+	srv := httptest.NewServer(s)
+	t.Cleanup(srv.Close)
+
+	if err := c.SetURL(NAIFSPK, srv.URL+"/"); err != nil {
+		t.Fatal(err)
+	}
+
+	_, prefix, err := c.CacheDir(t.Context(), NAIFSPK)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	key := prefix + interruptedName
+
+	// From the first byte on, since a partial that cannot be described stops the
+	// call before it.
+	fault := WithProgress(func(int64, int64) { fc.statErr[file.PartialKey(key)] = errCacheFault })
+
+	if _, _, err := c.GetFile(t.Context(), NAIFSPK, interruptedName, fault); !errors.Is(err, ErrDownloadFailed) ||
+		!errors.Is(err, errCacheFault) {
+		t.Errorf("GetFile = %v, want ErrDownloadFailed and errCacheFault", err)
+	}
+
+	if isCached(t, fc, key) {
+		t.Error("the copy was cached")
+	}
+}
+
+// TestGetFileRejectsNoVersionForACheckItsCallerEnded: such a check says nothing
+// of the copy, which the next call goes on with.
+func TestGetFileRejectsNoVersionForACheckItsCallerEnded(t *testing.T) {
+	cleanRemoteState(t)
+
+	s := &interruptedSource{t: t, body: numbered(1000), etag: `"v1"`}
+	s.serve()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	_, _, err := GetFile(ctx, NAIFSPK, interruptedName, WithValidate(func(io.Reader) error {
+		cancel()
+
+		return errRejectEverything
+	}))
+	if !errors.Is(err, errRejectEverything) {
+		t.Fatalf("GetFile whose caller leaves as it checks: %v, want the check's own error", err)
+	}
+
+	assertCached(t, NAIFSPK, s.body)
+}
+
 // TestGetFileKeepsWhatACanceledCallerGot: the next call goes on from there.
 func TestGetFileKeepsWhatACanceledCallerGot(t *testing.T) {
 	cleanRemoteState(t)
 
 	kernel := numbered(300_000)
-	s := &interruptedSource{t: t, body: kernel, etag: `"v1"`}
+
+	// Without the hold all of it could be here before the cancellation is.
+	returned := make(chan struct{})
+	s := &interruptedSource{t: t, body: kernel, etag: `"v1"`, drops: []int{200_000}, hold: returned}
 	s.serve()
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -690,6 +1086,9 @@ func TestGetFileKeepsWhatACanceledCallerGot(t *testing.T) {
 			cancel()
 		}
 	}))
+
+	close(returned)
+
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("GetFile of a canceled caller: %v, want context.Canceled", err)
 	}
@@ -700,7 +1099,7 @@ func TestGetFileKeepsWhatACanceledCallerGot(t *testing.T) {
 		counts = append(counts, done)
 
 		if total != 300_000 {
-			t.Errorf("progress towards %d bytes, want the file's 300000", total)
+			t.Errorf("progress toward %d bytes, want the file's 300000", total)
 		}
 	}))
 	if err != nil {
@@ -715,7 +1114,7 @@ func TestGetFileKeepsWhatACanceledCallerGot(t *testing.T) {
 		t.Errorf("progress after the first %d bytes: %d, want it to go on from there to 300000", got, counts)
 	}
 
-	if want := []string{"bytes=0-", fmt.Sprintf("bytes=%d-", got)}; !slices.Equal(s.asked, want) && got < 300_000 {
+	if want := []string{"bytes=0-", fmt.Sprintf("bytes=%d-", got)}; !slices.Equal(s.asked, want) {
 		t.Errorf("the source was asked for %q, want %q", s.asked, want)
 	}
 }

@@ -231,9 +231,9 @@ func (c *Client) Get(ctx context.Context, id EndpointID, path string, query url.
 // call sends one request to endpoint id through do, which is handed the
 // transport and a base URL: the endpoint's own, and then, while each host in
 // turn is not serving the API, each of its [Endpoint.Mirrors]. Not serving is
-// no answer ([ErrUnreachable]), a 404 or a 405, or a 429 or a 5xx once the
-// retries are spent; any other answer ends the search. When no host serves
-// it, the error carries each one's failure.
+// no answer ([ErrUnreachable]), a redirect that leads nowhere, a 404 or a 405,
+// or a 429 or a 5xx once the retries are spent; any other answer ends the
+// search. When no host serves it, the error carries each one's failure.
 //
 // A mirror is asked with no Authorization header, so a token never reaches a
 // host it was not issued for. A host remembered as unreachable is passed over
@@ -277,9 +277,11 @@ func (c *Client) call(ctx context.Context, id EndpointID, do func(inner *api.Cli
 }
 
 // notServing reports whether err says the host is not serving the API, so a
-// mirror may answer: no answer; a 404 or a 405, a path or a method the host
-// does not serve; a 429, the host turning this client away; or a 5xx. A query
-// a host refuses, a 400, would be refused by a mirror too, and is the answer.
+// mirror may answer: no answer; a redirect that was not followed to an answer,
+// being one of a loop or naming no place; a 404 or a 405, a path or a method the
+// host does not serve; a 429, the host turning this client away; or a 5xx. A
+// query a host refuses, a 400, would be refused by a mirror too, and is the
+// answer.
 func notServing(err error) bool {
 	if errors.Is(err, ErrUnreachable) {
 		return true
@@ -294,7 +296,9 @@ func notServing(err error) bool {
 	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusTooManyRequests:
 		return true
 	default:
-		return status.StatusCode >= http.StatusInternalServerError
+		redirect := status.StatusCode > http.StatusMultipleChoices && status.StatusCode < http.StatusBadRequest
+
+		return redirect || status.StatusCode >= http.StatusInternalServerError
 	}
 }
 
@@ -377,7 +381,8 @@ func (c *Client) Close() error {
 // [Client.SetAPIOptions].
 type APIOption = api.Option
 
-// HTTPError is a non-2xx response, carrying its status and body.
+// HTTPError is a non-2xx response, carrying its status and body. A 300 is none:
+// its body is data, the list of what a request matches.
 type HTTPError = api.HTTPError
 
 // RetryPolicy decides whether a failed attempt is worth repeating.
