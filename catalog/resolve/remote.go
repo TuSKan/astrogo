@@ -26,6 +26,11 @@ const (
 	// records by the identifiers other catalogs list them under, as an
 	// [IdentifierResolver].
 	CapIdentifierResolution Capability = "IdentifierResolution"
+	// CapFixedObjects indicates that every object a [BrightObjectSearcher]
+	// lists stays where it is and as bright as it is, so that its answer is the
+	// same whatever [BrightRequest.At] says: stars and galaxies, and no planet,
+	// asteroid or comet. A search over many days asks such a provider once.
+	CapFixedObjects Capability = "FixedObjects"
 )
 
 // ObjectRequest represents a request to resolve a specific object name or ID.

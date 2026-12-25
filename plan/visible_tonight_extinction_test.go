@@ -46,7 +46,9 @@ func extinctionV(t *testing.T, air *atmosphere.Atmosphere) float64 {
 func dimming(t *testing.T, obj plan.VisibleObject, air *atmosphere.Atmosphere) (got, want float64) {
 	t.Helper()
 
-	peak := obj.PeakAltitude
+	w := best(t, obj)
+
+	peak := w.PeakAltitude
 	if peak.Degrees() < 0 {
 		peak = angle.Zero()
 	}
@@ -56,7 +58,7 @@ func dimming(t *testing.T, obj plan.VisibleObject, air *atmosphere.Atmosphere) (
 		t.Fatalf("ExtinctionToward: %v", err)
 	}
 
-	return obj.ApparentMag - obj.Target.VMag, want
+	return w.ApparentMag - obj.Target.VMag, want
 }
 
 // siriusTonight runs VisibleTonight for Sirius alone and returns it.

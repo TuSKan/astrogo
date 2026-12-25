@@ -403,6 +403,26 @@ func checkConstraintsInterval(
 	return failed < 0 && err == nil, err
 }
 
+// checkScheduleSetup is checkSetup for the constraints of planner and of each
+// block.
+func checkScheduleSetup(planner *Planner, blocks []*Block) error {
+	if err := checkSetup(planner.Constraints); err != nil {
+		return fmt.Errorf("planner: %w", err)
+	}
+
+	for _, b := range blocks {
+		if b == nil {
+			continue
+		}
+
+		if err := checkSetup(b.Constraints); err != nil {
+			return fmt.Errorf("block %q: %w", b.ID, err)
+		}
+	}
+
+	return nil
+}
+
 // firstFailure is checkConstraintsInterval saying which constraint failed:
 // the index in constraints of the first to fail, at the first step where one
 // does, with its Result, or -1 when all pass throughout.
@@ -487,6 +507,10 @@ func (s *GreedyStrategy) schedule(
 	}
 
 	if err := checkBlocks(blocks); err != nil {
+		return nil, fmt.Errorf("scheduler: %w", err)
+	}
+
+	if err := checkScheduleSetup(planner, blocks); err != nil {
 		return nil, fmt.Errorf("scheduler: %w", err)
 	}
 

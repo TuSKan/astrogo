@@ -30,12 +30,12 @@ func TestSolarSystemCandidatesIncludePlutoByItsMagnitude(t *testing.T) {
 	} {
 		var dropped skips
 
-		candidates := gatherSolarSystemCandidates(eph.Default(), at, c.magLimit, &dropped)
+		candidates := gatherSolarSystemCandidates(eph.Default(), screen{[]epoch.Time{at}, c.magLimit}, &dropped)
 		if err := dropped.err(); err != nil {
 			t.Fatalf("magLimit %v: %v", c.magLimit, err)
 		}
 
-		var pluto *visibleCandidate
+		var pluto *bodyCandidate
 
 		for i := range candidates {
 			if candidates[i].target.Name == "Pluto" {
@@ -82,7 +82,7 @@ func TestSolarSystemCandidatesReportABodyTheyCannotEvaluate(t *testing.T) {
 
 	var dropped skips
 
-	candidates := gatherSolarSystemCandidates(plutolessProvider{eph.Default()}, at, 16, &dropped)
+	candidates := gatherSolarSystemCandidates(plutolessProvider{eph.Default()}, screen{[]epoch.Time{at}, 16}, &dropped)
 
 	err := dropped.err()
 	if !errors.Is(err, ErrIncomplete) || !errors.Is(err, errNoPluto) || !strings.Contains(err.Error(), "Pluto") {
@@ -124,7 +124,7 @@ func TestMoonCandidatesReportAMoonTheyCannotEvaluate(t *testing.T) {
 	var dropped skips
 
 	at := epoch.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
-	if got := moonCandidates(failingProvider{}, marsMoons, at, 30, &dropped); len(got) != 0 {
+	if got := moonCandidates(failingProvider{}, marsMoons, screen{[]epoch.Time{at}, 30}, &dropped); len(got) != 0 {
 		t.Errorf("%d candidates from a provider that answers nothing, want 0", len(got))
 	}
 
@@ -180,7 +180,7 @@ func TestMoonCandidatesKeepAMoonBrighterThanTheLimit(t *testing.T) {
 	} {
 		var dropped skips
 
-		got := moonCandidates(twoPointProvider{}, marsMoons, at, c.magLimit, &dropped)
+		got := moonCandidates(twoPointProvider{}, marsMoons, screen{[]epoch.Time{at}, c.magLimit}, &dropped)
 		if err := dropped.err(); err != nil {
 			t.Fatalf("magLimit %v: %v", c.magLimit, err)
 		}
@@ -199,7 +199,7 @@ func TestMoonCandidatesKeepAMoonBrighterThanTheLimit(t *testing.T) {
 	var dropped skips
 
 	unknown := []moonSpec{{name: "Nonesuch", parent: eph.MarsBarycenter}}
-	if got := moonCandidates(twoPointProvider{}, unknown, at, 30, &dropped); len(got) != 0 {
+	if got := moonCandidates(twoPointProvider{}, unknown, screen{[]epoch.Time{at}, 30}, &dropped); len(got) != 0 {
 		t.Errorf("%d candidates for a moon moonSpecs does not know, want 0", len(got))
 	}
 

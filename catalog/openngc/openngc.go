@@ -54,7 +54,7 @@ func (p *Provider) Name() string { return "openngc" }
 
 // Capabilities returns the set of supported resolution operations.
 func (p *Provider) Capabilities() []resolve.Capability {
-	return []resolve.Capability{resolve.CapObjectResolution, resolve.CapMagnitudeBrowse}
+	return []resolve.Capability{resolve.CapObjectResolution, resolve.CapMagnitudeBrowse, resolve.CapFixedObjects}
 }
 
 // SearchBright returns every OpenNGC object brighter than req.MaxVMag,

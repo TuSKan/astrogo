@@ -17,7 +17,7 @@ import (
 var eyeResolution = angle.Arcmin(1)
 
 // WithResolution sets how far apart two stars must be for the observer to see
-// them as two. VisibleTonight lists stars closer together than sep as one row,
+// them as two. A search lists stars closer together than sep as one row,
 // an observing group, with each star among its Members (see
 // [VisibleObject.Members]).
 //
@@ -25,13 +25,13 @@ var eyeResolution = angle.Arcmin(1)
 // and B are one row and so are alf01 and alf02 Cru. A telescope resolves far
 // more: with its own limit passed here, the components it splits are rows of
 // their own. Zero, or anything below it, lists every star alone.
-func WithResolution(sep angle.Angle) VisibleTonightOption {
-	return func(c *visibleTonightConfig) { c.resolution = sep }
+func WithResolution(sep angle.Angle) VisibleOption {
+	return func(c *visibleConfig) { c.resolution = sep }
 }
 
-// placedObject is a visible object together with where it is tonight, which
-// grouping needs and VisibleObject does not carry: its astrometric place at
-// its peak, proper motion applied.
+// placedObject is a visible object together with where it is, which grouping
+// needs and VisibleObject does not carry: its astrometric place at the peak of
+// its best window, proper motion applied.
 type placedObject struct {
 	pos coord.ICRS
 	vo  VisibleObject
@@ -129,8 +129,9 @@ func observingGroups(objs []placedObject, resolution angle.Angle) []VisibleObjec
 }
 
 // groupRow is the row of the group of objs at indices m: its brightest
-// counted member, with the counted members' combined magnitude and every
-// member in Members. A group of one is that object's row, unchanged.
+// counted member, with the counted members' combined magnitude in each of its
+// windows and every member in Members. A group of one is that object's row,
+// unchanged.
 func groupRow(objs []placedObject, m []int, counted []bool) VisibleObject {
 	if len(m) == 1 {
 		return objs[m[0]].vo
@@ -138,42 +139,74 @@ func groupRow(objs []placedObject, m []int, counted []bool) VisibleObject {
 
 	sorted := slices.Clone(m)
 	slices.SortStableFunc(sorted, func(a, b int) int {
-		return cmp.Compare(objs[a].vo.ApparentMag, objs[b].vo.ApparentMag)
+		return cmp.Compare(bestMag(objs[a].vo), bestMag(objs[b].vo))
 	})
 
-	var (
-		flux   float64
-		row    VisibleObject
-		nCount int
-	)
+	var light []VisibleObject
 
 	members := make([]VisibleObject, 0, len(sorted))
 
 	for _, i := range sorted {
 		members = append(members, objs[i].vo)
 
-		if !counted[i] {
+		if counted[i] {
+			light = append(light, objs[i].vo)
+		}
+	}
+
+	// The windows are the row's own copy: the brightest member keeps its own
+	// magnitude in Members.
+	row := light[0]
+	row.Windows = slices.Clone(row.Windows)
+	row.Members = members
+
+	for i := range row.Windows {
+		addLight(&row.Windows[i], light[1:])
+	}
+
+	return row
+}
+
+// addLight adds to w, a window of a group's brightest counted member, the
+// light of the others that are up in it. A window no other shares keeps its
+// magnitude as it is rather than passed through the sum and back.
+func addLight(w *VisibleWindow, others []VisibleObject) {
+	flux, shared := math.Pow(10, -0.4*w.ApparentMag), false
+
+	for _, o := range others {
+		// The one closest in time, should a member have two in this one.
+		var with *VisibleWindow
+
+		for i := range o.Windows {
+			ow := &o.Windows[i]
+			if ow.Overlaps(w.Window) &&
+				(with == nil || apart(ow.PeakTime, w.PeakTime) < apart(with.PeakTime, w.PeakTime)) {
+				with = ow
+			}
+		}
+
+		if with == nil {
 			continue
 		}
 
-		flux += math.Pow(10, -0.4*objs[i].vo.ApparentMag)
-
-		if nCount == 0 {
-			row = objs[i].vo
-		}
-
-		nCount++
+		flux, shared = flux+math.Pow(10, -0.4*with.ApparentMag), true
+		w.Unverified = w.Unverified || with.Unverified
 	}
 
-	// One counted member is the group's light, its magnitude as it is
-	// rather than passed through the sum and back.
-	if nCount > 1 {
-		row.ApparentMag = -2.5 * math.Log10(flux)
+	if shared {
+		w.ApparentMag = -2.5 * math.Log10(flux)
+	}
+}
+
+// bestMag is the magnitude of vo in its best window. An object with no window
+// is fainter than any.
+func bestMag(vo VisibleObject) float64 {
+	w, ok := vo.BestWindow()
+	if !ok {
+		return math.Inf(1)
 	}
 
-	row.Members = members
-
-	return row
+	return w.ApparentMag
 }
 
 // groupByResolution unions every two stars of objs closer together than
@@ -360,7 +393,7 @@ func (h hierarchy) brightestCountedDescendant(i int, objs []placedObject, counte
 
 		seen[c] = true
 
-		if counted[c] && (!found || objs[c].vo.ApparentMag < objs[best].vo.ApparentMag) {
+		if counted[c] && (!found || bestMag(objs[c].vo) < bestMag(objs[best].vo)) {
 			best, found = c, true
 		}
 

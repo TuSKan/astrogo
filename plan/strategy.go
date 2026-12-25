@@ -79,6 +79,10 @@ func (s *SwapOptimizedStrategy) schedule(
 		return nil, fmt.Errorf("strategy: window: %w", err)
 	}
 
+	if err := checkScheduleSetup(planner, blocks); err != nil {
+		return nil, fmt.Errorf("strategy: %w", err)
+	}
+
 	base := s.Base
 	if base == nil {
 		base = &PriorityStrategy{Step: s.Step}

@@ -1,10 +1,10 @@
 // Package plan answers the questions an observing session asks: what can be
-// seen from here tonight, when a target rises, transits and sets, which
-// events are coming, and in what order to observe.
+// seen from here tonight, or over any interval, when a target rises, transits
+// and sets, which events are coming, and in what order to observe.
 //
 // Most work starts with a [Site] and one or more targets, each an
-// [Observable]. From there, [VisibleTonight] answers what is up,
-// [ObservableWindows] when a target meets a set of constraints, the event
+// [Observable]. From there, [VisibleTonight] and [VisibleDuring] answer what is
+// up, [ObservableWindows] when a target meets a set of constraints, the event
 // functions what happens and when, and a [Scheduler] the order to observe in.
 // The sections below group the package by task; the index after them lists
 // it alphabetically.
@@ -46,19 +46,29 @@
 // the site; [RadialVelocity] and [AngularDiameter] give a target's radial
 // velocity and angular size.
 //
-// # What is up tonight
+// # What is up
 //
 // [VisibleTonight] lists the [VisibleObject]s above a site between dusk and
-// dawn, tuned by [VisibleTonightOption]s such as [WithMinAltitude] and
-// [WithPlanetaryMoons]. [IsCircumpolar] and [IsNeverUp] answer the two
-// cases that need no search.
+// dawn, and [VisibleDuring] those above it in any [Window]: twilight, an
+// afternoon, a week. Each has a [VisibleWindow] for every interval it can be
+// seen in, with its own peak, magnitude, rise and set, and
+// [VisibleObject.BestWindow] is the one to look in.
+//
+// A [VisibleOption] tunes the search: [WithMinAltitude], [WithPlanetaryMoons],
+// or [WithConstraints], for any constraint of the next section. Several
+// searches over the same nights share what they ask of the catalogs with
+// [GatherVisibleCandidates] and [WithCandidates].
+//
+// [IsCircumpolar] and [IsNeverUp] answer the two cases that need no search.
 //
 // # Constraints, windows and scores
 //
 // A [Constraint] decides whether a target is observable at an instant. The
 // built-in ones are [Altitude], [Airmass], [Horizon], [Sun], [SunSep],
-// [MoonSep], [MoonIllum], [GalacticLatitude], [TimeWindow] and
-// [LimitingMagnitudeConstraint], which needs a [SkyDepth].
+// [MoonSep], [MoonIllum], [GalacticLatitude], [TimeWindow],
+// [TargetIllumination], from [NewTargetIllumination], and
+// [LimitingMagnitudeConstraint], which needs a [SkyDepth]. [AltitudeBand] and
+// [HorizonBand] make an Altitude and a Horizon that also have a top.
 //
 //   - At one instant: [IsObservable] gives an [Evaluation] with each
 //     constraint's [Result], which marshals to JSON. A Result with Unknown set
@@ -134,7 +144,8 @@
 // a quantity the target has none of ([ErrNoMagnitude], [ErrNoRadialVelocity]),
 // an event that does not occur ([ErrEventNotFound], [ErrNoTwilight]), a solver
 // that failed ([ErrNoConvergence], [ErrNonFiniteEvaluation]), a sky its model
-// does not cover ([ErrSkyDomainLimit]), and a result that is only partial
+// does not cover ([ErrSkyDomainLimit]), candidates that do not cover the search
+// they are given to ([ErrCandidateEnvelope]), and a result that is only partial
 // ([ErrIncomplete]). The index lists them all under Variables.
 //
 // # Concurrency
@@ -142,9 +153,10 @@
 // A [Site], and every [Observable] and [Constraint] this package builds, is
 // never changed by a query, so one value may serve any number of goroutines at
 // once; so may a [Scorer]. [Planner.FilterObservable],
-// [Planner.RankObservable] and [RankObservables] evaluate their targets on
-// several goroutines, so an Observable, Constraint or ephemeris provider
-// written elsewhere and handed to them must be safe for concurrent use too. A
+// [Planner.RankObservable], [RankObservables], [VisibleDuring] and
+// [VisibleTonight] evaluate their targets on several goroutines, so an
+// Observable, Constraint, [SkyDepth] or ephemeris provider written elsewhere
+// and handed to them must be safe for concurrent use too. A
 // [coord.Context] is not safe for concurrent use: a [ConstraintCtx] handed one
 // must only read it, and a goroutine that needs another instant moves a copy
 // of its own.

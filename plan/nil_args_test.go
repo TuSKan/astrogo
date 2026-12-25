@@ -3,6 +3,7 @@ package plan_test
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,6 +62,7 @@ func TestConstraintsRefuseANilSiteOrTarget(t *testing.T) {
 		{plan.TimeWindow{}, false},
 		{plan.Horizon{}, true},
 		{plan.LimitingMagnitudeConstraint{}, true},
+		{plan.TargetIllumination{}, true},
 	} {
 		name := fmt.Sprintf("%T", c.constraint)
 		star := plan.NewStar("Vega", angle.Deg(279.23), angle.Deg(38.78))
@@ -145,6 +147,85 @@ func TestSearchesRefuseANilSiteOrTarget(t *testing.T) {
 	} {
 		if err := noPanic(c.call); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, err, c.want)
+		}
+	}
+}
+
+// undemanding is a constraint whose methods take a pointer and read nothing
+// through it.
+type undemanding struct{}
+
+func (*undemanding) Check(plan.Observable, *plan.Site, epoch.Time) (plan.Result, error) {
+	return plan.Result{Pass: true}, nil
+}
+
+// TestANilPointerThatCanAnswerIsAConstraint: only a pointer whose methods need
+// what it points to is refused for being nil.
+func TestANilPointerThatCanAnswerIsAConstraint(t *testing.T) {
+	t.Parallel()
+
+	site, err := plan.NewSite("Paranal", angle.LatDeg(-24.6272), angle.LonDeg(-70.4045), unit.Meters(2635))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := hours(epoch.Date(2026, time.June, 15, 0, 0, 0, 0, time.UTC), 6)
+	star := plan.NewStar("Vega", angle.Deg(279.23), angle.Deg(38.78))
+
+	var c *undemanding
+
+	if got, err := plan.ObservableWindows(star, site, w, unit.Minutes(5), c); err != nil || len(got) != 1 {
+		t.Errorf("ObservableWindows: %d windows and %v, want all of it", len(got), err)
+	}
+
+	if got, err := plan.IsObservable(star, site, w.Start, c); err != nil || !got.Observable {
+		t.Errorf("IsObservable: %v and %v, want true", got.Observable, err)
+	}
+}
+
+// TestEverythingRefusesANilConstraint: a nil constraint is an error wherever
+// constraints are given, at one instant too. It used to panic, and in a ranking
+// or a filter on another goroutine, where a caller's recover does not reach.
+func TestEverythingRefusesANilConstraint(t *testing.T) {
+	t.Parallel()
+
+	site, err := plan.NewSite("Paranal", angle.LatDeg(-24.6272), angle.LonDeg(-70.4045), unit.Meters(2635))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := hours(epoch.Date(2026, time.June, 15, 0, 0, 0, 0, time.UTC), 6)
+	star := plan.NewStar("Vega", angle.Deg(279.23), angle.Deg(38.78))
+	some := []plan.Observable{star}
+
+	for name, c := range map[string]plan.Constraint{"nil": nil, "a nil *Altitude": (*plan.Altitude)(nil)} {
+		planner, err := plan.NewPlanner(site, []plan.Constraint{plan.Altitude{}, c})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for call, run := range map[string]func() error{
+			"IsObservable":    func() error { return errOf(plan.IsObservable(star, site, w.Start, plan.Altitude{}, c)) },
+			"RankObservables": func() error { return errOf(plan.RankObservables(some, site, w.Start, plan.Altitude{}, c)) },
+			"Scorer.Score": func() error {
+				return errOf(plan.Scorer{Site: site, Constraints: planner.Constraints}.Score(star, w.Start))
+			},
+			"Planner.Observable":       func() error { return errOf(planner.Observable(star, w.Start)) },
+			"Planner.FilterObservable": func() error { return errOf(planner.FilterObservable(some, w.Start)) },
+			"Planner.RankObservable":   func() error { return errOf(planner.RankObservable(some, w)) },
+			"ObservableWindows": func() error {
+				return errOf(plan.ObservableWindows(star, site, w, unit.Minutes(5), plan.Altitude{}, c))
+			},
+		} {
+			if err := noPanic(run); !errors.Is(err, plan.ErrNilConstraint) {
+				t.Errorf("%s with %s: %v, want ErrNilConstraint", call, name, err)
+			}
+		}
+
+		// The error says once whose it is.
+		_, err = plan.ObservableWindows(star, site, w, unit.Minutes(5), c)
+		if err == nil || strings.Count(err.Error(), "plan:") > 1 {
+			t.Errorf("ObservableWindows with %s: %v", name, err)
 		}
 	}
 }

@@ -3,8 +3,10 @@ package plan
 import (
 	"cmp"
 	"container/list"
+	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"math"
 	"slices"
 	"sync"
@@ -218,6 +220,8 @@ func isObservableCtx(
 		return Evaluation{}, ErrNilTarget
 	case site == nil:
 		return Evaluation{}, ErrNilSite
+	case slices.ContainsFunc(constraints, isNil):
+		return Evaluation{}, ErrNilConstraint
 	}
 
 	pos, err := obj.Position(t)
@@ -707,9 +711,18 @@ var maxObservableStep = unit.Minutes(15)
 // eliminating the ±step quantization error of pure grid search.
 //
 // The step must be positive and at most 15 minutes. Larger steps risk missing
-// short visibility windows entirely and will return an error. A window that
+// short visibility windows entirely and will return an error. What lasts less
+// than a step can fall between two samples at any step: an interval that holds is
+// then missed, and a break in one is not seen. A window that
 // ends before it starts is ErrReversedInterval, and one whose Start or End is
 // not a finite time is ErrNonFiniteInterval.
+//
+// The constraints are asked in their order, but for a
+// [LimitingMagnitudeConstraint], which is asked last. An instant that one of
+// them rejects is not put to the ones after it, so one that returns an error
+// ends the search only where every constraint before it passed. With no such
+// instant in w there is no error. One of this package's constraints that is set
+// up wrong, with a threshold of NaN say, is an error wherever it stands.
 func ObservableWindows(
 	obj Observable,
 	site *Site,
@@ -737,92 +750,340 @@ func observableWindows(
 	ctxAt func(epoch.Time) *coord.Context,
 	constraints ...Constraint,
 ) ([]Window, error) {
+	check := newConstraintCheck(obj, site, ctxAt, nil, constraints)
+
+	held, err := check.windows(context.Background(), start, end, step)
+	if err != nil {
+		return nil, err
+	}
+
+	var windows []Window
+	for _, w := range held {
+		windows = append(windows, w.Window)
+	}
+
+	return windows, nil
+}
+
+// checkStep refuses a sampling step ObservableWindows cannot search with.
+func checkStep(step unit.Duration) error {
+	if err := checkFinite("step", step); err != nil {
+		return err
+	}
+
+	if step <= 0 {
+		return fmt.Errorf("%w: %v", ErrStepNotPositive, step)
+	}
+
+	if step > maxObservableStep {
+		return fmt.Errorf("%w: %v exceeds maximum %v", ErrStepTooLarge, step, maxObservableStep)
+	}
+
+	return nil
+}
+
+// heldWindow is an interval a search found its constraints to hold over.
+//
+// An edge is the middle of the bracket the search closed on it, which is less
+// than a millisecond wide and holds a passing instant and a failing one. So
+// the edge itself was never checked, and may be either. first and last are the
+// passing instants, and what is asked about the window is asked between them.
+type heldWindow struct {
+	Window
+
+	first, last epoch.Time
+}
+
+// constraintCheck asks whether one object holds to a search's constraints.
+//
+// # The order is what makes it fast
+//
+// An instant is rejected by the first constraint that fails it, and the ones
+// after are not asked. A [LimitingMagnitudeConstraint], whose SkyDepth can
+// evaluate a radiance model, is asked last of all, and only inside the windows
+// every other constraint has already found and refined. Asked alongside them it
+// would answer for the hours a target is down, and again at each of the twenty
+// probes that close on a rise or a set, instants no other target shares.
+//
+// So a target that cannot be placed, or a constraint that fails to evaluate,
+// is an error wherever it is asked about, and not at an instant something
+// before it has already rejected.
+type constraintCheck struct {
+	obj   Observable
+	site  *Site
+	ctxAt func(epoch.Time) *coord.Context
+	sky   *runSky
+
+	// cheap are the constraints asked at every instant and costly the ones
+	// asked last. placed says that a cheap one places the object in the sky.
+	cheap, costly []Constraint
+	placed        bool
+
+	// unknown are the instants that passed without the data to decide.
+	unknown []epoch.Time
+}
+
+// newConstraintCheck is a check of obj against constraints, which takes the
+// sky from sky, a run's record, when there is one.
+func newConstraintCheck(
+	obj Observable, site *Site, ctxAt func(epoch.Time) *coord.Context, sky *runSky, constraints []Constraint,
+) *constraintCheck {
+	cheap, costly, placed := byCost(constraints)
+
+	return &constraintCheck{obj: obj, site: site, ctxAt: ctxAt, sky: sky, cheap: cheap, costly: costly, placed: placed}
+}
+
+// holds reports whether the object holds to every constraint at t.
+func (c *constraintCheck) holds(t epoch.Time) (bool, error) {
+	ok, err := c.holdsCheap(t)
+	if err != nil || !ok {
+		return false, err
+	}
+
+	return c.holdsCostly(t)
+}
+
+func (c *constraintCheck) holdsCheap(t epoch.Time) (bool, error) {
+	ok, err := c.holdsTo(c.cheap, t)
+	if err != nil || !ok || c.placed {
+		return ok, err
+	}
+
+	// None of the constraints needed the target's position, so nothing has said
+	// yet that it has one.
+	if err := checkPlace(c.obj, t, c.ctxAt(t)); err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
+func (c *constraintCheck) holdsCostly(t epoch.Time) (bool, error) { return c.holdsTo(c.costly, t) }
+
+// holdsTo checks cs at t, and keeps t if one of them passed without the data to
+// decide ([Result.Unknown]).
+func (c *constraintCheck) holdsTo(cs []Constraint, t epoch.Time) (bool, error) {
+	at := c.ctxAt(t)
+	missing := false
+
+	for _, con := range cs {
+		res, err := checkConstraint(con, c.obj, t, c.site, at, c.sky)
+		if err != nil {
+			return false, targetError(c.obj, "constraint check at "+t.Format(time.RFC3339), err)
+		}
+
+		if !res.Pass {
+			return false, nil
+		}
+
+		missing = missing || res.Unknown
+	}
+
+	if missing {
+		c.unknown = append(c.unknown, t)
+	}
+
+	return true, nil
+}
+
+// unverified reports that a constraint passed somewhere in w without the data
+// to decide.
+func (c *constraintCheck) unverified(w Window) bool {
+	return slices.ContainsFunc(c.unknown, func(t epoch.Time) bool { return !t.Before(w.Start) && !t.After(w.End) })
+}
+
+// windows returns the intervals the constraints hold over from start to end,
+// sampled every step. It stops when ctx does.
+func (c *constraintCheck) windows(
+	ctx context.Context, start, end epoch.Time, step unit.Duration,
+) ([]heldWindow, error) {
 	// For the reason visibleIntervals checks it (#996).
 	if err := checkInterval(start, end); err != nil {
 		return nil, err
 	}
 
-	if err := checkFinite("step", step); err != nil {
+	if err := checkStep(step); err != nil {
 		return nil, err
 	}
 
-	if step <= 0 {
-		return nil, fmt.Errorf("%w: %v", ErrStepNotPositive, step)
+	switch {
+	case c.obj == nil:
+		return nil, ErrNilTarget
+	case c.site == nil:
+		return nil, ErrNilSite
 	}
 
-	if step > maxObservableStep {
-		return nil, fmt.Errorf("%w: %v exceeds maximum %v", ErrStepTooLarge, step, maxObservableStep)
+	for _, cs := range [][]Constraint{c.cheap, c.costly} {
+		if err := checkSetup(cs); err != nil {
+			return nil, err
+		}
 	}
 
-	// Observability check function for bisection refinement.
-	// The sampling loop below propagates IsObservable's error directly. This
-	// closure exists for refineBisect, and used to swallow it — so a check
-	// that failed mid-bisection did not drop the window, it moved the refined
-	// boundary, and the caller got a rise or set time that was quietly wrong
-	// rather than absent.
-	checkObs := func(t epoch.Time) (bool, error) {
-		eval, err := isObservableCtx(obj, t, site, ctxAt(t), nil, constraints...)
-		if err != nil {
-			return false, fmt.Errorf("plan: observability at %s: %w",
-				t.Format(time.RFC3339), err)
+	grid := func(yield func(epoch.Time) bool) {
+		for t, more := start, true; more; t, more = nextSample(t, end, step) {
+			if !yield(t) {
+				return
+			}
+		}
+	}
+
+	windows, err := sampledWindows(ctx, grid, c.holdsCheap)
+	if err != nil || len(c.costly) == 0 {
+		return windows, err
+	}
+
+	return narrow(ctx, windows, start, end, step, c.holdsCostly)
+}
+
+// byCost splits constraints into the ones a search asks at every instant and
+// the ones it asks last, in the order they came. placed reports that one of
+// the first kind places the target in the sky, and so fails when it cannot be.
+func byCost(constraints []Constraint) (cheap, costly []Constraint, placed bool) {
+	for _, c := range constraints {
+		switch c.(type) {
+		case LimitingMagnitudeConstraint, *LimitingMagnitudeConstraint:
+			costly = append(costly, c)
+
+			continue
+		case Altitude, *Altitude, Airmass, *Airmass, Horizon, *Horizon:
+			placed = true
 		}
 
-		return eval.Observable, nil
+		cheap = append(cheap, c)
 	}
 
-	var windows []Window
+	return cheap, costly, placed
+}
 
-	inWindow := false
+// checkPlace returns the error of a target that has no place in the sky at t.
+// at is at t.
+func checkPlace(obj Observable, t epoch.Time, at *coord.Context) error {
+	pos, err := obj.Position(t)
+	if err != nil {
+		return targetError(obj, "evaluate position", err)
+	}
 
-	var (
-		windowStart epoch.Time
-		prevT       epoch.Time
-	)
+	if _, err := observedAltAz(obj, t, at, pos); err != nil {
+		return targetError(obj, "evaluate AltAz", err)
+	}
 
-	hasPrev := false
-	prevOK := false
+	return nil
+}
 
-	for t, more := start, !start.After(end); more; t, more = nextSample(t, end, step) {
-		eval, err := isObservableCtx(obj, t, site, ctxAt(t), nil, constraints...)
+// edgeMargin is how far inside a window's edges it is asked what it was not
+// found with. A [SkyDepth] places the Sun for itself, and a search's Sun is
+// interpolated, up to 0.007″ from there (see [coord.Context.SetTime]). So at the
+// very edge of a night the two can disagree that it is night, and a model of the
+// night has no answer. A second further in, the Sun is lower by up to 15″, and by
+// 0.011″ at the pole, where it sets most slowly.
+var edgeMargin = unit.Seconds(1)
+
+// narrow returns the parts of windows, found by sampling [start, end], where
+// check holds. It reads each at the same samples inside it and an edgeMargin
+// from its edges, or in the middle of one too short for that.
+func narrow(
+	ctx context.Context, windows []heldWindow, start, end epoch.Time, step unit.Duration,
+	check func(epoch.Time) (bool, error),
+) ([]heldWindow, error) {
+	var out []heldWindow
+
+	t, more := start, true
+
+	for _, w := range windows {
+		from, to := w.first.Add(edgeMargin), w.last.Add(-edgeMargin)
+		if to.Before(from) {
+			from = middle(w.first, w.last)
+			to = from
+		}
+
+		inside := func(yield func(epoch.Time) bool) {
+			if !yield(from) {
+				return
+			}
+
+			for ; more && t.Before(to); t, more = nextSample(t, end, step) {
+				if t.After(from) && !yield(t) {
+					return
+				}
+			}
+
+			if to.After(from) {
+				yield(to)
+			}
+		}
+
+		parts, err := sampledWindows(ctx, inside, check)
 		if err != nil {
 			return nil, err
 		}
 
-		if eval.Observable && !inWindow {
-			if hasPrev {
-				windowStart, err = refineBisect(prevT, t, prevOK, checkObs)
-				if err != nil {
-					return nil, err
-				}
-			} else {
-				windowStart = t
+		// A part that holds as near an edge of w as was asked has that edge.
+		if n := len(parts); n > 0 {
+			if parts[0].first == from {
+				parts[0].Start, parts[0].first = w.Start, w.first
 			}
 
-			inWindow = true
-		} else if !eval.Observable && inWindow {
-			windowEnd, err := refineBisect(prevT, t, prevOK, checkObs)
-			if err != nil {
-				return nil, err
+			if parts[n-1].last == to {
+				parts[n-1].End, parts[n-1].last = w.End, w.last
 			}
-
-			windows = append(windows, Window{
-				Start: windowStart,
-				End:   windowEnd,
-			})
-			inWindow = false
 		}
 
-		prevT = t
-		prevOK = eval.Observable
-		hasPrev = true
+		out = append(out, parts...)
 	}
 
-	// Close the final window if the target was observable at the end of the range.
-	if inWindow {
-		windows = append(windows, Window{
-			Start: windowStart,
-			End:   end,
-		})
+	return out, nil
+}
+
+// sampledWindows returns the intervals over which check holds, reading it at
+// samples, which are in order, and closing on each boundary between two of
+// them by bisection. An error from either ends the search: a check that failed
+// while a boundary was being refined used to move the boundary instead, and
+// the caller got a rise or a set that was quietly wrong.
+func sampledWindows(
+	ctx context.Context, samples iter.Seq[epoch.Time], check func(epoch.Time) (bool, error),
+) ([]heldWindow, error) {
+	var (
+		windows    []heldWindow
+		open       heldWindow
+		prev       epoch.Time
+		held, some bool
+	)
+
+	for t := range samples {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("plan: search stopped: %w", err)
+		}
+
+		holds, err := check(t)
+		if err != nil {
+			return nil, err
+		}
+
+		if holds != held {
+			before, after := t, t
+			if some {
+				if before, after, err = bisect(prev, t, held, check); err != nil {
+					return nil, err
+				}
+			}
+
+			edge := middle(before, after)
+
+			if holds {
+				open = heldWindow{Start: edge, first: after}
+			} else {
+				open.End, open.last = edge, before
+				windows = append(windows, open)
+			}
+		}
+
+		prev, held, some = t, holds, true
+	}
+
+	// Still holding at the last sample, which is the end of the search.
+	if held {
+		open.End, open.last = prev, prev
+		windows = append(windows, open)
 	}
 
 	return windows, nil

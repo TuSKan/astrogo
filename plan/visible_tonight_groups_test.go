@@ -77,9 +77,9 @@ func TestVisibleTonightListsEachPointOfLightOnce(t *testing.T) {
 
 	// The row is the system's, at the system's magnitude dimmed by the air:
 	// the components' light is in it already.
-	if system := rigil.Members[0]; system.Target.ID != "* alf Cen" || rigil.ApparentMag != system.ApparentMag {
-		t.Errorf("Rigil Kentaurus is at %v, its first member %q at %v; want the system's own magnitude",
-			rigil.ApparentMag, system.Target.ID, system.ApparentMag)
+	row, system := best(t, rigil).ApparentMag, best(t, rigil.Members[0]).ApparentMag
+	if first := rigil.Members[0].Target.ID; first != "* alf Cen" || row != system {
+		t.Errorf("Rigil Kentaurus is at %v, its first member %q at %v; want the system's own magnitude", row, first, system)
 	}
 
 	acrux, ok := findByName(results, "Acrux")
@@ -94,7 +94,7 @@ func TestVisibleTonightListsEachPointOfLightOnce(t *testing.T) {
 	// Both stars are dimmed by the same air, so the combination is 0.61 mag
 	// brighter than alf01 alone, as it is in the catalog: 1.28 against
 	// 0.667096.
-	if d := acrux.Members[0].ApparentMag - acrux.ApparentMag; math.Abs(d-(1.28-0.667096)) > 0.005 {
+	if d := best(t, acrux.Members[0]).ApparentMag - best(t, acrux).ApparentMag; math.Abs(d-(1.28-0.667096)) > 0.005 {
 		t.Errorf("Acrux is %.4f mag brighter than alf01 alone, want %.4f", d, 1.28-0.667096)
 	}
 }

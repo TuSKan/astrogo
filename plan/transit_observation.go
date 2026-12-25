@@ -111,7 +111,7 @@ func (c TransitCoverage) String() string {
 // instant, so a stretch shorter than a minute can go unseen.
 //
 // The errors are those of [TransitEphemeris.Transits], [ErrNilTarget],
-// [ErrNilSite], prov's own, and a constraint's own.
+// [ErrNilSite], [ErrNilConstraint], prov's own, and a constraint's own.
 func ObserveTransits(
 	e TransitEphemeris,
 	target Observable,
@@ -129,6 +129,11 @@ func ObserveTransits(
 	}
 
 	if err := checkInterval(w.Start, w.End); err != nil {
+		return nil, err
+	}
+
+	// Without a transit in w no constraint is ever asked.
+	if err := checkSetup(constraints); err != nil {
 		return nil, err
 	}
 
