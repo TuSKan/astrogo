@@ -90,6 +90,15 @@ func OpenFS(ctx context.Context, fsURL string) (FS, error) {
 // for an object of any size, a 3 GB kernel included — and never buffers the
 // object. Sequential Read and Seek pass through untouched, so a whole-object
 // download is still one request.
+//
+// Over HTTP each chunk is a ranged request, and a server that does not support
+// ranges answers it with the whole file, of which all that comes before the
+// chunk is downloaded and thrown away. [GetFile] is the better way to a large
+// file on such a server.
+//
+// A File is one version of the file. When a server says by its ETag, its
+// Last-Modified or its size that it answers from another one by now, the read
+// is an error, and the file has to be opened again.
 func Open(ctx context.Context, fsys FS, name string, opts ...ReaderAtOption) (File, error) {
 	//nolint:wrapcheck // pure delegation to remote/file, internal to this package; its errors are already prefixed
 	return file.Open(ctx, fsys, name, opts...)

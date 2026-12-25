@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -135,6 +136,57 @@ func TestAHostThatGivesNoAnswerIsAskedOnce(t *testing.T) {
 
 	if _, err := c.PostForm(t.Context(), SIMBAD, "", form); !errors.Is(err, ErrUnreachable) || mirrorAccepted.Load() == 0 {
 		t.Errorf("a mirror was not asked: err = %v, connections %d", err, mirrorAccepted.Load())
+	}
+}
+
+// TestARedirectThatLeadsNowhereIsAnAnswer: a service whose redirects go round in
+// a circle has answered, once and not to be asked again, and so has one whose
+// redirect names no place. Its host is not one that is silent.
+func TestARedirectThatLeadsNowhereIsAnAnswer(t *testing.T) {
+	t.Parallel()
+
+	for path, reason := range map[string]string{"loop": "stopped after 10 redirects", "nowhere": "moved"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+
+			var hits atomic.Int32
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/loop":
+					hits.Add(1)
+					http.Redirect(w, r, "/loop?key=5ec2e7", http.StatusFound)
+				case "/nowhere":
+					hits.Add(1)
+					w.WriteHeader(http.StatusFound)
+					_, _ = io.WriteString(w, "moved")
+				default:
+					_, _ = io.WriteString(w, "[]")
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			c := silentClient(t, srv.URL)
+
+			_, err := c.Get(t.Context(), SIMBAD, path, nil)
+
+			var answer *HTTPError
+			if !errors.As(err, &answer) || errors.Is(err, ErrUnreachable) {
+				t.Fatalf("Get = %v, want an HTTPError and not ErrUnreachable", err)
+			}
+
+			if answer.StatusCode != http.StatusFound || answer.Body != reason {
+				t.Errorf("Get = %v, want a 302 that says %q", err, reason)
+			}
+
+			if want := map[string]int32{"loop": 10, "nowhere": 1}[path]; hits.Load() != want {
+				t.Errorf("the service was asked %d times, want %d", hits.Load(), want)
+			}
+
+			if err := c.GetJSON(t.Context(), SIMBAD, "", nil, &[]string{}); err != nil {
+				t.Errorf("the next request to the host: %v", err)
+			}
+		})
 	}
 }
 

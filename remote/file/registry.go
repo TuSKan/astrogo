@@ -45,7 +45,10 @@ var (
 	ErrNotSeekable = errors.New("remote/file: open file is not seekable")
 
 	// ErrHTTPStatus indicates an HTTP response astrogo cannot interpret: a
-	// status of 400 or more with no standard error of its own.
+	// status with no standard error of its own, a redirect that leads nowhere, a
+	// success that does not hold the file, as a 202 or a 204, or an answer to a
+	// request for a part of a file that holds another part or does not say
+	// which.
 	//
 	// The statuses that mean something specific are translated instead: 404
 	// and 410 become fs.ErrNotExist, 401 and 403 become fs.ErrPermission, so a

@@ -3,6 +3,7 @@ package file
 import (
 	"bytes"
 	"errors"
+	"io"
 	"io/fs"
 	"sync"
 	"sync/atomic"
@@ -28,7 +29,13 @@ type hookFile struct {
 	fsys *hookFS
 }
 
-func (f *hookFile) Stat() (fs.FileInfo, error) { return hookInfo{size: f.Size()}, nil }
+func (f *hookFile) Stat() (fs.FileInfo, error) {
+	if f.fsys.unsized {
+		return hookInfo{}, nil
+	}
+
+	return hookInfo{size: f.Size()}, nil
+}
 
 func (f *hookFile) ReadAt(p []byte, off int64) (int, error) {
 	f.fsys.mu.Lock()
@@ -42,7 +49,12 @@ func (f *hookFile) ReadAt(p []byte, off int64) (int, error) {
 		}
 	}
 
-	return f.Reader.ReadAt(p, off) //nolint:wrapcheck // a pass-through
+	n, err := f.Reader.ReadAt(p, off)
+	if off+int64(n) == f.Size() {
+		err = io.EOF // which io.ReaderAt allows beside the last byte
+	}
+
+	return n, err //nolint:wrapcheck // a pass-through
 }
 
 func (f *hookFile) Close() error {
@@ -52,7 +64,9 @@ func (f *hookFile) Close() error {
 }
 
 type hookFS struct {
-	data   []byte
+	data    []byte
+	unsized bool // Stat does not say how long the object is
+
 	mu     sync.Mutex
 	reads  map[int64]int
 	hook   func(off int64) error
@@ -286,8 +300,16 @@ func TestReaderAtDoesNotKeepAFailedRead(t *testing.T) {
 // TestCloseWaitsForReadsInFlight: Close does not close the backend file under
 // a read still in progress on it, and ReadAt fails once Close has returned.
 func TestCloseWaitsForReadsInFlight(t *testing.T) {
+	t.Run("of a chunk", func(t *testing.T) { closeWaits(t, false) })
+	t.Run("of a file of unknown size", func(t *testing.T) { closeWaits(t, true) })
+}
+
+func closeWaits(t *testing.T, unsized bool) {
+	t.Helper()
+
 	data := payload(4 * hookChunk)
 	fsys := newHookFS(data)
+	fsys.unsized = unsized
 	ra := openHooked(t, fsys)
 
 	started, release := heldRead(fsys, hookChunk)
@@ -300,7 +322,7 @@ func TestCloseWaitsForReadsInFlight(t *testing.T) {
 		readChunk(t, ra, data, 1)
 	}()
 
-	<-started
+	within(t, started, "the start of the read")
 
 	closed := make(chan struct{})
 

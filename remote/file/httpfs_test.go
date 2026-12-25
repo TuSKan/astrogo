@@ -743,7 +743,8 @@ func TestHTTPErrorsAfterARedirect(t *testing.T) {
 
 				defer func() { _ = conn.Close() }()
 
-				_, _ = buffered.WriteString("HTTP/1.1 206 Partial Content\r\nTransfer-Encoding: chunked\r\n\r\nnot a length\r\n")
+				_, _ = buffered.WriteString("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 32-47/100\r\n" +
+					"Transfer-Encoding: chunked\r\n\r\nnot a length\r\n")
 				_ = buffered.Flush()
 			},
 			do: openThen(readAt(32)),

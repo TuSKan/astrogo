@@ -43,6 +43,8 @@ type File interface {
 // conclusions independently, with the same names for two of them.
 type (
 	// CreateFS is a filesystem that can be written to, one stream at a time.
+	// What is written appears at name in one step, when the writer is closed.
+	// Until then name is what it was, and can be read.
 	//
 	// Streaming, and not the WriteFile([]byte) that s3iofs offers: a DE440
 	// kernel is three gigabytes, and astrogo's download path exists precisely

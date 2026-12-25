@@ -121,8 +121,19 @@
 // existence alone for immutable content, after an ETag check for
 // [Endpoint.Mutable] content when the caller may download), and on a
 // miss downloads under a cross-process lock, staging the bytes and
-// validating them before anything appears at the cache key. An
-// interrupted transfer resumes from the partial rather than restarting.
+// validating them before anything appears at the cache key.
+//
+// A transfer that is cut off keeps what arrived, and the next GetFile asks for
+// the rest, when the source proves that it is the rest of the same file: by the
+// same strong ETag, or for a file:// source by the same size and modification
+// time, to a fraction of a second. With a weak ETag, with a Last-Modified
+// alone, or with a file that has changed, the file is fetched from its start. A
+// source that does not support ranges sends the whole file, and the bytes that
+// are already here are skipped.
+//
+// A copy is cached only when it has the length the source gave and is one
+// version of the file. A source that changes the file while it is downloaded
+// fails the call, and the next call fetches the new version.
 //
 // The policy is asked before any request. A caller whose policy refuses is
 // served what is cached, mutable or not, as offline mode serves it, and

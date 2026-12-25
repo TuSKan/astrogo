@@ -58,6 +58,21 @@ func TestETagPrefersTheServersOwn(t *testing.T) {
 		}
 	})
 
+	// Only what is written as a strong ETag comes out as one, without a W/.
+	t.Run("a server ETag that is no strong one is weak", func(t *testing.T) {
+		t.Parallel()
+
+		for header, want := range map[string]string{
+			` "abc" `: "abc", `W/"abc"`: `W/"abc`, `w/"abc"`: `W/"abc`, `abc`: `W/"abc`,
+			`"abc`: `W/"abc`, `abc"`: `W/"abc`, `"a"b"`: `W/"a"b`,
+			`""`: "W/10-1700000000000000000", `W/""`: "W/10-1700000000000000000",
+		} {
+			if got := file.ETag(stubInfo{size: 10, modTime: epoch, sys: http.Header{"Etag": {header}}}); got != want {
+				t.Errorf("ETag of %s = %s, want %s", header, got, want)
+			}
+		}
+	})
+
 	t.Run("no server ETag synthesizes a weak one", func(t *testing.T) {
 		t.Parallel()
 
@@ -79,6 +94,29 @@ func TestETagPrefersTheServersOwn(t *testing.T) {
 		later := file.ETag(stubInfo{size: 10, modTime: epoch.Add(time.Second), sys: noTag})
 		if later == got {
 			t.Error("a different modification time produced the same validator")
+		}
+
+		// It is on record beside cached copies, which another form would have
+		// fetched again.
+		if want := "W/10-1700000000000000000"; got != want {
+			t.Errorf("ETag = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("a year that nanoseconds since 1970 do not reach", func(t *testing.T) {
+		t.Parallel()
+
+		seen := map[string]time.Time{}
+
+		for _, year := range []int{1, 1600, 1601, 1677, 1970, 2263, 2300, 9999} {
+			mod := time.Date(year, 1, 2, 0, 0, 0, 0, time.UTC)
+
+			tag := file.ETag(stubInfo{size: 10, modTime: mod, sys: noTag})
+			if other, ok := seen[tag]; ok || !strings.HasSuffix(tag, "000000000") {
+				t.Errorf("ETag at %v = %q, want one in whole seconds, and not that of %v", mod, tag, other)
+			}
+
+			seen[tag] = mod
 		}
 	})
 
@@ -169,7 +207,6 @@ func TestIsStagingNameRecognizesBookkeeping(t *testing.T) {
 	for _, name := range []string{
 		"jpl/de440s.bsp.lock",
 		"jpl/de440s.bsp.part",
-		"jpl/de440s.bsp.resume",
 		"jpl/de440s.bsp.etag",
 		"de440s.bsp.part",
 	} {
