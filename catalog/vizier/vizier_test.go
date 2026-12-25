@@ -190,14 +190,9 @@ func TestVizierConeSearch_UnknownTable(t *testing.T) {
 		Radius: angle.Deg(1),
 	}
 
-	iter := prov.ConeSearch(context.Background(), req)
-	iter(func(_ resolve.Target, err error) bool {
-		if !errors.Is(err, ErrUnknownTable) {
-			t.Fatalf("expected ErrUnknownTable, got %v", err)
-		}
-
-		return false
-	})
+	if _, err := resolve.Drain(prov.ConeSearch(context.Background(), req), 0); !errors.Is(err, ErrUnknownTable) {
+		t.Fatalf("expected ErrUnknownTable, got %v", err)
+	}
 }
 
 // TestVizierConeSearch_CacheKeyIncludesTable is a regression test: the same
@@ -329,14 +324,9 @@ func TestProviderInterface(t *testing.T) {
 	// offline — see CLAUDE.md's build-tag convention.
 	redirect(t, "http://127.0.0.1:1")
 
-	iter := p.ConeSearch(context.Background(), resolve.ConeRequest{})
-	iter(func(_ resolve.Target, err error) bool {
-		if err == nil {
-			t.Error("expected an error with no transport reachable")
-		}
-
-		return false
-	})
+	if _, err := resolve.Drain(p.ConeSearch(context.Background(), resolve.ConeRequest{}), 0); err == nil {
+		t.Error("expected an error with no transport reachable")
+	}
 }
 
 // redirect points endpoint id at a test server for the duration of one

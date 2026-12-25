@@ -226,6 +226,12 @@ func (p *Provider) ResolveObject(ctx context.Context, req resolve.ObjectRequest)
 				return
 			}
 
+			// Horizons reads a bare number as a record number, and refuses one
+			// outside its records, which is to hold no such object.
+			if strings.Contains(payload.Error, "is out of bounds") {
+				return
+			}
+
 			yield(resolve.Target{}, fmt.Errorf("%w: %s", ErrAPIError, payload.Error))
 
 			return
