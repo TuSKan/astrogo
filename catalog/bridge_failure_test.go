@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -128,8 +129,141 @@ func TestResolveFailsForAnObjectOnlySearchFinds(t *testing.T) {
 
 	r := withGaia(&failingBridge{err: errOutage}, searchOnly{named("simbad", barnardSimbad.Name, barnardSimbad)})
 
-	if got, err := r.Resolve(t.Context(), barnardSimbad.Name); !errors.Is(err, errOutage) || got.ID != "" {
+	if got, err := r.Resolve(t.Context(), barnardSimbad.Name); !errors.Is(err, errOutage) || errors.Is(err, ErrIncomplete) || got.ID != "" {
 		t.Errorf("Resolve = %q, %v; want the outage", got.ID, err)
+	}
+}
+
+// TestAnotherCatalogsAnswerExcusesNoOutage: each catalog bridged in is asked
+// for its own record, and each one that cannot answer is named.
+func TestAnotherCatalogsAnswerExcusesNoOutage(t *testing.T) {
+	t.Parallel()
+
+	r := resolverOf(angle.Arcsec(1), []resolve.Provider{named("simbad", barnardSimbad.Name, barnardSimbad)},
+		coneProvider{name: "vizier", cs: &failingBridge{err: errSlow}})
+	r.idResolvers = []idProvider{{name: "gaia", ir: &mockIDResolver{targets: []Target{barnardDR3}}}}
+
+	if _, err := r.Resolve(t.Context(), barnardSimbad.Name); !errors.Is(err, errSlow) {
+		t.Errorf("Gaia answers: Resolve: %v, want VizieR's failure", err)
+	}
+
+	r.idResolvers[0].ir = &failingBridge{err: errOutage}
+	if _, err := r.Resolve(t.Context(), barnardSimbad.Name); !errors.Is(err, errOutage) || !errors.Is(err, errSlow) {
+		t.Errorf("neither answers: Resolve: %v, want both failures", err)
+	}
+}
+
+// TestSearchKeepsWhatACutAnswerGave: a catalog that fails after its first
+// record has given that one, which the match beside the error keeps.
+func TestSearchKeepsWhatACutAnswerGave(t *testing.T) {
+	t.Parallel()
+
+	r := withGaia(&failingBridge{err: errOutage, first: []Target{barnardDR3}}, named("simbad", barnardSimbad.Name, barnardSimbad))
+
+	got, err := r.Search(t.Context(), barnardSimbad.Name)
+	if len(got) != 1 || got[0].Provenance["Parallax"] != "gaia" || !errors.Is(err, ErrIncomplete) {
+		t.Errorf("Search = %d matches, %v; want one with Gaia's parallax, and ErrIncomplete", len(got), err)
+	}
+}
+
+// looseMatch is a provider that resolves no name, and finds found by any search.
+type looseMatch struct {
+	*mockProvider
+
+	found Target
+}
+
+func (looseMatch) Resolve(context.Context, string) (Target, error) {
+	return Target{}, resolve.ErrNotFound
+}
+
+func (m looseMatch) Search(context.Context, string) ([]Target, error) { return []Target{m.found}, nil }
+
+// TestAFailureStaysWithItsObject: of two objects, the outage of the one that
+// Resolve returns fails the call, and the outage of the other does not,
+// also when their order is the search's ranking and not the registration.
+func TestAFailureStaysWithItsObject(t *testing.T) {
+	t.Parallel()
+
+	star := Target{ID: "HIP 87937", Name: "star"}
+	other := Target{ID: "HIP 71683", Name: "star two"}
+
+	for how, providers := range map[string][]resolve.Provider{
+		"resolved": {named("simbad", "star", star), named("sbdb", "star", other)},
+		"searched": {looseMatch{&mockProvider{name: "simbad"}, other}, looseMatch{&mockProvider{name: "sbdb"}, star}},
+	} {
+		if got, err := withGaia(&failingBridge{err: errOutage, ends: "87937"}, providers...).Resolve(t.Context(), "star"); !errors.Is(err, errOutage) {
+			t.Errorf("%s, Gaia out for the star: Resolve = %q, %v; want the outage", how, got.ID, err)
+		}
+
+		if got, err := withGaia(&failingBridge{err: errOutage, ends: "71683"}, providers...).Resolve(t.Context(), "star"); err != nil || got.ID != star.ID {
+			t.Errorf("%s, Gaia out for the other: Resolve = %q, %v; want the star", how, got.ID, err)
+		}
+	}
+}
+
+// unresolving is a provider that finds nothing: its name lookup ends with
+// lookup, or with a no when that is nil, and its search with search.
+type unresolving struct {
+	*mockProvider
+
+	lookup, search error
+}
+
+func (p unresolving) Resolve(context.Context, string) (Target, error) {
+	if p.lookup != nil {
+		return Target{}, p.lookup
+	}
+
+	return Target{}, resolve.ErrNotFound
+}
+
+func (p unresolving) Search(context.Context, string) ([]Target, error) { return nil, p.search }
+
+// TestALooseMatchNeedsEveryAnswer: while SIMBAD was out, or once the caller's
+// deadline had cut it off, a search of OpenNGC for the star Merope found the
+// Merope Nebula, and Resolve returned that with no error.
+func TestALooseMatchNeedsEveryAnswer(t *testing.T) {
+	t.Parallel()
+
+	nebula := looseMatch{&mockProvider{name: "openngc"}, Target{ID: "NGC1435", Name: "Merope Nebula"}}
+
+	for why, simbad := range map[string]unresolving{
+		"its lookup fails":                  {lookup: errOutage},
+		"its search fails":                  {search: errOutage},
+		"the call ends in it":               {lookup: context.Canceled, search: context.Canceled},
+		"the call ends in its search":       {search: context.DeadlineExceeded},
+		"its search fails after its lookup": {lookup: resolve.ErrAmbiguous, search: errOutage},
+	} {
+		simbad.mockProvider = &mockProvider{name: "simbad"}
+
+		got, err := resolverOf(0, []resolve.Provider{nebula, simbad}).Resolve(t.Context(), "Merope")
+		if want := cmp.Or(simbad.lookup, simbad.search); !errors.Is(err, want) || errors.Is(err, ErrNotFound) || got.ID != "" {
+			t.Errorf("%s: Resolve = %q, %v; want %v", why, got.ID, err, want)
+		}
+	}
+
+	for why, answered := range map[string]unresolving{
+		"it holds no such object": {},
+		"several objects match":   {lookup: resolve.ErrAmbiguous, search: resolve.ErrAmbiguous},
+	} {
+		answered.mockProvider = &mockProvider{name: "sbdb"}
+
+		if got, err := resolverOf(0, []resolve.Provider{nebula, answered}).Resolve(t.Context(), "Merope"); err != nil || got.ID != "NGC1435" {
+			t.Errorf("%s: Resolve = %q, %v; want the match", why, got.ID, err)
+		}
+	}
+}
+
+// TestANameLookupThatFailedIsReported: a search that finds nothing does not
+// answer for the name lookup that failed before it.
+func TestANameLookupThatFailedIsReported(t *testing.T) {
+	t.Parallel()
+
+	r := resolverOf(0, []resolve.Provider{unresolving{mockProvider: &mockProvider{name: "simbad"}, lookup: errOutage}})
+
+	if _, err := r.Resolve(t.Context(), "Merope"); !errors.Is(err, errOutage) || errors.Is(err, ErrNotFound) {
+		t.Errorf("Resolve: %v, want the outage", err)
 	}
 }
 
@@ -240,15 +374,18 @@ func TestFailuresGiveEachReasonOnce(t *testing.T) {
 	}
 }
 
-// TestResolveReportsACallEndedInTheBridge: a context that ends while a bridged
-// catalog is asked ends the call, and is not taken for that catalog's no.
-func TestResolveReportsACallEndedInTheBridge(t *testing.T) {
+// TestResolveReportsAnAnswerCutShort: a call that ends while a bridged catalog
+// is asked, or a catalog that sends only part of its answer, is not taken for
+// that catalog's no.
+func TestResolveReportsAnAnswerCutShort(t *testing.T) {
 	t.Parallel()
 
-	r := withGaia(&failingBridge{err: context.Canceled}, named("simbad", barnardSimbad.Name, barnardSimbad))
+	for _, cut := range []error{context.Canceled, context.DeadlineExceeded, resolve.ErrTruncated} {
+		r := withGaia(&failingBridge{err: cut}, named("simbad", barnardSimbad.Name, barnardSimbad))
 
-	if _, err := r.Resolve(t.Context(), barnardSimbad.Name); !errors.Is(err, context.Canceled) {
-		t.Errorf("Resolve: %v, want context.Canceled", err)
+		if _, err := r.Resolve(t.Context(), barnardSimbad.Name); !errors.Is(err, cut) {
+			t.Errorf("Resolve: %v, want %v", err, cut)
+		}
 	}
 }
 
@@ -266,6 +403,32 @@ func TestNewResolverReportsASourceItCannotBuild(t *testing.T) {
 
 	if _, err := r.Search(t.Context(), "M31"); !errors.Is(err, ErrUnknownSource) || !strings.Contains(err.Error(), "Source(99)") {
 		t.Errorf("Search: %v, want ErrUnknownSource, naming the source", err)
+	}
+
+	// Gaia resolves no names, so this name was asked of no catalog.
+	if _, err := NewResolver(Gaia, Source(99)).Resolve(t.Context(), "M31"); !errors.Is(err, ErrUnknownSource) {
+		t.Errorf("beside Gaia: Resolve: %v, want ErrUnknownSource", err)
+	}
+}
+
+// TestAnEmptyAnswerIsNoAnswer runs the real Gaia provider against an archive
+// that sends a 200 and nothing else, which was read as Gaia holding no such
+// star.
+func TestAnEmptyAnswerIsNoAnswer(t *testing.T) {
+	t.Cleanup(remote.Capture().Restore)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(srv.Close)
+
+	if err := remote.SetURL(gaia.DefaultEndpoint, srv.URL); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewResolver(Gaia)
+	r.providers = append(r.providers, named("simbad", barnardSimbad.Name, barnardSimbad))
+
+	if got, err := r.Resolve(t.Context(), barnardSimbad.Name); err == nil || !strings.Contains(err.Error(), "gaia: ") || got.ID != "" {
+		t.Errorf("Resolve = %q, %v; want an error naming Gaia", got.ID, err)
 	}
 }
 

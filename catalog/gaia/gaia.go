@@ -446,7 +446,14 @@ type table struct {
 	truncated bool
 }
 
-// readTable reads an answer as [parseResult] describes, VOTable or CSV.
+// errNoSourceID marks a body that is not an answer to a query. Every query
+// asks for source_id, and an archive that holds no such source still sends a
+// table with that column.
+var errNoSourceID = errors.New("gaia: the archive's answer has no source_id column")
+
+// readTable reads an answer as [parseResult] describes, VOTable or CSV. A body
+// that is neither, such as an empty one or a notice sent with a 200, is
+// errNoSourceID and not an answer of no rows.
 func readTable(body io.Reader) (table, error) {
 	buf := bufio.NewReader(body)
 
@@ -454,7 +461,7 @@ func readTable(body io.Reader) (table, error) {
 		b, err := buf.Peek(1)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				return table{}, nil
+				return table{}, fmt.Errorf("%w: it is empty", errNoSourceID)
 			}
 
 			return table{}, fmt.Errorf("gaia: read result: %w", err)
@@ -470,11 +477,21 @@ func readTable(body io.Reader) (table, error) {
 			continue
 		}
 
+		read := readCSV
 		if b[0] == '<' {
-			return readVOTable(buf)
+			read = readVOTable
 		}
 
-		return readCSV(buf)
+		t, err := read(buf)
+		if err != nil {
+			return table{}, err
+		}
+
+		if _, ok := t.col["source_id"]; !ok {
+			return table{}, errNoSourceID
+		}
+
+		return t, nil
 	}
 }
 

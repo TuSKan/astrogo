@@ -232,8 +232,6 @@ type refusedSource struct {
 
 func (s refusedSource) Name() string { return fmt.Sprintf("Source(%d)", int(s.source)) }
 
-func (refusedSource) Capabilities() []resolve.Capability { return nil }
-
 func (s refusedSource) Resolve(context.Context, string) (Target, error) { return Target{}, s.err }
 
 func (s refusedSource) Search(context.Context, string) ([]Target, error) { return nil, s.err }
@@ -325,6 +323,12 @@ func (fs failures) providers() int {
 	return len(names)
 }
 
+// silent reports whether any of fs is of a provider that gave no answer. One
+// that finds several objects of a name has answered, if with none to return.
+func (fs failures) silent() bool {
+	return slices.ContainsFunc(fs, func(f failure) bool { return !errors.Is(f.err, resolve.ErrAmbiguous) })
+}
+
 // Resolve finds a single target matching the query, merged across every
 // provider that resolves it directly.
 //
@@ -341,6 +345,12 @@ func (fs failures) providers() int {
 // A provider that resolves the name wins outright: the failures of the others
 // asked for that name are not reported, because the question was answered.
 //
+// A name that none resolves is searched for, and the best match is returned
+// only if every provider answered. While SIMBAD is out, the best match for the
+// star Merope is the Merope Nebula, so the outage is returned instead. A
+// provider that finds several objects of that name, [ErrAmbiguous], has
+// answered.
+//
 // The catalogs bridged in for the object found are another question. One of
 // them that cannot answer, as Gaia during an outage, fails the call. A target
 // without that catalog's record would look like one the catalog holds nothing
@@ -355,8 +365,8 @@ func (fs failures) providers() int {
 // registered first". The providers are queried concurrently instead, so the
 // cost is the slowest one rather than the sum — see askAll.
 //
-// The order they were registered in still decides which group comes back,
-// unchanged by the concurrency.
+// The order they were registered in still decides which of the objects they
+// resolve comes back, unchanged by the concurrency.
 func (r *Resolver) Resolve(ctx context.Context, query string) (Target, error) {
 	q := resolve.Normalize(query)
 	if q == "" {
@@ -397,6 +407,12 @@ func (r *Resolver) Resolve(ctx context.Context, query string) (Target, error) {
 
 		objects, more = r.search(ctx, query)
 		unasked = append(unasked, more...)
+
+		// The best match of the catalogs that answered can be another object
+		// than the one a silent catalog would have resolved.
+		if unasked.silent() {
+			objects = nil
+		}
 	}
 
 	switch {
