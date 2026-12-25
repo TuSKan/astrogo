@@ -18,8 +18,8 @@ import (
 // simbadAndGaiaControl fails when SIMBAD or Gaia rejects a request a working
 // service cannot: one main_id from SIMBAD's basic, one source_id from Gaia
 // DR3, the columns each has served for as long as it has had a TAP service.
-// The resolver below needs both, and its error does not say which failed, so
-// either one failing its control makes the error the service's, not ours.
+// The resolver below needs both, so either one failing its control makes the
+// error the service's, not ours.
 // The reachability checks miss an outage that still accepts connections, as
 // SIMBAD's whole web application answering 404 did on 2026-11-10 (#1026).
 //
@@ -66,10 +66,6 @@ func simbadAndGaiaControl(t *testing.T) func() error {
 	}
 }
 
-// errNoGaiaField is TestResolverMergesGaiaForMovingStarsLive's failure, put
-// to Gaia's control before it is reported.
-var errNoGaiaField = errors.New("no field came from Gaia")
-
 // TestResolverMergesGaiaForMovingStarsLive is #627 against the live
 // services: a SIMBAD star's Gaia DR3 row is merged into its group however
 // fast the star moves. Before #627 none of these but HD 209458, at 35
@@ -92,13 +88,7 @@ func TestResolverMergesGaiaForMovingStarsLive(t *testing.T) {
 			}
 
 			if got.Provenance["Parallax"] != "gaia" && got.Provenance["Coord"] != "gaia" && got.Provenance["PmRA"] != "gaia" {
-				// The Resolver asks Gaia for this star's row best-effort and,
-				// once SIMBAD has answered, reports nothing of a Gaia failure:
-				// the question was answered. So a Gaia that stopped answering
-				// between two stars looks like the merge going wrong (#627),
-				// and only Gaia's own control, asked now, can tell them apart.
-				testutil.SkipOnDegradedService(t, errNoGaiaField, simbadAndGaiaControl(t))
-				t.Errorf("%v; provenance %v", errNoGaiaField, got.Provenance)
+				t.Errorf("no field came from Gaia; provenance %v", got.Provenance)
 			}
 		})
 	}

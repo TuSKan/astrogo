@@ -331,7 +331,8 @@ func mapHorizonsStatus(err error) error {
 		return fmt.Errorf("jpl: horizons request: %w", err)
 	}
 
-	// Each sentinel keeps the HTTP error rather than replacing it.
+	// Each sentinel wraps the whole error, not the HTTP error found in it:
+	// remote puts [remote.ErrRetriable] and the host around that one.
 	//
 	// Returning the sentinel alone discarded the status, which broke a rule
 	// this repository states elsewhere: a network-tagged test skips on
@@ -346,15 +347,15 @@ func mapHorizonsStatus(err error) error {
 	// learn about Horizons in particular.
 	switch httpErr.StatusCode {
 	case http.StatusBadRequest:
-		return fmt.Errorf("%w: %w", ErrHorizonsBadRequest, httpErr)
+		return fmt.Errorf("%w: %w", ErrHorizonsBadRequest, err)
 	case http.StatusMethodNotAllowed:
-		return fmt.Errorf("%w: %w", ErrHorizonsMethodNA, httpErr)
+		return fmt.Errorf("%w: %w", ErrHorizonsMethodNA, err)
 	case http.StatusInternalServerError:
-		return fmt.Errorf("%w: %w", ErrHorizonsServerError, httpErr)
+		return fmt.Errorf("%w: %w", ErrHorizonsServerError, err)
 	case http.StatusServiceUnavailable:
-		return fmt.Errorf("%w: %w", ErrHorizonsUnavailable, httpErr)
+		return fmt.Errorf("%w: %w", ErrHorizonsUnavailable, err)
 	default:
-		return fmt.Errorf("%w: %w", ErrHorizonsUnexpected, httpErr)
+		return fmt.Errorf("%w: %w", ErrHorizonsUnexpected, err)
 	}
 }
 

@@ -66,7 +66,7 @@ var (
 	// ErrAmbiguous is returned when a query matches multiple targets.
 	ErrAmbiguous = resolve.ErrAmbiguous
 	// ErrIncomplete is returned by [Resolver.Search] together with the matches
-	// it found, when some catalogs could not be asked. See
+	// it found, when some catalogs could not answer. See
 	// [resolve.ErrIncomplete].
 	ErrIncomplete = resolve.ErrIncomplete
 )
@@ -124,7 +124,8 @@ type idProvider struct {
 // star's "Gaia DR3 …" brings in its Gaia row, and so does its "HIP …" or
 // "TYC …" through Gaia's own cross-match of those catalogs. One that searches cones, as
 // Gaia and VizieR do, is searched within [Resolver.Resolution] of each
-// group's position, when one is set.
+// group's position, when one is set. One that cannot answer is reported:
+// Resolve fails, and Search returns [ErrIncomplete] beside its matches.
 type Resolver struct {
 	providers     []Provider
 	coneSearchers []coneProvider
@@ -187,15 +188,21 @@ func NewProvider(source Source) (Provider, error) {
 // NewResolver instantiates remote and local catalog implementations
 // securely for the given sources. Use Limit and Resolution on the returned
 // Resolver to override their defaults: 10 results, and no resolution.
+//
+// A source [NewProvider] refuses is a catalog that cannot answer: Resolve and
+// Search report its error as they do any other catalog's.
 func NewResolver(sources ...Source) *Resolver {
 	cfg := resolverConfig{cap: defaultCap}
 
-	var providers []Provider
+	providers := make([]Provider, 0, len(sources))
 
 	for _, src := range sources {
-		if p, err := NewProvider(src); err == nil {
-			providers = append(providers, p)
+		p, err := NewProvider(src)
+		if err != nil {
+			p = refusedSource{src, err}
 		}
+
+		providers = append(providers, p)
 	}
 
 	var (
@@ -215,6 +222,21 @@ func NewResolver(sources ...Source) *Resolver {
 
 	return &Resolver{providers: providers, coneSearchers: coneSearchers, idResolvers: idResolvers, cfg: cfg}
 }
+
+// refusedSource is the provider of a source [NewProvider] refused: asked
+// anything, it fails with the refusal.
+type refusedSource struct {
+	source Source
+	err    error
+}
+
+func (s refusedSource) Name() string { return fmt.Sprintf("Source(%d)", int(s.source)) }
+
+func (refusedSource) Capabilities() []resolve.Capability { return nil }
+
+func (s refusedSource) Resolve(context.Context, string) (Target, error) { return Target{}, s.err }
+
+func (s refusedSource) Search(context.Context, string) ([]Target, error) { return nil, s.err }
 
 // Limit sets the maximum number of results Search returns (default 10) and
 // returns r for chaining.
@@ -258,6 +280,51 @@ type candidate struct {
 	provider string
 }
 
+// failure is why a provider that was asked could not answer.
+type failure struct {
+	provider string
+	err      error
+}
+
+// failed reports whether err means its provider could not answer. That it
+// holds no such object, or does not answer such a question, is an answer.
+func failed(err error) bool {
+	return err != nil && !errors.Is(err, resolve.ErrNotFound) && !errors.Is(err, resolve.ErrUnsupported)
+}
+
+// failures are the reasons of the providers that could not answer. One may be
+// here more than once, asked again or for another object.
+type failures []failure
+
+// err joins fs, each reason tagged by its provider's name and given once: an
+// outage fails every request to a catalog alike.
+func (fs failures) err() error {
+	var errs []error
+
+	given := make(map[string]bool, len(fs))
+
+	for _, f := range fs {
+		err := fmt.Errorf("%s: %w", f.provider, f.err)
+		if !given[err.Error()] {
+			given[err.Error()] = true
+
+			errs = append(errs, err)
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+// providers is how many providers fs are of.
+func (fs failures) providers() int {
+	names := make(map[string]bool, len(fs))
+	for _, f := range fs {
+		names[f.provider] = true
+	}
+
+	return len(names)
+}
+
 // Resolve finds a single target matching the query, merged across every
 // provider that resolves it directly.
 //
@@ -271,9 +338,14 @@ type candidate struct {
 // during an outage gets the outage, not ten thousand confident "no such
 // object" answers.
 //
-// A provider that succeeds wins outright: if any provider resolved the query,
-// the failures of the others are not reported, because the question was
-// answered.
+// A provider that resolves the name wins outright: the failures of the others
+// asked for that name are not reported, because the question was answered.
+//
+// The catalogs bridged in for the object found are another question. One of
+// them that cannot answer, as Gaia during an outage, fails the call. A target
+// without that catalog's record would look like one the catalog holds nothing
+// about. [Resolver.Search] returns such a target, beside its error, and a
+// Resolver built without that catalog does not ask for it.
 //
 // # Every provider is asked, all at once
 //
@@ -299,7 +371,7 @@ func (r *Resolver) Resolve(ctx context.Context, query string) (Target, error) {
 
 	var (
 		candidates []candidate
-		failures   []error
+		unasked    failures
 	)
 
 	asked := askAll(ctx, r.providers, func(ctx context.Context, p Provider) (Target, error) {
@@ -310,39 +382,36 @@ func (r *Resolver) Resolve(ctx context.Context, query string) (Target, error) {
 		switch {
 		case a.err == nil:
 			candidates = append(candidates, candidate{a.val, a.name})
-		case errors.Is(a.err, resolve.ErrNotFound), errors.Is(a.err, resolve.ErrUnsupported):
-			// Ordinary answers, not incidents. A cone-search-only provider
-			// declining to resolve a name is not a failure of the query.
-		default:
-			failures = append(failures, fmt.Errorf("%s: %w", a.name, a.err))
+		case failed(a.err):
+			unasked = append(unasked, failure{a.name, a.err})
 		}
 	}
 
-	if len(candidates) == 0 {
-		results, err := r.Search(ctx, query)
-		if len(results) > 0 {
-			return results[0], nil
-		}
+	// candidates (and therefore objects) preserve provider-registration
+	// order, so the first object corresponds to the highest-priority
+	// provider's hit unless it was merged with a later one.
+	objects := r.reconcile(ctx, candidates)
 
-		if err != nil {
-			failures = append(failures, err)
-		}
+	if len(objects) == 0 {
+		var more failures
 
-		if len(failures) > 0 {
-			// Something could not be asked. Reporting ErrNotFound here would
-			// be asserting an answer nobody gave.
-			return Target{}, fmt.Errorf("catalog: resolving %q: %w", query, errors.Join(failures...))
-		}
+		objects, more = r.search(ctx, query)
+		unasked = append(unasked, more...)
+	}
 
+	switch {
+	case len(objects) > 0 && len(objects[0].failures) > 0:
+		return Target{}, fmt.Errorf("catalog: resolving %q: found, but not every catalog could answer for it: %w",
+			query, objects[0].failures.err())
+	case len(objects) > 0:
+		return objects[0].target, nil
+	case len(unasked) > 0:
+		// Something could not be asked. Reporting ErrNotFound here would
+		// be asserting an answer nobody gave.
+		return Target{}, fmt.Errorf("catalog: resolving %q: %w", query, unasked.err())
+	default:
 		return Target{}, ErrNotFound
 	}
-
-	groups := r.reconcile(ctx, candidates)
-
-	// candidates (and therefore groups) preserve provider-registration
-	// order, so the first group corresponds to the highest-priority
-	// provider's hit unless it was merged with a later one.
-	return groups[0], nil
 }
 
 // Search returns all matching, cross-matched-and-merged targets from every
@@ -365,7 +434,8 @@ func (r *Resolver) Resolve(ctx context.Context, query string) (Target, error) {
 //	}
 //
 // Something is better than nothing, but only when the caller can tell it is
-// not everything.
+// not everything. A catalog bridged in for one of the matches, as Gaia is, that
+// could not answer counts too: the match lacks what that catalog holds.
 //
 // When every provider fails, Search returns no results and an error that does
 // not wrap ErrIncomplete: there is nothing usable to be incomplete. An empty
@@ -380,9 +450,37 @@ func (r *Resolver) Search(ctx context.Context, query string) ([]Target, error) {
 		return nil, fmt.Errorf("catalog: %w", err)
 	}
 
+	objects, unasked := r.search(ctx, query)
+
+	if len(objects) == 0 {
+		if len(unasked) > 0 {
+			return nil, fmt.Errorf("catalog: searching %q: %w", query, unasked.err())
+		}
+
+		return nil, nil
+	}
+
+	objects = objects[:min(len(objects), r.cfg.cap)]
+	matches := make([]Target, len(objects))
+
+	for i, o := range objects {
+		matches[i] = o.target
+		unasked = append(unasked, o.failures...)
+	}
+
+	if len(unasked) > 0 {
+		return matches, incompleteSearch(query, len(r.providers), unasked)
+	}
+
+	return matches, nil
+}
+
+// search is what every provider's Search finds for query, cross-matched and
+// merged, best match first, and the providers that could not be searched.
+func (r *Resolver) search(ctx context.Context, query string) ([]object, failures) {
 	var (
 		candidates []candidate
-		failures   []error
+		unasked    failures
 	)
 
 	asked := askAll(ctx, r.providers, func(ctx context.Context, p Provider) ([]Target, error) {
@@ -390,8 +488,8 @@ func (r *Resolver) Search(ctx context.Context, query string) ([]Target, error) {
 	})
 
 	for _, a := range asked {
-		if a.err != nil && !errors.Is(a.err, resolve.ErrNotFound) && !errors.Is(a.err, resolve.ErrUnsupported) {
-			failures = append(failures, fmt.Errorf("%s: %w", a.name, a.err))
+		if failed(a.err) {
+			unasked = append(unasked, failure{a.name, a.err})
 
 			continue
 		}
@@ -401,24 +499,19 @@ func (r *Resolver) Search(ctx context.Context, query string) ([]Target, error) {
 		}
 	}
 
-	if len(candidates) == 0 {
-		if len(failures) > 0 {
-			return nil, fmt.Errorf("catalog: searching %q: %w", query, errors.Join(failures...))
-		}
+	objects := r.reconcile(ctx, candidates)
 
-		return nil, nil
-	}
-
-	groups := r.reconcile(ctx, candidates)
-
-	type scoredTarget struct {
-		t     Target
+	type scoredObject struct {
+		o     object
 		score float64
 	}
 
-	scored := make([]scoredTarget, len(groups))
+	scored := make([]scoredObject, len(objects))
+	q := resolve.Normalize(query)
 
-	for i, t := range groups {
+	for i, o := range objects {
+		t := o.target
+
 		bestScore := resolve.Score(q, t.Name)
 		for _, alias := range t.Aliases {
 			if s := resolve.Score(q, alias); s > bestScore {
@@ -430,33 +523,26 @@ func (r *Resolver) Search(ctx context.Context, query string) ([]Target, error) {
 			bestScore = s
 		}
 
-		scored[i] = scoredTarget{t, bestScore}
+		scored[i] = scoredObject{o, bestScore}
 	}
 
 	sort.Slice(scored, func(i, j int) bool {
 		return scored[i].score > scored[j].score
 	})
 
-	limit := min(len(scored), r.cfg.cap)
-
-	final := make([]Target, limit)
-	for i := range limit {
-		final[i] = scored[i].t
+	for i, s := range scored {
+		objects[i] = s.o
 	}
 
-	if len(failures) > 0 {
-		return final, incompleteSearch(query, len(failures), len(r.providers), failures)
-	}
-
-	return final, nil
+	return objects, unasked
 }
 
 // incompleteSearch is the error Search returns beside partial results: it
 // wraps [ErrIncomplete], says how many of the catalogs could not answer, and
-// joins each one's reason, tagged by its provider name.
-func incompleteSearch(query string, failed, asked int, failures []error) error {
-	return fmt.Errorf("catalog: searching %q: %w: %d of %d catalogs could not answer, so their matches are missing: %w",
-		query, ErrIncomplete, failed, asked, errors.Join(failures...))
+// joins their reasons.
+func incompleteSearch(query string, asked int, unasked failures) error {
+	return fmt.Errorf("catalog: searching %q: %w: %d of %d catalogs could not answer, so what they hold is missing: %w",
+		query, ErrIncomplete, unasked.providers(), asked, unasked.err())
 }
 
 // ── Cross-match + merge pipeline ─────────────────────────────────────────
@@ -466,7 +552,7 @@ func incompleteSearch(query string, failed, asked int, failures []error) error {
 // bridges any registered ConeSearcher's astrometry in around each group's
 // trustworthy anchor position, and merges each resulting group into one
 // Target via field-level provider precedence.
-func (r *Resolver) reconcile(ctx context.Context, candidates []candidate) []Target {
+func (r *Resolver) reconcile(ctx context.Context, candidates []candidate) []object {
 	uf := newUnionFind(len(candidates))
 	links := unionByAlias(candidates, uf)
 	joined, ambiguous := unionByPosition(candidates, uf, r.cfg.resolution)
@@ -479,19 +565,27 @@ func (r *Resolver) reconcile(ctx context.Context, candidates []candidate) []Targ
 		groups = r.bridge(ctx, groups)
 	}
 
-	merged := make([]Target, len(groups))
+	merged := make([]object, len(groups))
 	for i, g := range groups {
-		merged[i] = mergeGroup(g)
+		merged[i] = object{mergeGroup(g), g.failures}
 	}
 
 	return merged
 }
 
+// object is a group merged into one target, and its group's failures.
+type object struct {
+	target   Target
+	failures failures
+}
+
 // group holds every candidate believed to describe the same physical
-// object, in provider-registration order, and the evidence that joined them.
+// object, in provider-registration order, the evidence that joined them, and
+// the bridged providers that could not say whether they hold it too.
 type group struct {
 	candidates   []candidate
 	associations []resolve.Association
+	failures     failures
 }
 
 // attachAssociations gives each group the evidence of the links inside it,
@@ -790,33 +884,40 @@ func anchor(g group) (candidate, coord.ICRS, bool) {
 // concurrently and under ctx: every IdentifierResolver for the records the
 // group's identifiers name, and, when a resolution is set, every
 // ConeSearcher for the records within it of the group's position. It folds
-// what they answer into the groups. A group with neither identifiers nor a
-// position asks nothing.
+// what they answer into the groups, and gives each group the providers that
+// could not answer for it. A group with neither identifiers nor a position
+// asks nothing.
 func (r *Resolver) bridge(ctx context.Context, groups []group) []group {
 	// Each provider's answer for each group has a slot of its own, read back
 	// in registration order. Gathered as they arrived, a group's members took
 	// the order the providers happened to answer in, and with it whose name
 	// and designation mergeGroup took, which it takes in registration order.
-	slots := make([][][]candidate, len(groups))
+	type answer struct {
+		found    []candidate
+		failures failures
+	}
+
+	slots := make([][]answer, len(groups))
 
 	var wg sync.WaitGroup
 
-	collect := func(provider string, seq resolve.SeqIterator[Target]) []candidate {
-		var found []candidate
-
+	collect := func(provider string, seq resolve.SeqIterator[Target]) (a answer) {
 		seq(func(t resolve.Target, err error) bool {
-			if err == nil {
-				found = append(found, candidate{t, provider})
+			switch {
+			case err == nil:
+				a.found = append(a.found, candidate{t, provider})
+			case failed(err):
+				a.failures = append(a.failures, failure{provider, err})
 			}
 
 			return true
 		})
 
-		return found
+		return a
 	}
 
 	for i, g := range groups {
-		slots[i] = make([][]candidate, len(r.idResolvers)+len(r.coneSearchers))
+		slots[i] = make([]answer, len(r.idResolvers)+len(r.coneSearchers))
 
 		if ids := groupIdentifiers(g); len(ids) > 0 {
 			for j, ip := range r.idResolvers {
@@ -839,7 +940,14 @@ func (r *Resolver) bridge(ctx context.Context, groups []group) []group {
 	wg.Wait()
 
 	for i := range groups {
-		if extra := slices.Concat(slots[i]...); len(extra) > 0 {
+		var extra []candidate
+
+		for _, a := range slots[i] {
+			extra = append(extra, a.found...)
+			groups[i].failures = append(groups[i].failures, a.failures...)
+		}
+
+		if len(extra) > 0 {
 			groups[i] = foldConeSearchResults(groups[i], extra, r.cfg.resolution)
 		}
 	}
