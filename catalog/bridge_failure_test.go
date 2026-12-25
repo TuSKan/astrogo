@@ -1,7 +1,6 @@
 package catalog
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -228,18 +227,36 @@ func TestALooseMatchNeedsEveryAnswer(t *testing.T) {
 
 	nebula := looseMatch{&mockProvider{name: "openngc"}, Target{ID: "NGC1435", Name: "Merope Nebula"}}
 
+	several := unresolving{mockProvider: &mockProvider{name: "sbdb"}, lookup: resolve.ErrAmbiguous, search: resolve.ErrAmbiguous}
+
 	for why, simbad := range map[string]unresolving{
 		"its lookup fails":                  {lookup: errOutage},
 		"its search fails":                  {search: errOutage},
 		"the call ends in it":               {lookup: context.Canceled, search: context.Canceled},
 		"the call ends in its search":       {search: context.DeadlineExceeded},
+		"its answer is cut short":           {lookup: resolve.ErrTruncated, search: resolve.ErrTruncated},
 		"its search fails after its lookup": {lookup: resolve.ErrAmbiguous, search: errOutage},
 	} {
 		simbad.mockProvider = &mockProvider{name: "simbad"}
 
-		got, err := resolverOf(0, []resolve.Provider{nebula, simbad}).Resolve(t.Context(), "Merope")
-		if want := cmp.Or(simbad.lookup, simbad.search); !errors.Is(err, want) || errors.Is(err, ErrNotFound) || got.ID != "" {
-			t.Errorf("%s: Resolve = %q, %v; want %v", why, got.ID, err, want)
+		// Neither a name that is the query itself, nor another catalog that
+		// finds several objects, before or after, excuses the outage.
+		for beside, providers := range map[string][]resolve.Provider{
+			"alone":                     {nebula, simbad},
+			"before an ambiguous name":  {nebula, simbad, several},
+			"after an ambiguous name":   {nebula, several, simbad},
+			"beside a match named that": {looseMatch{&mockProvider{name: "openngc"}, Target{ID: "NGC1435", Name: "Merope"}}, simbad},
+		} {
+			got, err := resolverOf(0, providers).Resolve(t.Context(), "Merope")
+			if got.ID != "" || errors.Is(err, ErrNotFound) {
+				t.Errorf("%s, %s: Resolve = %q, %v; want an error", why, beside, got.ID, err)
+			}
+
+			for _, want := range []error{simbad.lookup, simbad.search} {
+				if want != nil && !errors.Is(err, want) {
+					t.Errorf("%s, %s: Resolve: %v, want %v", why, beside, err, want)
+				}
+			}
 		}
 	}
 
@@ -252,6 +269,22 @@ func TestALooseMatchNeedsEveryAnswer(t *testing.T) {
 		if got, err := resolverOf(0, []resolve.Provider{nebula, answered}).Resolve(t.Context(), "Merope"); err != nil || got.ID != "NGC1435" {
 			t.Errorf("%s: Resolve = %q, %v; want the match", why, got.ID, err)
 		}
+	}
+}
+
+// TestAnAmbiguousNameIsNotAnUnknownOne: with no match to return, that one
+// catalog finds several objects of the name is the answer, and not that none
+// holds it.
+func TestAnAmbiguousNameIsNotAnUnknownOne(t *testing.T) {
+	t.Parallel()
+
+	r := resolverOf(0, []resolve.Provider{
+		unresolving{mockProvider: &mockProvider{name: "openngc"}},
+		unresolving{mockProvider: &mockProvider{name: "sbdb"}, lookup: resolve.ErrAmbiguous, search: resolve.ErrAmbiguous},
+	})
+
+	if _, err := r.Resolve(t.Context(), "Halley"); !errors.Is(err, ErrAmbiguous) || errors.Is(err, ErrNotFound) {
+		t.Errorf("Resolve: %v, want ErrAmbiguous", err)
 	}
 }
 
@@ -403,6 +436,12 @@ func TestNewResolverReportsASourceItCannotBuild(t *testing.T) {
 
 	if _, err := r.Search(t.Context(), "M31"); !errors.Is(err, ErrUnknownSource) || !strings.Contains(err.Error(), "Source(99)") {
 		t.Errorf("Search: %v, want ErrUnknownSource, naming the source", err)
+	}
+
+	// Nor is a match returned that the source it cannot build might better.
+	r.providers = append(r.providers, looseMatch{&mockProvider{name: "openngc"}, Target{ID: "NGC1435", Name: "Merope Nebula"}})
+	if got, err := r.Resolve(t.Context(), "Merope"); !errors.Is(err, ErrUnknownSource) || got.ID != "" {
+		t.Errorf("beside a loose match: Resolve = %q, %v; want ErrUnknownSource", got.ID, err)
 	}
 
 	// Gaia resolves no names, so this name was asked of no catalog.

@@ -36,7 +36,8 @@ func voTable(columns []string, cells ...string) string {
 
 // TestABodyWithoutSourceIDIsNoAnswer: every query asks for source_id, so a
 // body without that column says nothing about what the archive holds. Each of
-// these was read as an answer of no rows.
+// these was read as an answer with no source in it. A column of nearly that
+// name is no better, since a row's source_id is read by exactly that name.
 func TestABodyWithoutSourceIDIsNoAnswer(t *testing.T) {
 	t.Parallel()
 
@@ -48,6 +49,8 @@ func TestABodyWithoutSourceIDIsNoAnswer(t *testing.T) {
 		"an XML error":         "<error>down</error>",
 		"another VOTable":      voTable([]string{"main_id", "ra", "dec"}, "M  31", "10.68", "41.27"),
 		"a VOTable of nothing": `<VOTABLE><RESOURCE type="results"/></VOTABLE>`,
+		"SOURCE_ID":            "SOURCE_ID,ra,dec\n1,10,40\n",
+		"dr3_source_id":        "dr3_source_id,ra,dec\n1,10,40\n",
 	} {
 		if _, err := readTable(strings.NewReader(body)); !errors.Is(err, errNoSourceID) {
 			t.Errorf("%s: %v, want errNoSourceID", what, err)
@@ -110,5 +113,23 @@ func TestABodyThatIsNoAnswerIsNotKept(t *testing.T) {
 
 	if found, err := cone(); err != nil || len(found) != 1 {
 		t.Errorf("the archive back: %d targets, %v; want its one source", len(found), err)
+	}
+}
+
+// TestAnEmptyBrightStarAnswerFailsTheCall: without its bright stars an answer
+// is not DR4's, and an empty body does not say that there are none.
+func TestAnEmptyBrightStarAnswerFailsTheCall(t *testing.T) {
+	brightArchive(t, "", func(string) string { return dr4Header + "\n" + dr4Wezen + "\n" })
+
+	prov, err := New("", WithRelease(DR4))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := resolve.Drain(prov.ConeSearch(t.Context(), resolve.ConeRequest{
+		Center: coord.NewICRS(angle.Deg(107.09783307837613), angle.Deg(-26.393180703674915)), Radius: angle.Arcsec(10),
+	}), 0)
+	if !errors.Is(err, errNoSourceID) || len(got) != 0 {
+		t.Errorf("ConeSearch = %d sources, %v; want errNoSourceID", len(got), err)
 	}
 }

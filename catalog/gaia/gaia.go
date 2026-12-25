@@ -452,7 +452,7 @@ type table struct {
 var errNoSourceID = errors.New("gaia: the archive's answer has no source_id column")
 
 // readTable reads an answer as [parseResult] describes, VOTable or CSV. A body
-// that is neither, such as an empty one or a notice sent with a 200, is
+// without a source_id column, an empty one or a line of plain text included, is
 // errNoSourceID and not an answer of no rows.
 func readTable(body io.Reader) (table, error) {
 	buf := bufio.NewReader(body)

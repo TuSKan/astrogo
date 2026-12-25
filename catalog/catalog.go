@@ -334,9 +334,10 @@ func (fs failures) silent() bool {
 //
 // # What an error means here
 //
-// [ErrNotFound] means every provider was asked and answered no. Anything else
-// means at least one could not answer, and the returned error carries their
-// reasons joined together, tagged by provider name.
+// [ErrNotFound] means every provider was asked and answered no, and
+// [ErrAmbiguous] alone that one of them found several objects of that name and
+// chose none. Anything else means at least one could not answer. The returned
+// error carries their reasons joined together, tagged by provider name.
 //
 // The distinction is the point: a pipeline resolving ten thousand names
 // during an outage gets the outage, not ten thousand confident "no such
@@ -422,8 +423,8 @@ func (r *Resolver) Resolve(ctx context.Context, query string) (Target, error) {
 	case len(objects) > 0:
 		return objects[0].target, nil
 	case len(unasked) > 0:
-		// Something could not be asked. Reporting ErrNotFound here would
-		// be asserting an answer nobody gave.
+		// Something could not be asked, or found several objects.
+		// Reporting ErrNotFound here would be asserting an answer nobody gave.
 		return Target{}, fmt.Errorf("catalog: resolving %q: %w", query, unasked.err())
 	default:
 		return Target{}, ErrNotFound
@@ -451,7 +452,8 @@ func (r *Resolver) Resolve(ctx context.Context, query string) (Target, error) {
 //
 // Something is better than nothing, but only when the caller can tell it is
 // not everything. A catalog bridged in for one of the matches, as Gaia is, that
-// could not answer counts too: the match lacks what that catalog holds.
+// could not answer counts too: the match lacks what that catalog holds. So does
+// one that found several objects of the name and returned none, [ErrAmbiguous].
 //
 // When every provider fails, Search returns no results and an error that does
 // not wrap ErrIncomplete: there is nothing usable to be incomplete. An empty

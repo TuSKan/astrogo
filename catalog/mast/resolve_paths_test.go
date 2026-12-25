@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -89,6 +90,62 @@ func TestResolveAndSearchReportAServiceError(t *testing.T) {
 
 	if _, err := New().Search(t.Context(), "M31"); !errors.Is(err, ErrAPIError) {
 		t.Errorf("Search = %v, want ErrAPIError", err)
+	}
+}
+
+// xmlAnswer is a Name.Lookup answer in the XML that MAST sends for the JSON it
+// was asked for: objects, and a status.
+func xmlAnswer(objects, status string) string {
+	return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><ns2:resolvedItems xmlns:ns2="santa.stsci.edu">` +
+		objects + `<status>` + status + `</status></ns2:resolvedItems>`
+}
+
+// The two statuses MAST gave on 2026-12-25, with SIMBAD out: for a name it had
+// to ask another service for, and for one it had kept.
+const (
+	simbadOut     = "SantaError: Unable to connect to SimbadCFA Service, SantaWarning: Disabled resolver SIMBAD"
+	simbadRetired = "SantaWarning: Disabled resolver SIMBAD"
+)
+
+// TestMASTsOwnOutageIsNotAnUnknownName: MAST asks SIMBAD for a name, and
+// reports that it could not in the status of a 200 without an object. That was
+// read, and kept, as MAST holding no such name.
+func TestMASTsOwnOutageIsNotAnUnknownName(t *testing.T) {
+	answer := xmlAnswer("", simbadOut)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, answer)
+	}))
+	t.Cleanup(srv.Close)
+
+	redirect(t, srv.URL)
+
+	p := New()
+
+	for _, outage := range []string{answer, `{"status":"` + simbadOut + `","resolvedCoordinate":[]}`} {
+		answer = outage
+
+		if _, err := p.Resolve(t.Context(), "Merope"); !errors.Is(err, ErrAPIError) || errors.Is(err, resolve.ErrNotFound) ||
+			!strings.Contains(err.Error(), "SimbadCFA") {
+			t.Errorf("Resolve = %v, want ErrAPIError with MAST's status", err)
+		}
+
+		if all, err := p.Search(t.Context(), "Merope"); !errors.Is(err, ErrAPIError) || len(all) != 0 {
+			t.Errorf("Search = %v, %v; want ErrAPIError", ids(all), err)
+		}
+	}
+
+	answer = xmlAnswer("", simbadRetired)
+
+	if _, err := New().Resolve(t.Context(), "Merope"); !errors.Is(err, resolve.ErrNotFound) {
+		t.Errorf("a warning alone: Resolve = %v, want resolve.ErrNotFound", err)
+	}
+
+	answer = xmlAnswer(`<resolvedCoordinate><canonicalName>*  23 Tau</canonicalName><dec>23.9483589381167</dec>`+
+		`<ra>56.5816078630671</ra></resolvedCoordinate>`, simbadRetired)
+
+	if got, err := p.Resolve(t.Context(), "Merope"); err != nil || got.ID != "*  23 Tau" {
+		t.Errorf("MAST back: Resolve = %q, %v; want the star", got.ID, err)
 	}
 }
 
