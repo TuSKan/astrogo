@@ -23,6 +23,16 @@ func (e *httpStatusError) Error() string { return fmt.Sprintf("http %d", e.code)
 
 func (e *httpStatusError) HTTPStatus() int { return e.code }
 
+// hostsError is the error of one request that every host asked failed, as
+// remote marks its own.
+type hostsError []error
+
+func (e hostsError) Error() string { return errors.Join(e...).Error() }
+
+func (e hostsError) Unwrap() []error { return e }
+
+func (hostsError) OneRequest() {}
+
 // errStaticParse stands in for a decode failure, which is astrogo's problem.
 var errStaticParse = errors.New("invalid character 'x'")
 
@@ -77,6 +87,41 @@ func TestUpstreamFailureClassification(t *testing.T) {
 		// astrogo believes is public means astrogo's model of that endpoint is
 		// wrong — the URL moved, or the service grew an auth requirement.
 		{"401 unauthorized", &httpStatusError{401}, false},
+
+		// Several hosts were asked for one request, and none served it. A 404
+		// is a verdict only when no other host failed to give one.
+		{"a 404, and a mirror that did not answer", fmt.Errorf("resolving: %w",
+			hostsError{&httpStatusError{404}, fmt.Errorf("no answer: %w", context.DeadlineExceeded)}), true},
+		{"a 405, and a mirror's 503", hostsError{&httpStatusError{405}, &httpStatusError{503}}, true},
+		{"a 503, and a mirror's 404", hostsError{&httpStatusError{503}, &httpStatusError{404}}, true},
+		{"a 404, and a mirror that did not answer, beside a sentinel", fmt.Errorf("%w: %w", errStaticParse,
+			hostsError{&httpStatusError{404}, &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}}), true},
+		{"a 404 from every host", hostsError{&httpStatusError{404}, &httpStatusError{404}}, false},
+		{"a redirect to nowhere, and a mirror that did not answer",
+			hostsError{&httpStatusError{302}, context.DeadlineExceeded}, true},
+		{"a redirect to nowhere, and a mirror's 404", hostsError{&httpStatusError{302}, &httpStatusError{404}}, false},
+		{"a redirect to nowhere from the one host", hostsError{&httpStatusError{302}}, false},
+		{"a mirror's 300 after a silent host", hostsError{&httpStatusError{300}, context.DeadlineExceeded}, false},
+		{"a 404, and a mirror's answer astrogo could not read", hostsError{&httpStatusError{404}, errStaticParse}, false},
+		{"a mirror's 400 after a 404", hostsError{&httpStatusError{400}, &httpStatusError{404}}, false},
+		{"a mirror's 400 after a 503 and a host that did not answer",
+			hostsError{&httpStatusError{400}, &httpStatusError{503}, context.DeadlineExceeded}, false},
+		{"a 404 beside a sentinel", fmt.Errorf("%w: %w", errStaticParse, &httpStatusError{404}), false},
+		{"a 503 beside a sentinel", fmt.Errorf("%w: %w", errStaticParse, &httpStatusError{503}), true},
+
+		// Several requests in one error. A refusal of any is a verdict on it,
+		// whatever became of the others and whichever comes first.
+		{"a file no server has, and an outage of another", errors.Join(&httpStatusError{404}, io.ErrUnexpectedEOF), false},
+		{"an outage of a file, and another no server has", errors.Join(&httpStatusError{503}, &httpStatusError{404}), false},
+		{"a file cut off, and a query refused", errors.Join(io.ErrUnexpectedEOF, &httpStatusError{400}), false},
+		{"two outages", errors.Join(errStaticParse, context.DeadlineExceeded, &httpStatusError{503}), true},
+		{"two requests, each a 404 and a mirror that did not answer", fmt.Errorf("%w: %w", errStaticParse, errors.Join(
+			hostsError{&httpStatusError{404}, context.DeadlineExceeded},
+			fmt.Errorf("asking again: %w", hostsError{&httpStatusError{404}, context.DeadlineExceeded}))), true},
+		{"two requests, one refused by every host", errors.Join(
+			hostsError{&httpStatusError{404}, context.DeadlineExceeded},
+			fmt.Errorf("asking again: %w", hostsError{&httpStatusError{404}, &httpStatusError{404}})), false},
+
 		{"parse failure", errStaticParse, false},
 		{"Horizons refusal", errHorizonsRefusal, false},
 
@@ -107,8 +152,13 @@ func TestUpstreamFailureClassification(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if _, got := UpstreamFailure(c.err); got != c.want {
+			reason, got := UpstreamFailure(c.err)
+			if got != c.want {
 				t.Fatalf("UpstreamFailure(%v) = %v, want %v", c.err, got, c.want)
+			}
+
+			if (reason != "") != got {
+				t.Errorf("UpstreamFailure(%v) gives the reason %q with %v", c.err, reason, got)
 			}
 		})
 	}

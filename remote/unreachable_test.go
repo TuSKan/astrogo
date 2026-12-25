@@ -247,26 +247,53 @@ func TestAnAnswerIsNeverNoAnswer(t *testing.T) {
 func TestTheCallersOwnCancellationIsNotTheHosts(t *testing.T) {
 	t.Parallel()
 
-	base, accepted := silentHost(t)
-	c := silentClient(t, base)
-	c.SetAPIOptions(WithTimeout(5 * time.Second))
+	// It counts requests, where a silentHost counts connections: a request may
+	// be sent on the one that an earlier request opened.
+	asked := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case asked <- struct{}{}:
+			<-r.Context().Done()
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
+	c := silentClient(t, srv.URL)
+	c.SetAPIOptions(WithTimeout(time.Minute))
 
-	if _, err := c.Get(ctx, SIMBAD, "", nil); err == nil || errors.Is(err, ErrUnreachable) {
-		t.Fatalf("a request the caller canceled: err = %v, want the cancellation and not ErrUnreachable", err)
+	// get makes a request that its caller cancels once the host has it, and
+	// reports whether the host got it.
+	get := func() (sent bool, err error) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		got := make(chan bool, 1)
+
+		go func() {
+			select {
+			case <-asked:
+				got <- true
+			case <-ctx.Done():
+				got <- false
+			}
+
+			cancel()
+		}()
+
+		_, err = c.Get(ctx, SIMBAD, "", nil)
+
+		cancel()
+
+		return <-got, err
 	}
 
-	asked := accepted.Load()
+	if sent, err := get(); !sent || !errors.Is(err, context.Canceled) || errors.Is(err, ErrUnreachable) {
+		t.Fatalf("a request the caller canceled: sent = %v, err = %v, want the cancellation and not ErrUnreachable", sent, err)
+	}
 
-	ctx2, cancel2 := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel2()
-
-	_, _ = c.Get(ctx2, SIMBAD, "", nil)
-
-	if accepted.Load() == asked {
-		t.Error("the next request was not sent: the caller's own deadline was remembered against the host")
+	if sent, err := get(); !sent {
+		t.Errorf("the next request was not sent: the caller's own cancellation was remembered against the host: %v", err)
 	}
 }
 

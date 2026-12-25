@@ -11,11 +11,14 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/TuSKan/astrogo/internal/testutil"
 )
 
-// mirrorClient is a client whose SIMBAD endpoint is primary, with mirrors,
-// and a timeout short enough to wait out in a test. It sets them in the
-// client's own registry, since SetURL clears an endpoint's mirrors.
+// mirrorClient is a client whose SIMBAD endpoint is primary, with mirrors. It
+// sets them in the client's own registry, since SetURL clears an endpoint's
+// mirrors. It keeps the endpoint's own timeout, which a host that answers never
+// meets however busy the machine is; a test with a silent one takes [impatient].
 func mirrorClient(t *testing.T, primary string, mirrors ...string) *Client {
 	t.Helper()
 
@@ -27,7 +30,14 @@ func mirrorClient(t *testing.T, primary string, mirrors ...string) *Client {
 	c.endpoints[SIMBAD] = ep
 	c.mu.Unlock()
 
-	c.SetAPIOptions(WithTimeout(300 * time.Millisecond))
+	return c
+}
+
+// impatient gives c a timeout short enough to wait out in a test, for one with a
+// silent host. The hosts that answer have to within it as well, so it is no
+// shorter than a busy machine needs.
+func impatient(c *Client) *Client {
+	c.SetAPIOptions(WithTimeout(time.Second))
 
 	return c
 }
@@ -84,7 +94,7 @@ func TestASilentPrimaryIsAnsweredByItsMirror(t *testing.T) {
 			silentMirror, _ := silentHost(t)
 			mirror, mirrorAsked := answeringHost(t, http.StatusOK, `{"Answer":"mirror"}`)
 
-			c := mirrorClient(t, primary, silentMirror, mirror)
+			c := impatient(mirrorClient(t, primary, silentMirror, mirror))
 
 			for i := range 2 {
 				got, err := m.call(c)
@@ -129,8 +139,9 @@ func TestAPrimaryThatRefusesTheQueryIsTheAnswer(t *testing.T) {
 	c := mirrorClient(t, primary, mirror)
 
 	var httpErr *HTTPError
-	if _, err := read(c.Get(t.Context(), SIMBAD, "", nil)); !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusBadRequest {
-		t.Errorf("Get from a primary answering 400 = %v, want its HTTPError", err)
+	if _, err := read(c.Get(t.Context(), SIMBAD, "", nil)); !errors.As(err, &httpErr) ||
+		httpErr.StatusCode != http.StatusBadRequest || !strings.HasPrefix(err.Error(), hostOf(primary)+": ") {
+		t.Errorf("Get from a primary answering 400 = %v, want its HTTPError, naming %s", err, hostOf(primary))
 	}
 
 	if n := mirrorAsked.Load(); n != 0 {
@@ -239,7 +250,7 @@ func TestWhenNoHostAnswersEachIsNamed(t *testing.T) {
 	primary, _ := silentHost(t)
 	mirror, mirrorAccepted := silentHost(t)
 
-	_, err := read(mirrorClient(t, primary, mirror).Get(t.Context(), SIMBAD, "", nil))
+	_, err := read(impatient(mirrorClient(t, primary, mirror)).Get(t.Context(), SIMBAD, "", nil))
 	if !errors.Is(err, ErrUnreachable) {
 		t.Fatalf("Get with every host silent = %v, want ErrUnreachable", err)
 	}
@@ -266,6 +277,87 @@ func TestWhenNoHostAnswersEachIsNamed(t *testing.T) {
 
 	if n := mirror2Accepted.Load(); n != 0 {
 		t.Errorf("after the caller's own context ended, a mirror was connected to %d times, want none", n)
+	}
+}
+
+// TestAMirrorsSilenceIsNoVerdictOnTheRequest: a primary down behind a page that
+// says 404, and a mirror too slow, are an outage to a live test, also while the
+// mirror is only remembered as silent. The 404 alone is not.
+func TestAMirrorsSilenceIsNoVerdictOnTheRequest(t *testing.T) {
+	t.Parallel()
+
+	primary, _ := answeringHost(t, http.StatusNotFound, "This page is currently unavailable")
+	mirror, _ := silentHost(t)
+
+	c := impatient(mirrorClient(t, primary, mirror))
+
+	for i := range 2 {
+		_, err := read(c.Get(t.Context(), SIMBAD, "", nil))
+		if _, outage := testutil.UpstreamFailure(err); err == nil || !outage {
+			t.Errorf("request %d: %v, want an outage", i+1, err)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+
+	slow, _ := silentHost(t)
+
+	_, err := read(mirrorClient(t, primary, slow).Get(ctx, SIMBAD, "", nil))
+	if _, outage := testutil.UpstreamFailure(err); !errors.Is(err, context.DeadlineExceeded) || !outage {
+		t.Errorf("a mirror still silent at the caller's deadline: %v, want an outage", err)
+	}
+
+	other, _ := answeringHost(t, http.StatusNotFound, "no such page")
+
+	_, err = read(mirrorClient(t, primary, other).Get(t.Context(), SIMBAD, "", nil))
+	if reason, outage := testutil.UpstreamFailure(err); err == nil || outage {
+		t.Errorf("a 404 from every host: %v, taken for an outage: %q", err, reason)
+	}
+}
+
+// TestAMirrorsRefusalKeepsWhatTheOthersSaid: with the primary busy and a mirror
+// silent, a mirror that refuses the query ends the search with its 400, which
+// errors.As finds. The error also names each host with what it said, and says
+// that the primary may answer later: Gaia@AIP and ESA were down on 2026-12-16
+// when ARI Heidelberg, which serves DR4 alone, refused a DR3 query, and only the
+// refusal was reported (#1366).
+func TestAMirrorsRefusalKeepsWhatTheOthersSaid(t *testing.T) {
+	t.Parallel()
+
+	busy, _ := answeringHost(t, http.StatusServiceUnavailable, "down for maintenance")
+	silent, _ := silentHost(t)
+	refusing, _ := answeringHost(t, http.StatusBadRequest, "Unknown table")
+	last, lastAsked := answeringHost(t, http.StatusOK, "mirror")
+
+	_, err := read(impatient(mirrorClient(t, busy, silent, refusing, last)).Get(t.Context(), SIMBAD, "", nil))
+
+	var status *HTTPError
+	if !errors.As(err, &status) || status.StatusCode != http.StatusBadRequest {
+		t.Fatalf("Get = %v, want the mirror's 400 first", err)
+	}
+
+	if !errors.Is(err, ErrRetriable) || !errors.Is(err, ErrUnreachable) {
+		t.Errorf("the error drops the primary's 503 or the silent mirror: %v", err)
+	}
+
+	lines := strings.Split(err.Error(), "\n")
+	want := [][2]string{
+		{hostOf(refusing), "Unknown table"}, {hostOf(busy), "down for maintenance"}, {hostOf(silent), "no answer"},
+	}
+
+	if len(lines) != len(want) {
+		t.Fatalf("the error has %d lines, want one for each of %d hosts: %v", len(lines), len(want), err)
+	}
+
+	for i, w := range want {
+		if !strings.Contains(lines[i], w[0]) || !strings.Contains(lines[i], w[1]) {
+			t.Errorf("line %d is %q, want host %s and %q", i+1, lines[i], w[0], w[1])
+		}
+	}
+
+	if n := lastAsked.Load(); n != 0 {
+		t.Errorf("the mirror after the refusal was asked %d times, want none", n)
 	}
 }
 
@@ -319,7 +411,7 @@ func TestAMirrorIsNotSentTheToken(t *testing.T) {
 	t.Cleanup(mirror.Close)
 
 	c := mirrorClient(t, primary.URL+"/sync", mirror.URL+"/sync")
-	c.SetAPIOptions(WithTimeout(time.Second), WithAuthToken("Token", "s3cret"))
+	c.SetAPIOptions(WithAuthToken("Token", "s3cret"))
 
 	for name, call := range map[string]func() error{
 		"Get":      func() error { _, err := read(c.Get(t.Context(), SIMBAD, "", nil)); return err },
