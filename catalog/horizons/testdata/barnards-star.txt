@@ -1,0 +1,10 @@
+*******************************************************************************
+JPL/DASTCOM            Small-body Index Search Results     2026-Dec-25 11:47:09
+
+ Comet AND asteroid index search:
+
+   NAME = Barnard's Star;
+
+ Matching small-bodies: 
+    No matches found.
+*******************************************************************************

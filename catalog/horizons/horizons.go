@@ -13,6 +13,7 @@ import (
 
 	"github.com/TuSKan/astrogo/catalog/resolve"
 	"github.com/TuSKan/astrogo/internal/horizonsfault"
+	"github.com/TuSKan/astrogo/internal/horizonsquery"
 	"github.com/TuSKan/astrogo/remote"
 )
 
@@ -203,7 +204,7 @@ func (p *Provider) ResolveObject(ctx context.Context, req resolve.ObjectRequest)
 
 	params := url.Values{}
 	params.Set("format", "json")
-	params.Set("COMMAND", fmt.Sprintf("'%s'", req.Query))
+	params.Set("COMMAND", horizonsquery.Quote(req.Query))
 
 	return func(yield func(resolve.Target, error) bool) {
 		var payload struct {

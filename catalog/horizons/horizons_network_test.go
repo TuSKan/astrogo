@@ -4,6 +4,7 @@ package horizons
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -19,6 +20,24 @@ func requireHorizons(t *testing.T) {
 	t.Helper()
 
 	testutil.RequireReachable(t, "ssd.jpl.nasa.gov:443")
+}
+
+// TestAnApostropheIsReadAsPartOfTheNameLive holds Horizons to the doubled
+// apostrophe, which its manual does not mention: it holds no Barnard's Star, and
+// answers a search for "Barnard" with the comets of that name (#1394).
+func TestAnApostropheIsReadAsPartOfTheNameLive(t *testing.T) {
+	requireHorizons(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	got, err := New().Resolve(ctx, "Barnard's Star")
+	if errors.Is(err, resolve.ErrNotFound) {
+		return
+	}
+
+	testutil.SkipOnUpstreamFailure(t, err)
+	t.Errorf("Resolve(\"Barnard's Star\") = %q, %v, want resolve.ErrNotFound", got.Name, err)
 }
 
 // TestJPLNetworkResolve confirms the provider reaches the live Horizons API
