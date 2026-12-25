@@ -141,6 +141,8 @@ func numbered(size int) []byte {
 // TestGetFileGoesOnWithADownloadThatWasCutOff runs GetFile until it succeeds,
 // and holds the source to what it was asked for.
 func TestGetFileGoesOnWithADownloadThatWasCutOff(t *testing.T) {
+	askOnce(t)
+
 	kernel := numbered(300_000)
 
 	const (
@@ -477,6 +479,8 @@ func (s *interruptedSource) callWhole(w http.ResponseWriter, rest []byte) (answe
 // second, of the same size, have the same Last-Modified, and the ETag that nginx
 // makes of the two.
 func TestGetFileGoesOnFromItsOwnSourceAlone(t *testing.T) {
+	askOnce(t)
+
 	const modified, date = "Tue, 11 Feb 2020 14:21:05 GMT", "Wed, 01 Jul 2026 00:00:00 GMT"
 
 	files := map[string][]byte{"/north/sky.fits": version('n', 300_000), "/south/sky.fits": version('s', 300_000)}
@@ -548,6 +552,8 @@ func TestGetFileGoesOnFromItsOwnSourceAlone(t *testing.T) {
 // GET is answered with something else. The rest of version 1 does not go on from
 // that.
 func TestGetFileKeepsAPartialUnderItsOwnAnswersTag(t *testing.T) {
+	askOnce(t)
+
 	const modified, date = "Tue, 11 Feb 2020 14:21:05 GMT", "Wed, 01 Jul 2026 00:00:00 GMT"
 
 	kernel := numbered(300_000)
@@ -735,6 +741,15 @@ func TestGetFileCachesOnlyAFileOfTheLengthItsSourceGave(t *testing.T) {
 			t.Errorf("cached %d bytes that are not the source's 1000", len(got))
 		}
 	})
+}
+
+// askOnce has the default client ask a source once in a call, for a test of what
+// the next call makes of the download that this one leaves.
+func askOnce(t *testing.T) {
+	t.Helper()
+
+	Default().SetAPIOptions(WithRetries(0))
+	t.Cleanup(func() { Default().SetAPIOptions() })
 }
 
 // seedInterrupted leaves partial in the cache as a download of version v1 would.

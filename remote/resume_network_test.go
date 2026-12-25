@@ -19,9 +19,9 @@ import (
 	"github.com/TuSKan/astrogo/remote"
 )
 
-// TestGetFileGoesOnWithAKernelOfNAIF cuts a kernel off on its way here and asks
-// for it again (#1385). NAIF names no ETag, so that the second download is for
-// the rest alone rests on what its server says of the times.
+// TestGetFileGoesOnWithAKernelOfNAIF cuts a kernel off on its way here, and the
+// call goes on with the rest (#1385, #1388). NAIF names no ETag, so that the
+// second request is for the rest alone rests on what its server says of the times.
 func TestGetFileGoesOnWithAKernelOfNAIF(t *testing.T) {
 	if host := "naif.jpl.nasa.gov:443"; !testutil.Reachable(host) {
 		t.Skipf("%s is unreachable", host)
@@ -42,13 +42,6 @@ func TestGetFileGoesOnWithAKernelOfNAIF(t *testing.T) {
 		if source != "" {
 			if err := c.SetURL(remote.NAIFLSK, source); err != nil {
 				t.Fatal(err)
-			}
-
-			// The first attempt, which the proxy cuts off.
-			_, _, err := c.GetFile(ctx, remote.NAIFLSK, kernel)
-			if !errors.Is(err, io.ErrUnexpectedEOF) {
-				testutil.SkipOnUpstreamFailure(t, err)
-				t.Fatalf("GetFile, cut off after %d bytes: %v, want io.ErrUnexpectedEOF", cutAt, err)
 			}
 		}
 
@@ -99,7 +92,7 @@ func TestGetFileGoesOnWithAKernelOfNAIF(t *testing.T) {
 	got, err := get(proxy.URL + "/")
 	if err != nil {
 		testutil.SkipOnUpstreamFailure(t, err)
-		t.Fatalf("GetFile of the rest: %v", err)
+		t.Fatalf("GetFile, cut off after %d bytes: %v", cutAt, err)
 	}
 
 	if !slices.Equal(got, whole) {

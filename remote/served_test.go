@@ -350,6 +350,8 @@ func TestGetFileOfAnEmptyFile(t *testing.T) {
 // rest is asked for in the same call, of a source that by then has another
 // version and may say nothing to tell it by.
 func TestGetFileFailsOverACutOffInItsFirstBytes(t *testing.T) {
+	askOnce(t)
+
 	older, newer := version('1', 100_000), version('2', 100_000)
 
 	for _, cut := range []int{1, 20_000} {
@@ -413,6 +415,8 @@ func TestGetFileFailsOverACutOffInItsFirstBytes(t *testing.T) {
 // TestGetFileGoesOnAfterAPartThatEndsEarly: one that says which bytes it holds,
 // and has fewer, is a transfer that was cut off, whatever its end looks like.
 func TestGetFileGoesOnAfterAPartThatEndsEarly(t *testing.T) {
+	askOnce(t)
+
 	cleanRemoteState(t)
 
 	kernel := numbered(1000)

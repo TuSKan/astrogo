@@ -331,6 +331,7 @@ func TestGetFileErrorNamesTheFileCachedUnderAnotherName(t *testing.T) {
 			t.Cleanup(srv.Close)
 
 			c, fc, _ := newFaultCache(t.Context(), t)
+			c.SetAPIOptions(WithRetries(0))
 
 			if err := c.SetURL(IERSFinals2000A, srv.URL+"/"); err != nil {
 				t.Fatal(err)

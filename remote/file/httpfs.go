@@ -347,6 +347,7 @@ type statusError struct {
 	status string // the status line, "503 Service Unavailable"
 	code   int
 	detail string // what is wrong, or nothing when the status says it
+	after  string // its Retry-After header, or nothing when it has none
 }
 
 // newStatusError is resp as an error. net/http follows redirects itself, and
@@ -364,6 +365,7 @@ func newStatusError(resp *http.Response, detail string) *statusError {
 		status: strings.TrimSpace(resp.Status),
 		code:   resp.StatusCode,
 		detail: detail,
+		after:  resp.Header.Get("Retry-After"),
 	}
 
 	if last := resp.Request.URL.Host; last != asked.URL.Host {
@@ -392,6 +394,9 @@ func (e *statusError) Error() string {
 // HTTPStatus returns the status code of the response, as remote/api's
 // HTTPError does.
 func (e *statusError) HTTPStatus() int { return e.code }
+
+// RetryAfter returns the response's Retry-After header, empty for none.
+func (e *statusError) RetryAfter() string { return e.after }
 
 // Unwrap returns the error a caller matches with errors.Is; see
 // [ErrHTTPStatus].

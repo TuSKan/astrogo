@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"math/rand/v2"
 	"net/http"
 	"strconv"
@@ -21,12 +22,14 @@ type Attempt struct {
 	Number int
 
 	// StatusCode is the response status, or 0 when no response arrived at all
-	// — a dial failure, a timeout, a connection reset mid-exchange.
+	// — a dial failure, a timeout, a connection reset mid-exchange — and when
+	// a file download was cut off before its end.
 	StatusCode int
 
 	// Err is the transport error, and is nil whenever a response arrived
 	// however unwelcome its status. A non-nil Err with StatusCode 0 is the
-	// ordinary "could not reach the service" shape.
+	// ordinary "could not reach the service" shape. Of a download cut off it
+	// matches [io.ErrUnexpectedEOF].
 	Err error
 }
 
@@ -49,7 +52,8 @@ type RetryPolicy func(Attempt) bool
 //   - any 5xx except 501 Not Implemented — a server-side fault is generally
 //     transient, but 501 says the server does not implement this and will not
 //     start to.
-//   - status 0 — no response arrived. A dial failure or a timeout.
+//   - status 0 — no response arrived, a dial failure or a timeout, or a file
+//     download was cut off.
 //
 // A 4xx is never retried. It describes the request, and repeating an identical
 // request cannot change it.
@@ -91,6 +95,27 @@ func WithRetryPolicy(p RetryPolicy) Option {
 	}
 }
 
+// Retriable reports whether the client's [RetryPolicy] would have a repeated.
+func (c *Client) Retriable(a Attempt) bool { return c.retryPolicy(a) }
+
+// Next is how long to wait after a, a failed attempt that is [Client.Retriable],
+// and whether another one is to follow: not when the client's retries are spent,
+// nor when ctx, which has the deadline of the whole call, ends first. retryAfter
+// is the Retry-After header of the answer, empty for none.
+func (c *Client) Next(ctx context.Context, a Attempt, retryAfter string) (wait time.Duration, ok bool) {
+	if a.Number > c.retries || ctx.Err() != nil {
+		return 0, false
+	}
+
+	wait = retryWait(a, retryAfter)
+
+	if deadline, limited := ctx.Deadline(); limited && time.Until(deadline) <= wait {
+		return 0, false
+	}
+
+	return wait, true
+}
+
 // The wait between attempts with no Retry-After to go by: doubling from
 // minRetryWait to maxRetryWait.
 const (
@@ -98,20 +123,20 @@ const (
 	maxRetryWait = 2 * time.Second
 )
 
-// retryWait is how long to wait after a failed attempt before the next: the
-// answer's Retry-After for a 429 or 503 that carries one, otherwise the
+// retryWait is how long to wait after a before the next attempt: the answer's
+// Retry-After, header, for a 429 or 503 that carries one, otherwise the
 // attempt's backoff, jittered across its upper half so clients that failed
 // together do not retry together.
-func retryWait(resp *http.Response, attempt int) time.Duration {
-	if resp != nil && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable) {
-		if d, ok := retryAfter(resp.Header.Get("Retry-After")); ok {
+func retryWait(a Attempt, header string) time.Duration {
+	if a.StatusCode == http.StatusTooManyRequests || a.StatusCode == http.StatusServiceUnavailable {
+		if d, ok := retryAfter(header); ok {
 			return d
 		}
 	}
 
 	backoff := maxRetryWait
-	if attempt < 6 {
-		backoff = min(maxRetryWait, minRetryWait<<(attempt-1))
+	if a.Number < 6 {
+		backoff = min(maxRetryWait, minRetryWait<<(a.Number-1))
 	}
 
 	half := backoff / 2

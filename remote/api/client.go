@@ -51,8 +51,8 @@ func WithTimeout(d time.Duration) Option {
 	return func(c *config) { c.timeout = d }
 }
 
-// WithRetries sets how many times a retriable failure is re-attempted.
-// Zero disables retrying.
+// WithRetries sets how many times a retriable failure is re-attempted, three
+// without it. Zero disables retrying.
 func WithRetries(n int) Option {
 	return func(c *config) { c.retries = n }
 }
@@ -292,17 +292,16 @@ func (c *Client) PostJSON(ctx context.Context, baseURL string, path string, payl
 func (c *Client) do(ctx context.Context, method, full, contentType string, body []byte) (io.ReadCloser, error) {
 	ctx, cancel := c.budget(ctx)
 
-	retries := c.retries
-	if method == http.MethodPost && !c.idempotentPost {
-		retries = 0
-	}
+	repeatable := method != http.MethodPost || c.idempotentPost
 
 	for attempt := 1; ; attempt++ {
 		resp, err := c.send(ctx, method, full, contentType, body)
 
 		a := Attempt{Number: attempt, Err: err}
+		header := ""
+
 		if resp != nil {
-			a.StatusCode = resp.StatusCode
+			a.StatusCode, header = resp.StatusCode, resp.Header.Get("Retry-After")
 		}
 
 		// A 300 has content: SBDB lists the objects a name matches under it. The
@@ -312,10 +311,8 @@ func (c *Client) do(ctx context.Context, method, full, contentType string, body 
 			return &budgetedBody{ReadCloser: resp.Body, cancel: cancel}, nil
 		}
 
-		if attempt <= retries && ctx.Err() == nil && c.retryPolicy(a) {
-			wait := retryWait(resp, attempt)
-
-			if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > wait {
+		if repeatable && c.Retriable(a) {
+			if wait, ok := c.Next(ctx, a, header); ok {
 				discard(resp)
 
 				if sleep(ctx, wait) == nil {
