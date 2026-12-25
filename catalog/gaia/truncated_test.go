@@ -57,6 +57,10 @@ func serveArchive(t *testing.T, endpoint remote.EndpointID, body string) (format
 
 		count.Add(1)
 
+		if request, lang := r.PostFormValue("REQUEST"), r.PostFormValue("LANG"); request != "doQuery" || lang != "ADQL" {
+			t.Errorf("a query with REQUEST %q and LANG %q, want doQuery and ADQL", request, lang)
+		}
+
 		last = r.PostFormValue("FORMAT")
 
 		_, _ = fmt.Fprint(w, body)
@@ -148,6 +152,29 @@ func TestConeSearchAsksEveryArchiveForAVOTable(t *testing.T) {
 				t.Errorf("FORMAT = %q, want \"votable\"", *format)
 			}
 		})
+	}
+}
+
+// TestAnEndedCallAsksNoArchive: every query is sent under its caller's context.
+func TestAnEndedCallAsksNoArchive(t *testing.T) {
+	_, requests := serveArchive(t, DefaultEndpoint, coneVOTable("OK"))
+
+	ended, end := context.WithCancel(t.Context())
+	end()
+
+	req := resolve.ConeRequest{Center: coord.NewICRS(angle.Deg(10), angle.Deg(40)), Radius: angle.Deg(1)}
+	p := newForTest(t)
+
+	if _, err := resolve.Drain(p.ConeSearch(ended, req), 0); !errors.Is(err, context.Canceled) {
+		t.Errorf("ConeSearch: %v, want context.Canceled", err)
+	}
+
+	if _, err := p.EclipsingBinaries(ended, req); !errors.Is(err, context.Canceled) {
+		t.Errorf("EclipsingBinaries: %v, want context.Canceled", err)
+	}
+
+	if n := requests.Load(); n != 0 {
+		t.Errorf("the archive was asked %d times by calls that had ended", n)
 	}
 }
 

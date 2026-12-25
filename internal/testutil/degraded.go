@@ -96,11 +96,13 @@ func SkipOnDegradedService(tb testing.TB, err error, control func() error) {
 // service's answer to this query has in common. A web page served with a 200
 // names no column, so it fails.
 //
-// mirrors are the endpoint's mirrors, asked as remote asks them: while a host
+// mirrors are the URLs of the endpoint's mirrors that have table, which
+// internal/remotetest's MirrorURLs finds, asked as remote asks them: while a host
 // is not serving the API (no answer, a redirect that leads nowhere, or a 404,
-// 405, 429 or 5xx) the next is asked, and the first that serves decides. A
-// control asking only the primary would fail while a mirror answered the request
-// under test, and so skip a defect in that answer.
+// 405, 429 or 5xx) the next is asked, and the first that serves decides. Leave
+// out a mirror without the table: its refusal would decide, and the test would
+// skip. A control asking only the primary would fail while a mirror answered the
+// request under test, and so skip a defect in that answer.
 //
 // # Why it names a column
 //

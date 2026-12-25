@@ -392,7 +392,7 @@ func (p *Provider) post(ctx context.Context, adql string) (io.ReadCloser, error)
 	v.Set("FORMAT", responseFormat)
 	v.Set("QUERY", adql)
 
-	return p.client.PostForm(ctx, p.endpoint, "", v, p.release.schema())
+	return p.client.PostForm(ctx, p.endpoint, "", v, p.release.schema()) //nolint:wrapcheck // it names the host, and each caller wraps or yields it
 }
 
 // responseFormat is the FORMAT this provider asks every archive for:

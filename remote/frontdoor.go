@@ -352,9 +352,15 @@ func (c *Client) GetJSON(ctx context.Context, id EndpointID, path string, query 
 }
 
 // PostForm posts form to endpoint id and returns the response body, which the
-// caller closes. needs names what the request reads, such as the schema of a
-// query, for an endpoint with a mirror that has only a part of what it serves:
-// see [Mirror.Serves].
+// caller closes.
+//
+// needs names everything the request reads, in the words of [Mirror.Serves],
+// such as "gaiadr4" for a query of Gaia DR4's tables. It is not sent, and it
+// changes nothing while the endpoint's own host answers. When that host is not
+// serving, it decides which mirrors may be asked: one that has only a part of
+// the API is asked only if needs is given and the mirror lists all of it.
+// Without needs such a mirror is passed over, so the request has one host fewer
+// to fall back on, and its error does not mention that host.
 func PostForm(ctx context.Context, id EndpointID, path string, form url.Values, needs ...string) (io.ReadCloser, error) {
 	return Default().PostForm(ctx, id, path, form, needs...)
 }

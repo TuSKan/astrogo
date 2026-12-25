@@ -325,21 +325,28 @@ const (
 // fetchable as a file.
 func (k Kind) cacheable() bool { return k == KindFile }
 
-// Mirror is another host of what an [Endpoint] serves; see [Endpoint.Mirrors].
+// Mirror is another host of the API an [Endpoint] serves, or of a part of it; see
+// [Endpoint.Mirrors].
 type Mirror struct {
 	// URL is the base request URL of the API at this host.
 	URL string
-	// Serves lists what the mirror has, where that is only a part of what the
-	// endpoint serves: what a request says it needs (see [Client.PostForm]) to
-	// what the mirror calls it, which for an API is the same name, since a
-	// mirror is sent the request unchanged. Such a mirror is asked only for a
-	// request that says what it needs, and only when all of that is listed.
-	// Nil means the mirror has everything.
+	// Serves is nil for a mirror that has everything the endpoint serves, which
+	// may be asked for any request.
+	//
+	// For a mirror that has only a part, the keys name that part, such as the
+	// schemas of a TAP service. The mirror is then asked only for a [PostForm]
+	// that says what it needs, and only when every need is a key here, spelled
+	// the same. It is passed over for a PostForm that says nothing, and for
+	// every [Get], [GetJSON] and [PostJSON], which cannot say.
+	//
+	// Each value is the mirror's own name for its key. For an API the two are
+	// the same, since a mirror is sent the request unchanged.
 	Serves map[string]string
 }
 
-// has reports whether the mirror has all of needs. One with only a part of what
-// the endpoint serves has nothing a request does not name.
+// has reports whether the mirror is known to have all of needs. When needs is
+// empty the request has not said what it reads, so only a mirror with
+// everything is.
 func (m Mirror) has(needs []string) bool {
 	if m.Serves == nil {
 		return true
@@ -416,14 +423,17 @@ type Endpoint struct {
 	// be re-examined: an upstream that gains TLS makes its exemption stale,
 	// and there is no way to notice that if the justification is prose.
 	InsecureReason string
-	// Mirrors are other base URLs serving the same API (KindAPI), tried in
-	// order when the host at URL is not serving it: it gives no answer, which
+	// Mirrors are other hosts of the same API (KindAPI), or of a part of it,
+	// tried in order when the host at URL is not serving it: it gives no answer, which
 	// [ErrUnreachable] marks; it redirects in a circle or to nowhere; it
 	// answers 404 or 405, a path or a method it does not serve; or it answers
 	// 429, turning this client away, or a 5xx, once its retries are spent. Any
 	// other answer is the answer, so a mirror is never asked to settle a
-	// request the primary refused as malformed. One that has only a part of the
-	// API is asked only for that part; see [Mirror.Serves].
+	// request the primary refused as malformed.
+	//
+	// A mirror that has only a part of the API is asked only for a request that
+	// says what it needs, when the mirror has all of it, and is passed over for
+	// any other; see [Mirror.Serves].
 	//
 	// Register mirrors only for an API where a 404 means the service is not
 	// there, as for a TAP sync endpoint, never for one where it means "no such
@@ -431,7 +441,8 @@ type Endpoint struct {
 	//
 	// When no host serves a request, or a mirror refuses it, the error holds
 	// what each host asked said. errors.Is asks every one of them, while
-	// errors.As finds a single one's status: the refusal, or else the first.
+	// errors.As finds a single one's status: the refusal, or else the first. A
+	// mirror that was passed over was not asked, and the error does not name it.
 	//
 	// A mirror is asked with the endpoint's timeout, retries and pacing but
 	// no Authorization header, so a token a caller set for the endpoint
@@ -667,9 +678,9 @@ func defaultEndpoints() map[EndpointID]Endpoint {
 			ID:  GaiaTAP,
 			URL: "https://gea.esac.esa.int/tap-server/tap/sync",
 			// Gaia@AIP and ARI Heidelberg, two of ESA's partner data centers,
-			// serve Gaia's tables under the same names, and on 2026-12-01
-			// both answered catalog/gaia's own queries while ESA's archive
-			// was down for DR4. catalog/gaia asks every one of them for
+			// serve Gaia's tables under ESA's names, ARI those of DR4 alone.
+			// On 2026-12-01 both answered catalog/gaia's own queries while
+			// ESA's archive was down for DR4. catalog/gaia asks every one of them for
 			// "votable", the only name all three accept, and reads each
 			// serialization they answer with.
 			Mirrors: []Mirror{

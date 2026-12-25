@@ -26,6 +26,7 @@ func TestMirrorURLsAreThoseWithWhatTheRequestNeeds(t *testing.T) {
 		{[]string{"a"}, []string{"part", "all"}},
 		{[]string{"b", "a"}, []string{"part", "all"}},
 		{[]string{"a", "c"}, []string{"all"}},
+		{[]string{"c", "a"}, []string{"all"}},
 	} {
 		if got := remotetest.MirrorURLs(ep, c.needs...); !slices.Equal(got, c.want) {
 			t.Errorf("MirrorURLs(%q) = %q, want %q", c.needs, got, c.want)

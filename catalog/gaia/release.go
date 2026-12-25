@@ -58,8 +58,9 @@ func WithRelease(r Release) Option {
 // known reports whether r is a release this package reads.
 func (r Release) known() bool { return r == DR3 || r == DR4 }
 
-// schema is the schema every archive serves the release's tables in. Each query
-// reads one, and says so to remote, which asks no archive that lacks it.
+// schema is the schema that holds the release's tables, at every archive that
+// serves the release. Each of a provider's queries reads that one alone, and
+// says so to remote, which passes over a mirror registered without it.
 func (r Release) schema() string {
 	if r == DR4 {
 		return "gaiadr4"
@@ -89,8 +90,8 @@ func julianEpoch(y float64) epoch.Time {
 
 // sources is what every query reads: the release's gaia_source, and for DR3
 // each source joined to its Hipparcos-2 and Tycho-2 counterparts in Gaia's
-// own best-neighbor cross-matches, where it has one. Every archive serves
-// these tables under these names.
+// own best-neighbor cross-matches, where it has one. Every archive that serves
+// the release has these tables under these names.
 func (r Release) sources() string {
 	if r == DR4 {
 		return "gaiadr4.gaia_source AS g"

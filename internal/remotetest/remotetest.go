@@ -12,8 +12,8 @@ import (
 
 // MirrorURLs returns the URLs of ep's mirrors that remote asks for a request
 // saying it needs needs, in its order: each that has everything the endpoint
-// serves, and each that lists all of needs. It finds them on its own, so a live
-// test's control does not rest on the code it vouches for.
+// serves and, when needs is not empty, each that lists all of it. It finds them
+// on its own, so a live test's control does not rest on the code it vouches for.
 func MirrorURLs(ep remote.Endpoint, needs ...string) []string {
 	var urls []string
 

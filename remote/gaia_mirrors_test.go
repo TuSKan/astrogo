@@ -17,22 +17,29 @@ import (
 )
 
 // oneSource is an archive's answer with one source, which a provider reads as a
-// source and as an eclipsing binary alike.
-const oneSource = `<?xml version="1.0"?>
+// source and as an eclipsing binary alike, and noSource the same with none.
+const (
+	oneSource = answerHead + `<TR><TD>1</TD><TD>10</TD><TD>40</TD><TD>0.5</TD></TR>` + answerTail
+	noSource  = answerHead + answerTail
+
+	answerHead = `<?xml version="1.0"?>
 <VOTABLE version="1.4"><RESOURCE type="results"><INFO name="QUERY_STATUS" value="OK"/>
 <TABLE><FIELD name="source_id" datatype="long"/><FIELD name="ra" datatype="double"/>
 <FIELD name="dec" datatype="double"/><FIELD name="frequency" datatype="double"/>
-<DATA><TABLEDATA><TR><TD>1</TD><TD>10</TD><TD>40</TD><TD>0.5</TD></TR></TABLEDATA></DATA></TABLE>
+<DATA><TABLEDATA>`
+	answerTail = `</TABLEDATA></DATA></TABLE>
 </RESOURCE></VOTABLE>`
+)
 
-// TestAGaiaQueryIsSentOnlyToArchivesWithItsRelease: with Gaia@AIP in
-// maintenance and ESA turning everyone away, as on 2026-12-16, a DR3 query is
-// not sent to ARI Heidelberg, which serves DR4 alone and refuses it as
-// malformed, so the caller is told of the outage; a DR4 query is, and ARI
-// answers it. It is so from either archive's endpoint and for every query a
-// provider makes (#1366).
+// TestAGaiaQueryIsSentOnlyToArchivesWithItsRelease: with Gaia@AIP and ESA both
+// not serving, as on 2026-12-16, a DR3 query is not sent to ARI Heidelberg,
+// which has DR4 alone and would refuse it as malformed, so the caller is told of
+// the outage. A DR4 query is sent to ARI, which answers it. It holds from either
+// archive's endpoint and for every query a provider makes (#1366). ESA answers
+// 429 here, where that day it gave no answer, so that the test waits for nothing.
 //
-//nolint:paralleltest // serves the endpoints of remote.Default, which the provider asks
+// It is not parallel, since it serves the endpoints of remote.Default, which the
+// provider asks.
 func TestAGaiaQueryIsSentOnlyToArchivesWithItsRelease(t *testing.T) {
 	const ari = "https://gaia.ari.uni-heidelberg.de/tap/sync"
 
@@ -62,7 +69,13 @@ func TestAGaiaQueryIsSentOnlyToArchivesWithItsRelease(t *testing.T) {
 				return
 			}
 
-			_, _ = io.WriteString(w, oneSource)
+			// Read as a bright star, the source would be a second one.
+			answer := oneSource
+			if strings.Contains(r.PostFormValue("QUERY"), "bright_source_astrometry") {
+				answer = noSource
+			}
+
+			_, _ = io.WriteString(w, answer)
 		}),
 	}
 

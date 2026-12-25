@@ -1,7 +1,9 @@
 package remote
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -204,11 +206,21 @@ func TestAMirrorWithAPartIsAskedOnlyForThat(t *testing.T) {
 		"one of two": {func(c *Client) (io.ReadCloser, error) {
 			return c.PostForm(t.Context(), SIMBAD, "", form, "a", "c")
 		}, false},
+		"one of two, the missing first": {func(c *Client) (io.ReadCloser, error) {
+			return c.PostForm(t.Context(), SIMBAD, "", form, "c", "a")
+		}, false},
 		"PostForm, not said": {func(c *Client) (io.ReadCloser, error) {
 			return c.PostForm(t.Context(), SIMBAD, "", form)
 		}, false},
 		"Get": {func(c *Client) (io.ReadCloser, error) {
 			return c.Get(t.Context(), SIMBAD, "", nil)
+		}, false},
+		"GetJSON": {func(c *Client) (io.ReadCloser, error) {
+			var answer json.RawMessage
+
+			err := c.GetJSON(t.Context(), SIMBAD, "", nil, &answer)
+
+			return io.NopCloser(bytes.NewReader(answer)), err
 		}, false},
 		"PostJSON": {func(c *Client) (io.ReadCloser, error) {
 			return c.PostJSON(t.Context(), SIMBAD, "", 1)
@@ -218,8 +230,8 @@ func TestAMirrorWithAPartIsAskedOnlyForThat(t *testing.T) {
 			t.Parallel()
 
 			primary, primaryAsked := answeringHost(t, http.StatusNotFound, "down for maintenance")
-			part, partAsked := answeringHost(t, http.StatusOK, "the part")
-			whole, wholeAsked := answeringHost(t, http.StatusOK, "the whole")
+			part, partAsked := answeringHost(t, http.StatusOK, `"the part"`)
+			whole, wholeAsked := answeringHost(t, http.StatusOK, `"the whole"`)
 
 			client := mirrorClient(t, primary, part, whole)
 
@@ -227,9 +239,9 @@ func TestAMirrorWithAPartIsAskedOnlyForThat(t *testing.T) {
 			ep.Mirrors[0].Serves = map[string]string{"a": "a", "b": "b"}
 			client.SetEndpoint(ep)
 
-			want, asked, passedOver := "the whole", wholeAsked, partAsked
+			want, asked, passedOver := `"the whole"`, wholeAsked, partAsked
 			if c.part {
-				want, asked, passedOver = "the part", partAsked, wholeAsked
+				want, asked, passedOver = `"the part"`, partAsked, wholeAsked
 			}
 
 			got, err := read(c.ask(client))
@@ -242,6 +254,41 @@ func TestAMirrorWithAPartIsAskedOnlyForThat(t *testing.T) {
 					want, primaryAsked.Load(), asked.Load(), passedOver.Load())
 			}
 		})
+	}
+}
+
+// TestAMirrorThatListsNothingIsNotAsked: only a nil Serves means everything.
+func TestAMirrorThatListsNothingIsNotAsked(t *testing.T) {
+	t.Parallel()
+
+	for _, needs := range [][]string{nil, {"a"}} {
+		if (Mirror{Serves: map[string]string{}}).has(needs) {
+			t.Errorf("a mirror that lists nothing has %q", needs)
+		}
+
+		if !(Mirror{}).has(needs) {
+			t.Errorf("a mirror with everything has not %q", needs)
+		}
+	}
+}
+
+// TestPostFormPassesOnWhatTheRequestNeeds: the package's PostForm reaches the
+// mirrors that the Default client's does.
+//
+// It is not parallel, since it serves an endpoint of the Default client.
+func TestPostFormPassesOnWhatTheRequestNeeds(t *testing.T) {
+	t.Cleanup(Capture(SIMBAD).Restore)
+
+	primary, _ := answeringHost(t, http.StatusNotFound, "down for maintenance")
+	part, _ := answeringHost(t, http.StatusOK, "the part")
+
+	ep, _ := Lookup(SIMBAD)
+	ep.URL, ep.Mirrors = primary, []Mirror{{URL: part, Serves: map[string]string{"a": "a"}}}
+	Default().SetEndpoint(ep)
+
+	got, err := read(PostForm(t.Context(), SIMBAD, "", url.Values{"QUERY": {"SELECT 1"}}, "a"))
+	if err != nil || got != "the part" {
+		t.Errorf("PostForm = %q, %v; want the mirror's answer", got, err)
 	}
 }
 
@@ -504,7 +551,8 @@ func TestAMirrorIsNotSentTheToken(t *testing.T) {
 // endpoint, is an https URL, and is on a host other than the endpoint's own
 // and the other mirrors', since a request is passed over by host. One that lists
 // what it has lists something, by the names a request gives, since a mirror is
-// sent the request unchanged.
+// sent the request unchanged, and belongs to an endpoint whose requests say what
+// they need, or it would never be asked.
 func TestMirrorsAreOtherHostsOfAnAPI(t *testing.T) {
 	t.Parallel()
 
@@ -533,6 +581,10 @@ func TestMirrorsAreOtherHostsOfAnAPI(t *testing.T) {
 
 			if m.Serves != nil && len(m.Serves) == 0 {
 				t.Errorf("%s: mirror %q lists nothing, so it is never asked", ep.ID, m.URL)
+			}
+
+			if m.Serves != nil && ep.ID != GaiaAIP && ep.ID != GaiaTAP {
+				t.Errorf("%s: mirror %q has only a part, and no request to this endpoint says what it needs", ep.ID, m.URL)
 			}
 
 			for need, there := range m.Serves {

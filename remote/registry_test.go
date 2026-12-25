@@ -273,19 +273,22 @@ func TestARegisteredEndpointIsCopiedWhole(t *testing.T) {
 
 	endpoint := func() Endpoint {
 		return Endpoint{
-			ID:      SIMBAD,
-			URL:     "https://own.invalid/",
-			Files:   []string{"a.csv"},
-			Mirrors: []Mirror{{URL: "https://mirror.invalid/", Serves: map[string]string{"a": "a"}}},
+			ID:    SIMBAD,
+			URL:   "https://own.invalid/",
+			Files: []string{"a.csv"},
+			Mirrors: []Mirror{
+				{URL: "https://whole.invalid/"},
+				{URL: "https://mirror.invalid/", Serves: map[string]string{"a": "a"}},
+			},
 		}
 	}
 	c.SetEndpoint(endpoint())
 
 	write := func(ep Endpoint) {
 		ep.Files[0] = "written"
-		ep.Mirrors[0].Serves["a"] = "written"
-		ep.Mirrors[0].Serves["b"] = "written"
-		ep.Mirrors[0].URL = "written"
+		ep.Mirrors[1].Serves["a"] = "written"
+		ep.Mirrors[1].Serves["b"] = "written"
+		ep.Mirrors[1].URL = "written"
 	}
 
 	want := endpoint()
