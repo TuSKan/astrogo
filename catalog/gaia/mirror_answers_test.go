@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -83,7 +84,11 @@ func TestEveryArchiveFallsBackToTheOthers(t *testing.T) {
 			t.Fatalf("%s is not registered", id)
 		}
 
-		all := append([]string{ep.URL}, ep.Mirrors...)
+		all := []string{ep.URL}
+		for _, m := range ep.Mirrors {
+			all = append(all, m.URL)
+		}
+
 		slices.Sort(all)
 
 		return all
@@ -96,12 +101,12 @@ func TestEveryArchiveFallsBackToTheOthers(t *testing.T) {
 	}
 }
 
-// TestARIIsAskedLast: ARI Heidelberg serves DR4 alone, and answers a DR3
-// query 400 "Unknown table". A 400 is an answer, so a mirror after ARI would
-// never be asked: with Gaia@AIP not serving, a DR3 query would stop at ARI's
-// refusal rather than reach ESA, which serves DR3. Every Gaia archive's
-// endpoint therefore asks ARI last.
-func TestARIIsAskedLast(t *testing.T) {
+// TestARIIsRegisteredWithDR4Alone: ARI Heidelberg dropped DR3 when it published
+// DR4, and answers a DR3 query 400 "Unknown table", which ends the search for an
+// archive (#1366). Every Gaia endpoint registers it as serving DR4's schema, by
+// the name a provider's queries give it, and the other mirrors as serving
+// everything.
+func TestARIIsRegisteredWithDR4Alone(t *testing.T) {
 	t.Parallel()
 
 	const ari = "https://gaia.ari.uni-heidelberg.de/tap/sync"
@@ -112,8 +117,19 @@ func TestARIIsAskedLast(t *testing.T) {
 			t.Fatalf("%s is not registered", id)
 		}
 
-		if len(ep.Mirrors) == 0 || ep.Mirrors[len(ep.Mirrors)-1] != ari {
-			t.Errorf("%s's mirrors are %v; want ARI Heidelberg last", id, ep.Mirrors)
+		if !slices.ContainsFunc(ep.Mirrors, func(m remote.Mirror) bool { return m.URL == ari }) {
+			t.Errorf("%s's mirrors are %v, without ARI Heidelberg", id, ep.Mirrors)
+		}
+
+		for _, m := range ep.Mirrors {
+			var want map[string]string
+			if m.URL == ari {
+				want = map[string]string{DR4.schema(): DR4.schema()}
+			}
+
+			if !maps.Equal(m.Serves, want) || (m.Serves == nil) != (want == nil) {
+				t.Errorf("%s's mirror %s serves %v, want %v", id, m.URL, m.Serves, want)
+			}
 		}
 	}
 }

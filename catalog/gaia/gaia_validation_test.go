@@ -11,6 +11,7 @@ import (
 	"github.com/TuSKan/astrogo/angle"
 	"github.com/TuSKan/astrogo/catalog/resolve"
 	"github.com/TuSKan/astrogo/coord"
+	"github.com/TuSKan/astrogo/internal/remotetest"
 	"github.com/TuSKan/astrogo/internal/testutil"
 	"github.com/TuSKan/astrogo/remote"
 )
@@ -29,30 +30,25 @@ import (
 //
 // Each host is asked on its own: ESA's endpoint is pinned to it with SetURL,
 // which clears the mirrors, so an archive that is down cannot be answered for
-// by another and compared with itself. DR4 is compared across ESA's endpoint
-// and its mirrors as registered, so a mirror added there is checked here. DR3
-// is compared between ESA and Gaia@AIP, the two that still serve it: ARI
-// Heidelberg has served DR4 alone since DR4 came out, and asking it for DR3
-// would only skip. A host that is down is skipped; the others are still
-// compared.
+// by another and compared with itself. A release is compared across ESA's
+// endpoint and those of its mirrors registered as serving it, so a mirror added
+// there is checked here: all three archives for DR4, and ESA and Gaia@AIP for
+// DR3, which ARI Heidelberg no longer serves. A host that is down is skipped;
+// the others are still compared.
 func TestArchivesAgree(t *testing.T) {
 	esa, _ := remote.Lookup(remote.GaiaTAP)
 	aip, _ := remote.Lookup(remote.GaiaAIP)
 
-	if !slices.Contains(esa.Mirrors, aip.URL) {
-		t.Fatalf("ESA's endpoint has mirrors %v, not Gaia@AIP's %s; this test compares the two",
-			esa.Mirrors, aip.URL)
-	}
+	for _, r := range []Release{DR3, DR4} {
+		t.Run(r.String(), func(t *testing.T) {
+			hosts := append([]string{esa.URL}, remotetest.MirrorURLs(esa, r.schema())...)
 
-	for _, c := range []struct {
-		release Release
-		hosts   []string
-	}{
-		{DR3, []string{esa.URL, aip.URL}},
-		{DR4, append([]string{esa.URL}, esa.Mirrors...)},
-	} {
-		t.Run(c.release.String(), func(t *testing.T) {
-			archivesAgree(t, c.release, c.hosts)
+			if !slices.Contains(hosts, aip.URL) {
+				t.Fatalf("the archives serving %v are %v, without Gaia@AIP's %s; this test compares the two",
+					r, hosts, aip.URL)
+			}
+
+			archivesAgree(t, r, hosts)
 		})
 	}
 }

@@ -53,7 +53,7 @@
 // serving: no answer, a redirect that leads nowhere, a 404 or a 405, or a 429 or
 // a 5xx after its retries, and asked without the endpoint's token. SIMBAD carries
 // the CfA and IDIA copies, and each Gaia archive two of ESA, Gaia@AIP and ARI
-// Heidelberg.
+// Heidelberg, of which ARI has DR4 alone and is asked for nothing else.
 // [SetURL] clears them, since a URL you chose is the one you want, and takes
 // any URL [OpenFS] understands, including its two portable wrappers: ?prefix=
 // scopes into a subdirectory, and ?key= serves one exact object under

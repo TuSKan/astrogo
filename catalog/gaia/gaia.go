@@ -50,11 +50,10 @@ type Provider struct {
 // and selectable, and is what the cross-archive validation compares against;
 // see TestArchivesAgree.
 //
-// Each archive's endpoint has the other two as mirrors, asked in turn when it
-// is not serving: Gaia@AIP falls back to ESA and then ARI Heidelberg, and ESA
-// to Gaia@AIP and then ARI. Each is asked the same request. ESA and Gaia@AIP
-// serve DR3, and ARI does not: it answers a DR3 query as an unknown table,
-// an answer that ends the fallback, so it is asked last.
+// Each archive's endpoint has the other two as mirrors, asked the same request
+// in turn when it is not serving: Gaia@AIP falls back to ESA and then ARI
+// Heidelberg, and ESA to Gaia@AIP and then ARI. ARI serves DR4 alone, so a DR3
+// query is not sent to it.
 const DefaultEndpoint = remote.GaiaAIP
 
 // New creates a Gaia catalog provider against one archive, reading [DR3]
@@ -348,14 +347,8 @@ func (p *Provider) query(ctx context.Context, adql, cacheKey string, limit int) 
 		return seq
 	}
 
-	v := url.Values{}
-	v.Set("REQUEST", "doQuery")
-	v.Set("LANG", "ADQL")
-	v.Set("FORMAT", responseFormat)
-	v.Set("QUERY", adql)
-
 	return func(yield func(resolve.Target, error) bool) {
-		body, err := p.client.PostForm(ctx, p.endpoint, "", v)
+		body, err := p.post(ctx, adql)
 		if err != nil {
 			yield(resolve.Target{}, err)
 			return
@@ -388,6 +381,18 @@ func (p *Provider) query(ctx context.Context, adql, cacheKey string, limit int) 
 				resolve.ErrTruncated, len(targets), limit))
 		}
 	}
+}
+
+// post sends adql, a query of the provider's release, to the archive and
+// returns its answer, which the caller closes.
+func (p *Provider) post(ctx context.Context, adql string) (io.ReadCloser, error) {
+	v := url.Values{}
+	v.Set("REQUEST", "doQuery")
+	v.Set("LANG", "ADQL")
+	v.Set("FORMAT", responseFormat)
+	v.Set("QUERY", adql)
+
+	return p.client.PostForm(ctx, p.endpoint, "", v, p.release.schema())
 }
 
 // responseFormat is the FORMAT this provider asks every archive for:

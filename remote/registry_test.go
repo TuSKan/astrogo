@@ -2,6 +2,7 @@ package remote
 
 import (
 	"errors"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -259,6 +260,59 @@ func TestLookupFilesSliceIsNotShared(t *testing.T) {
 
 	if fresh, _ := Lookup(OpenNGC); fresh.Files[0] != original {
 		t.Error("mutating a Lookup result's Files slice leaked into the registry")
+	}
+}
+
+// TestARegisteredEndpointIsCopiedWhole: what Lookup returns and what a download
+// policy is handed are the caller's to write to, a mirror and its list included,
+// and neither reaches the registry.
+func TestARegisteredEndpointIsCopiedWhole(t *testing.T) {
+	t.Parallel()
+
+	c := NewClient()
+
+	endpoint := func() Endpoint {
+		return Endpoint{
+			ID:      SIMBAD,
+			URL:     "https://own.invalid/",
+			Files:   []string{"a.csv"},
+			Mirrors: []Mirror{{URL: "https://mirror.invalid/", Serves: map[string]string{"a": "a"}}},
+		}
+	}
+	c.SetEndpoint(endpoint())
+
+	write := func(ep Endpoint) {
+		ep.Files[0] = "written"
+		ep.Mirrors[0].Serves["a"] = "written"
+		ep.Mirrors[0].Serves["b"] = "written"
+		ep.Mirrors[0].URL = "written"
+	}
+
+	want := endpoint()
+
+	ep, _ := c.Lookup(SIMBAD)
+	write(ep)
+
+	if got, _ := c.Lookup(SIMBAD); !reflect.DeepEqual(got, want) {
+		t.Errorf("after a caller wrote to Lookup's endpoint, the registry holds %+v, want %+v", got, want)
+	}
+
+	asked := false
+
+	c.SetPolicy(func(ep Endpoint, _ int64) error {
+		asked = true
+
+		write(ep)
+
+		return nil
+	})
+
+	if err := c.CheckDownload(SIMBAD, "a.csv", 1); err != nil || !asked {
+		t.Fatalf("CheckDownload = %v, with the policy asked: %v", err, asked)
+	}
+
+	if got, _ := c.Lookup(SIMBAD); !reflect.DeepEqual(got, want) {
+		t.Errorf("after a policy wrote to its endpoint, the registry holds %+v, want %+v", got, want)
 	}
 }
 

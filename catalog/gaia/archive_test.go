@@ -7,10 +7,10 @@ import (
 	"errors"
 	"net"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 
+	"github.com/TuSKan/astrogo/internal/remotetest"
 	"github.com/TuSKan/astrogo/internal/testutil"
 	"github.com/TuSKan/astrogo/remote"
 )
@@ -69,6 +69,6 @@ func requireRelease(t *testing.T, id remote.EndpointID, r Release) func() error 
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 
-		return testutil.TAPControl(ctx, raw, "gaia"+strings.ToLower(r.String())+".gaia_source", "source_id", ep.Mirrors...)()
+		return testutil.TAPControl(ctx, raw, r.schema()+".gaia_source", "source_id", remotetest.MirrorURLs(ep, r.schema())...)()
 	}
 }

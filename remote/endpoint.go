@@ -325,6 +325,35 @@ const (
 // fetchable as a file.
 func (k Kind) cacheable() bool { return k == KindFile }
 
+// Mirror is another host of what an [Endpoint] serves; see [Endpoint.Mirrors].
+type Mirror struct {
+	// URL is the base request URL of the API at this host.
+	URL string
+	// Serves lists what the mirror has, where that is only a part of what the
+	// endpoint serves: what a request says it needs (see [Client.PostForm]) to
+	// what the mirror calls it, which for an API is the same name, since a
+	// mirror is sent the request unchanged. Such a mirror is asked only for a
+	// request that says what it needs, and only when all of that is listed.
+	// Nil means the mirror has everything.
+	Serves map[string]string
+}
+
+// has reports whether the mirror has all of needs. One with only a part of what
+// the endpoint serves has nothing a request does not name.
+func (m Mirror) has(needs []string) bool {
+	if m.Serves == nil {
+		return true
+	}
+
+	for _, need := range needs {
+		if _, ok := m.Serves[need]; !ok {
+			return false
+		}
+	}
+
+	return len(needs) > 0
+}
+
 // Endpoint describes one remote service: where it lives, what it is for,
 // and how much data a request against it moves.
 type Endpoint struct {
@@ -393,7 +422,9 @@ type Endpoint struct {
 	// answers 404 or 405, a path or a method it does not serve; or it answers
 	// 429, turning this client away, or a 5xx, once its retries are spent. Any
 	// other answer is the answer, so a mirror is never asked to settle a
-	// request the primary refused as malformed.
+	// request the primary refused as malformed. One that has only a part of the
+	// API is asked only for that part; see [Mirror.Serves].
+	//
 	// Register mirrors only for an API where a 404 means the service is not
 	// there, as for a TAP sync endpoint, never for one where it means "no such
 	// object".
@@ -408,7 +439,7 @@ type Endpoint struct {
 	//
 	// [SetURL] clears them, since a URL the caller chose is the one it wants,
 	// and [Reset] restores them.
-	Mirrors []string
+	Mirrors []Mirror
 	// Files lists the fixed set of names a KindFile endpoint serves, when
 	// its content is a known manifest rather than caller-named objects.
 	// Nil where the caller names the object (JPL kernels).
@@ -472,6 +503,15 @@ const copernicusEODATAURL = "s3://eodata?endpoint=https%3A%2F%2Feodata.dataspace
 // truth for where astrogo connects. Packages resolve a URL through URL(id)
 // at request-build time, never from a literal of their own.
 func defaultEndpoints() map[EndpointID]Endpoint {
+	// ARI Heidelberg, a mirror of both Gaia archives, dropped gaiadr3 when it
+	// published DR4 on 2026-12-02. It answers a DR3 query 400 "Unknown table",
+	// an answer that would end the search and pass an outage of the other two
+	// for a malformed query.
+	gaiaARI := Mirror{
+		URL:    "https://gaia.ari.uni-heidelberg.de/tap/sync",
+		Serves: map[string]string{"gaiadr4": "gaiadr4"},
+	}
+
 	return map[EndpointID]Endpoint{
 		// finals2000A is produced by the IERS Rapid Service/Prediction Center
 		// at USNO, and is fetched from USNO's own server. The IERS data center
@@ -587,9 +627,9 @@ func defaultEndpoints() map[EndpointID]Endpoint {
 			// The Harvard CfA and IDIA mirrors, both answering the same ADQL
 			// on 2026-11-16 while the primary gave no answer. The CfA mirror's
 			// data then ran to 2026-10-14.
-			Mirrors: []string{
-				"https://simbad.cfa.harvard.edu/simbad/sim-tap/sync",
-				"https://simbad.idia.ac.za/simbad/sim-tap/sync",
+			Mirrors: []Mirror{
+				{URL: "https://simbad.cfa.harvard.edu/simbad/sim-tap/sync"},
+				{URL: "https://simbad.idia.ac.za/simbad/sim-tap/sync"},
 			},
 			Kind:           KindAPI,
 			Subsystem:      "catalog/simbad",
@@ -629,15 +669,12 @@ func defaultEndpoints() map[EndpointID]Endpoint {
 			// Gaia@AIP and ARI Heidelberg, two of ESA's partner data centers,
 			// serve Gaia's tables under the same names, and on 2026-12-01
 			// both answered catalog/gaia's own queries while ESA's archive
-			// was down for DR4. ARI comes last because it serves gaiadr4
-			// alone: since DR4's publication on 2026-12-02 it answers a
-			// gaiadr3 query 400 "Unknown table", and a 400 is an answer, so
-			// no mirror after it would be asked. catalog/gaia asks every one
-			// of them for "votable", the only name all three accept, and
-			// reads each serialization they answer with.
-			Mirrors: []string{
-				"https://gaia.aip.de/tap/sync",
-				"https://gaia.ari.uni-heidelberg.de/tap/sync",
+			// was down for DR4. catalog/gaia asks every one of them for
+			// "votable", the only name all three accept, and reads each
+			// serialization they answer with.
+			Mirrors: []Mirror{
+				{URL: "https://gaia.aip.de/tap/sync"},
+				gaiaARI,
 			},
 			Kind:           KindAPI,
 			Subsystem:      "catalog/gaia",
@@ -867,13 +904,10 @@ func defaultEndpoints() map[EndpointID]Endpoint {
 			// because nothing else should have to know it.
 			TokenEnv: "ASTROGO_GAIA_AIP_TOKEN",
 			// ESA's own archive, then ARI Heidelberg, asked without the
-			// token, which is Gaia@AIP's alone. ARI comes last because it
-			// serves gaiadr4 alone: since DR4's publication on 2026-12-02 it
-			// answers a gaiadr3 query 400 "Unknown table", and a 400 is an
-			// answer, so no mirror after it would be asked.
-			Mirrors: []string{
-				"https://gea.esac.esa.int/tap-server/tap/sync",
-				"https://gaia.ari.uni-heidelberg.de/tap/sync",
+			// token, which is Gaia@AIP's alone.
+			Mirrors: []Mirror{
+				{URL: "https://gea.esac.esa.int/tap-server/tap/sync"},
+				gaiaARI,
 			},
 		},
 

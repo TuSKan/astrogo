@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TuSKan/astrogo/internal/remotetest"
 	"github.com/TuSKan/astrogo/internal/testutil"
 
 	"github.com/TuSKan/astrogo/angle"
@@ -52,7 +53,7 @@ func simbadControl(t *testing.T) func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
-		return testutil.TAPControl(ctx, syncURL, "basic", "main_id", ep.Mirrors...)()
+		return testutil.TAPControl(ctx, syncURL, "basic", "main_id", remotetest.MirrorURLs(ep)...)()
 	}
 }
 

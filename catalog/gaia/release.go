@@ -58,6 +58,16 @@ func WithRelease(r Release) Option {
 // known reports whether r is a release this package reads.
 func (r Release) known() bool { return r == DR3 || r == DR4 }
 
+// schema is the schema every archive serves the release's tables in. Each query
+// reads one, and says so to remote, which asks no archive that lacks it.
+func (r Release) schema() string {
+	if r == DR4 {
+		return "gaiadr4"
+	}
+
+	return "gaiadr3"
+}
+
 // refEpoch is the release's reference epoch, as a Julian year in TCB: where a
 // moving cone center is sought, and when a row that names no ref_epoch of
 // its own holds.

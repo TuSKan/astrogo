@@ -10,6 +10,28 @@ import (
 	"github.com/TuSKan/astrogo/remote"
 )
 
+// MirrorURLs returns the URLs of ep's mirrors that remote asks for a request
+// saying it needs needs, in its order: each that has everything the endpoint
+// serves, and each that lists all of needs. It finds them on its own, so a live
+// test's control does not rest on the code it vouches for.
+func MirrorURLs(ep remote.Endpoint, needs ...string) []string {
+	var urls []string
+
+	for _, m := range ep.Mirrors {
+		lacks := func(need string) bool {
+			_, ok := m.Serves[need]
+
+			return !ok
+		}
+
+		if m.Serves == nil || len(needs) > 0 && !slices.ContainsFunc(needs, lacks) {
+			urls = append(urls, m.URL)
+		}
+	}
+
+	return urls
+}
+
 // ErrRefused is the reason the policy [RefuseDownloads] installs gives for
 // every download it refuses.
 var ErrRefused = errors.New("remotetest: download refused by the test's policy")

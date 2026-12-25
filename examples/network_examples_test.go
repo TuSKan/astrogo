@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/TuSKan/astrogo/internal/remotetest"
 	"github.com/TuSKan/astrogo/internal/testutil"
 	"github.com/TuSKan/astrogo/remote"
 )
@@ -38,9 +39,9 @@ var networkExamples = map[string][]remote.EndpointID{
 	},
 }
 
-// control builds a request to the service at base, the endpoint's URL as remote
-// resolves it, with mirrors its mirrors, that cannot be wrong.
-type control func(ctx context.Context, base string, mirrors []string) func() error
+// control builds a request to the service at base, the URL of ep as remote
+// resolves it, or to ep's mirrors, that cannot be wrong.
+type control func(ctx context.Context, base string, ep remote.Endpoint) func() error
 
 // nightlyCached holds the file endpoints whose files the nightly run restores
 // from its cache, so an outage at one of their sources fails no example: remote
@@ -66,14 +67,14 @@ var nightlyCached = map[remote.EndpointID]bool{
 // degraded, and the failure is not evidence against the example.
 // TestEveryAPIServiceHasAControl holds networkExamples to it.
 var controls = map[remote.EndpointID]control{
-	remote.SIMBAD: func(ctx context.Context, base string, mirrors []string) func() error {
-		return testutil.TAPControl(ctx, base, "basic", "main_id", mirrors...)
+	remote.SIMBAD: func(ctx context.Context, base string, ep remote.Endpoint) func() error {
+		return testutil.TAPControl(ctx, base, "basic", "main_id", remotetest.MirrorURLs(ep)...)
 	},
-	remote.GaiaAIP: func(ctx context.Context, base string, mirrors []string) func() error {
-		return testutil.TAPControl(ctx, base, "gaiadr3.gaia_source", "source_id", mirrors...)
+	remote.GaiaAIP: func(ctx context.Context, base string, ep remote.Endpoint) func() error {
+		return testutil.TAPControl(ctx, base, "gaiadr3.gaia_source", "source_id", remotetest.MirrorURLs(ep, "gaiadr3")...)
 	},
-	remote.ExoplanetArchive: func(ctx context.Context, base string, mirrors []string) func() error {
-		return testutil.TAPControl(ctx, base, "cumulative", "kepid", mirrors...)
+	remote.ExoplanetArchive: func(ctx context.Context, base string, ep remote.Endpoint) func() error {
+		return testutil.TAPControl(ctx, base, "cumulative", "kepid", remotetest.MirrorURLs(ep)...)
 	},
 	remote.MAST: getControl(url.Values{
 		"request": {`{"service":"Mast.Name.Lookup","params":{"input":"M31","format":"json"}}`},
@@ -91,7 +92,7 @@ var controls = map[remote.EndpointID]control{
 // getControl is a control asking the service for query and passing an answer
 // that holds want, through testutil.HTTPControl, for a service with no mirrors.
 func getControl(query url.Values, want string) control {
-	return func(ctx context.Context, base string, _ []string) func() error {
+	return func(ctx context.Context, base string, _ remote.Endpoint) func() error {
 		return testutil.HTTPControl(ctx, base+"?"+query.Encode(), want)
 	}
 }
@@ -99,7 +100,7 @@ func getControl(query url.Values, want string) control {
 // fileControl is a control asking a file endpoint for name, a file it serves,
 // through testutil.FileControl.
 func fileControl(name string) control {
-	return func(ctx context.Context, base string, _ []string) func() error {
+	return func(ctx context.Context, base string, _ remote.Endpoint) func() error {
 		return testutil.FileControl(ctx, base+name)
 	}
 }
@@ -197,7 +198,7 @@ func TestFileControlsTellAnOutageFromAnAnswer(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 
-			err := control(t.Context(), srv.URL+base.Path, nil)()
+			err := control(t.Context(), srv.URL+base.Path, ep)()
 			if (err == nil) != passes {
 				t.Errorf("%s: the control returned %v for a source answering %d, want passes=%v", id, err, status, passes)
 			}

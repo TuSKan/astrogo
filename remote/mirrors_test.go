@@ -24,11 +24,14 @@ func mirrorClient(t *testing.T, primary string, mirrors ...string) *Client {
 
 	c := NewClient()
 
-	c.mu.Lock()
-	ep := c.endpoints[SIMBAD]
-	ep.URL, ep.Mirrors = primary, mirrors
-	c.endpoints[SIMBAD] = ep
-	c.mu.Unlock()
+	ep, _ := c.Lookup(SIMBAD)
+	ep.URL, ep.Mirrors = primary, nil
+
+	for _, m := range mirrors {
+		ep.Mirrors = append(ep.Mirrors, Mirror{URL: m})
+	}
+
+	c.SetEndpoint(ep)
 
 	return c
 }
@@ -174,6 +177,69 @@ func TestAPrimaryNotServingIsAnsweredByItsMirror(t *testing.T) {
 
 			if primaryAsked.Load() == 0 {
 				t.Errorf("the primary was never asked")
+			}
+		})
+	}
+}
+
+// TestAMirrorWithAPartIsAskedOnlyForThat: a mirror that lists what it has is
+// asked when the request says what it needs and the mirror lists all of it. It is
+// passed over for any other, whose refusal by it would end the search with a 400,
+// and the next mirror answers. A request that does not say is not sent to it.
+func TestAMirrorWithAPartIsAskedOnlyForThat(t *testing.T) {
+	t.Parallel()
+
+	form := url.Values{"QUERY": {"SELECT 1"}}
+
+	for name, c := range map[string]struct {
+		ask  func(c *Client) (io.ReadCloser, error)
+		part bool
+	}{
+		"all it needs": {func(c *Client) (io.ReadCloser, error) {
+			return c.PostForm(t.Context(), SIMBAD, "", form, "a")
+		}, true},
+		"each of two": {func(c *Client) (io.ReadCloser, error) {
+			return c.PostForm(t.Context(), SIMBAD, "", form, "b", "a")
+		}, true},
+		"one of two": {func(c *Client) (io.ReadCloser, error) {
+			return c.PostForm(t.Context(), SIMBAD, "", form, "a", "c")
+		}, false},
+		"PostForm, not said": {func(c *Client) (io.ReadCloser, error) {
+			return c.PostForm(t.Context(), SIMBAD, "", form)
+		}, false},
+		"Get": {func(c *Client) (io.ReadCloser, error) {
+			return c.Get(t.Context(), SIMBAD, "", nil)
+		}, false},
+		"PostJSON": {func(c *Client) (io.ReadCloser, error) {
+			return c.PostJSON(t.Context(), SIMBAD, "", 1)
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			primary, primaryAsked := answeringHost(t, http.StatusNotFound, "down for maintenance")
+			part, partAsked := answeringHost(t, http.StatusOK, "the part")
+			whole, wholeAsked := answeringHost(t, http.StatusOK, "the whole")
+
+			client := mirrorClient(t, primary, part, whole)
+
+			ep, _ := client.Lookup(SIMBAD)
+			ep.Mirrors[0].Serves = map[string]string{"a": "a", "b": "b"}
+			client.SetEndpoint(ep)
+
+			want, asked, passedOver := "the whole", wholeAsked, partAsked
+			if c.part {
+				want, asked, passedOver = "the part", partAsked, wholeAsked
+			}
+
+			got, err := read(c.ask(client))
+			if err != nil || got != want {
+				t.Errorf("answer %q, %v; want %q", got, err, want)
+			}
+
+			if primaryAsked.Load() != 1 || asked.Load() != 1 || passedOver.Load() != 0 {
+				t.Errorf("the endpoint's host, the mirror with %s and the other were asked %d, %d and %d times, want 1, 1 and 0",
+					want, primaryAsked.Load(), asked.Load(), passedOver.Load())
 			}
 		})
 	}
@@ -436,7 +502,9 @@ func TestAMirrorIsNotSentTheToken(t *testing.T) {
 
 // TestMirrorsAreOtherHostsOfAnAPI: every registered mirror belongs to an API
 // endpoint, is an https URL, and is on a host other than the endpoint's own
-// and the other mirrors', since a request is passed over by host.
+// and the other mirrors', since a request is passed over by host. One that lists
+// what it has lists something, by the names a request gives, since a mirror is
+// sent the request unchanged.
 func TestMirrorsAreOtherHostsOfAnAPI(t *testing.T) {
 	t.Parallel()
 
@@ -452,16 +520,26 @@ func TestMirrorsAreOtherHostsOfAnAPI(t *testing.T) {
 		hosts := map[string]bool{hostOf(ep.URL): true}
 
 		for _, m := range ep.Mirrors {
-			u, err := url.Parse(m)
+			u, err := url.Parse(m.URL)
 			if err != nil || u.Scheme != "https" || u.Host == "" {
-				t.Errorf("%s: mirror %q is not an https URL", ep.ID, m)
+				t.Errorf("%s: mirror %q is not an https URL", ep.ID, m.URL)
 			}
 
-			if hosts[hostOf(m)] {
-				t.Errorf("%s: mirror %q shares a host with the endpoint or another mirror", ep.ID, m)
+			if hosts[hostOf(m.URL)] {
+				t.Errorf("%s: mirror %q shares a host with the endpoint or another mirror", ep.ID, m.URL)
 			}
 
-			hosts[hostOf(m)] = true
+			hosts[hostOf(m.URL)] = true
+
+			if m.Serves != nil && len(m.Serves) == 0 {
+				t.Errorf("%s: mirror %q lists nothing, so it is never asked", ep.ID, m.URL)
+			}
+
+			for need, there := range m.Serves {
+				if need != there {
+					t.Errorf("%s: mirror %q calls %q %q, and a request is not rewritten for it", ep.ID, m.URL, need, there)
+				}
+			}
 		}
 	}
 }
