@@ -2,12 +2,15 @@ package horizons
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"sync"
 	"testing"
+
+	"github.com/TuSKan/astrogo/catalog/resolve"
 )
 
 // serveByCommand points Horizons at a server answering each request with the
@@ -110,6 +113,30 @@ func TestSearchAsksSmallBodiesWhenNoMajorBodyIsNamed(t *testing.T) {
 
 			if a := asked(); !slices.Equal(a, c.asked) {
 				t.Errorf("asked Horizons %q, want %q", a, c.asked)
+			}
+		})
+	}
+}
+
+// TestANameWithAnApostropheIsAskedForWhole: Horizons ends a quoted value at the
+// first single apostrophe, so "Cat's Eye" was a search for "Cat", and the
+// QuikSCAT spacecraft came back as the nebula (#1394). The fixtures are
+// Horizons' live answers to the whole names, fetched 2026-12-25.
+func TestANameWithAnApostropheIsAskedForWhole(t *testing.T) {
+	for _, c := range []struct{ query, command, fixture string }{
+		{"Barnard's Star", "'Barnard''s Star'", "barnards-star.txt"},
+		{"Cat's Eye", "'Cat''s Eye'", "cats-eye.txt"},
+	} {
+		t.Run(c.query, func(t *testing.T) {
+			p, asked := serveByCommand(t, map[string]string{c.command: c.fixture})
+
+			got, err := p.Resolve(context.Background(), c.query)
+			if !errors.Is(err, resolve.ErrNotFound) {
+				t.Errorf("Resolve(%q) = %q, %v, want resolve.ErrNotFound", c.query, got.Name, err)
+			}
+
+			if a := asked(); !slices.Equal(a, []string{c.command}) {
+				t.Errorf("asked Horizons %q, want %s alone", a, c.command)
 			}
 		})
 	}
