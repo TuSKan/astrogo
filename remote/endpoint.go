@@ -389,10 +389,11 @@ type Endpoint struct {
 	InsecureReason string
 	// Mirrors are other base URLs serving the same API (KindAPI), tried in
 	// order when the host at URL is not serving it: it gives no answer, which
-	// [ErrUnreachable] marks; it answers 404 or 405, a path or a method it
-	// does not serve; or it answers 429, turning this client away, or a 5xx,
-	// once its retries are spent. Any other answer is the answer, so a mirror
-	// is never asked to settle a request the primary refused as malformed.
+	// [ErrUnreachable] marks; it redirects in a circle or to nowhere; it
+	// answers 404 or 405, a path or a method it does not serve; or it answers
+	// 429, turning this client away, or a 5xx, once its retries are spent. Any
+	// other answer is the answer, so a mirror is never asked to settle a
+	// request the primary refused as malformed.
 	// Register mirrors only for an API where a 404 means the service is not
 	// there, as for a TAP sync endpoint, never for one where it means "no such
 	// object".

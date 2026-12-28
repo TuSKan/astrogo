@@ -692,6 +692,12 @@ func (w *stagedWrite) Abort() error {
 	return nil
 }
 
+// Sync puts what was written on the disk, for a write that has to outlast a power
+// cut whole or not at all; see [commit].
+func (w *stagedWrite) Sync() error {
+	return w.f.Sync() //nolint:wrapcheck // already a *fs.PathError
+}
+
 // Close promotes the staged file, or discards it if any write failed.
 func (w *stagedWrite) Close() error {
 	defer func() { _ = w.root.Close() }()

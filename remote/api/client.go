@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -304,7 +305,10 @@ func (c *Client) do(ctx context.Context, method, full, contentType string, body 
 			a.StatusCode = resp.StatusCode
 		}
 
-		if err == nil && resp.StatusCode < http.StatusBadRequest {
+		// A 300 has content: SBDB lists the objects a name matches under it. The
+		// redirects above it are net/http's to follow, so one that is here leads
+		// nowhere.
+		if err == nil && resp.StatusCode <= http.StatusMultipleChoices {
 			return &budgetedBody{ReadCloser: resp.Body, cancel: cancel}, nil
 		}
 
@@ -349,11 +353,19 @@ func (c *Client) send(ctx context.Context, method, full, contentType string, bod
 	}
 
 	resp, err := c.hc.Do(req)
-	if err != nil {
-		return nil, err //nolint:wrapcheck // failure wraps it with ErrNoResponse
+	if err == nil {
+		return resp, nil
 	}
 
-	return resp, nil
+	// A redirect loop is an answer. net/http stops following it with an error,
+	// and gives the last redirect beside it in this case alone, its body closed.
+	if stopped, ok := errors.AsType[*url.Error](err); ok && resp != nil {
+		resp.Body = io.NopCloser(strings.NewReader(stopped.Err.Error()))
+
+		return resp, nil
+	}
+
+	return nil, err //nolint:wrapcheck // failure wraps it with ErrNoResponse
 }
 
 // failure turns a final failed attempt into the error every method here
@@ -518,9 +530,10 @@ const maxErrorBody = 64 << 10
 // keeping the message to one readable line.
 const maxExcerpt = 300
 
-// HTTPError is a non-2xx response from an API endpoint. The body is
-// captured because these services put the actual reason in it — a bad ADQL
-// query, an unknown designation, a rate-limit notice.
+// HTTPError is a non-2xx response from an API endpoint, but for a 300, which is
+// data: the list of what a request matches. The body is captured because these
+// services put the actual reason in it — a bad ADQL query, an unknown
+// designation, a rate-limit notice.
 type HTTPError struct {
 	// Body is the response as it arrived, up to 64 KiB.
 	Body       string

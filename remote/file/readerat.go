@@ -158,6 +158,11 @@ var (
 // A filesystem implementing [ContextFS] is bound to ctx first, so a read that
 // blocks on somebody else's network can be canceled. One that does not — the
 // local backend, which has nothing to cancel — is used as it is.
+//
+// Over HTTP a chunk is one ranged request. A server that does not support
+// ranges answers each with the whole file, and what comes before the chunk is
+// downloaded and thrown away: right, and cheap for a small file, but a large one
+// is better downloaded whole and read from the copy.
 func Open(ctx context.Context, fsys fs.FS, name string, opts ...ReaderAtOption) (File, error) {
 	cfg := readerAtConfig{chunkSize: defaultChunkSize, cachedChunks: defaultCachedChunks}
 	for _, opt := range opts {
@@ -227,6 +232,12 @@ func (r *ReaderAt) ReadAt(p []byte, off int64) (int, error) {
 		return 0, nil
 	}
 
+	// Zero is also what a file whose server did not say its size reports, and
+	// only the file itself then knows where it ends.
+	if r.size == 0 {
+		return r.uncached(p, off)
+	}
+
 	if off >= r.size {
 		return 0, io.EOF
 	}
@@ -277,6 +288,25 @@ func (r *ReaderAt) Close() error {
 	}
 
 	return nil
+}
+
+// uncached is ReadAt for a file of no known size, which has no last chunk to
+// cut to: each call is one of the file's own.
+func (r *ReaderAt) uncached(p []byte, off int64) (int, error) {
+	r.mu.Lock()
+
+	if r.closed {
+		r.mu.Unlock()
+
+		return 0, ErrReaderAtClosed
+	}
+
+	r.loads.Add(1)
+	r.mu.Unlock()
+
+	defer r.loads.Done()
+
+	return r.src.ReadAt(p, off) //nolint:wrapcheck // the backend names the file, and io.EOF must reach the caller unwrapped
 }
 
 // chunk returns chunk idx: resident, or being read by another reader and
@@ -404,7 +434,19 @@ func (r *ReaderAt) load(idx int64, c *chunk) ([]byte, error) {
 	// The underlying ReadAt, not Read: io.ReaderAt is contractually safe for
 	// concurrent use and moves no cursor, which is what lets this type be safe
 	// for concurrent use while Read and Seek pass through to the same file.
-	if _, err := r.src.ReadAt(buf, offset); err != nil && !errors.Is(err, io.EOF) {
+	n, err := r.src.ReadAt(buf, offset)
+
+	// All of the chunk lies within the size read at open, so an end of file
+	// before the chunk is full is a file that has become shorter.
+	if errors.Is(err, io.EOF) {
+		err = nil
+
+		if int64(n) < length {
+			err = fmt.Errorf("%w: it ends at byte %d of %d", io.ErrUnexpectedEOF, offset+int64(n), r.size)
+		}
+	}
+
+	if err != nil {
 		c.err = fmt.Errorf("remote/file: read %s at %d: %w", r.name, offset, err)
 		r.forget(idx, c)
 	} else {

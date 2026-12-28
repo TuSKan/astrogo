@@ -92,6 +92,169 @@ func TestETagPrefersTheServersOwn(t *testing.T) {
 	})
 }
 
+// TestETagIsWrittenAsItAlwaysWas: it is on record beside every cached copy that
+// can go out of date, and one that is written otherwise has them all fetched
+// again.
+func TestETagIsWrittenAsItAlwaysWas(t *testing.T) {
+	t.Parallel()
+
+	for header, want := range map[string]string{
+		"":        "W/10-1700000000000000000",
+		`""`:      "W/10-1700000000000000000",
+		`"abc"`:   "abc",
+		"abc":     "abc",
+		`W/"abc"`: `W/"abc`,
+		`w/"abc"`: `w/"abc`,
+	} {
+		info := stubInfo{size: 10, modTime: time.Unix(1_700_000_000, 0), sys: http.Header{"Etag": {header}}}
+		if got := file.ETag(info); got != want {
+			t.Errorf("ETag of the header %s = %s, want %s", header, got, want)
+		}
+	}
+
+	for want, mod := range map[string]time.Time{
+		"W/10-0":                   time.Unix(0, 0),
+		"W/10-1700000000123456700": time.Unix(1_700_000_000, 123_456_700),
+	} {
+		if got := file.ETag(stubInfo{size: 10, modTime: mod}); got != want {
+			t.Errorf("ETag at %v = %s, want %s", mod, got, want)
+		}
+	}
+}
+
+// TestResumeTagIsAProof: what is kept of a download, and gone on with, is what
+// has one.
+func TestResumeTagIsAProof(t *testing.T) {
+	t.Parallel()
+
+	const (
+		modified = "Wed, 19 Jun 2013 14:47:30 GMT"
+		later    = "Thu, 20 Jun 2013 14:47:30 GMT" // by a day
+		date     = "Wed, 01 Jul 2026 00:00:00 GMT"
+	)
+
+	dated := `"` + modified + `", 5257 bytes`
+
+	for _, tc := range []struct {
+		name                 string
+		etag, modified, date string // the headers
+		want                 string
+	}{
+		{"a strong ETag", `"3f-5e"`, "", "", `"3f-5e"`},
+		{"a strong ETag, whatever the times", `"3f-5e"`, date, modified, `"3f-5e"`},
+		{"a strong ETag, to the letter", `"3F-5e="`, "", "", `"3F-5e="`},
+		{"a weak ETag", `W/"3f-5e"`, "", "", ""},
+		{"a weak ETag, of digits", `W/"30-55"`, "", "", ""},
+		{"a weak ETag, in lower case", `w/"3f-5e"`, "", "", ""},
+		{"a weak ETag, beside a Last-Modified", `W/"3f-5e"`, modified, date, ""},
+		{"an ETag without quotes", "3f-5e", "", "", ""},
+		{"an ETag without quotes, beside a Last-Modified", "3f-5e", modified, date, ""},
+		{"an ETag without its last quote", `"3f-5e`, "", "", ""},
+		{"an ETag without its first quote", `3f-5e"`, "", "", ""},
+		{"an ETag that is a quote", `"`, "", "", ""},
+		{"an ETag of nothing", `""`, "", "", ""},
+		{"an ETag of nothing, beside a Last-Modified", `""`, modified, date, ""},
+		{"an ETag in two pairs of quotes", `"W/"3f-5e""`, "", "", ""},
+		{"a Last-Modified", "", modified, date, dated},
+		{"a Last-Modified in another format", "", "Wednesday, 19-Jun-13 14:47:30 GMT", date, dated},
+		{"a Last-Modified, a day old", "", modified, later, dated},
+		{"a Last-Modified, a day old less a second", "", modified, "Thu, 20 Jun 2013 14:47:29 GMT", ""},
+		{"a Last-Modified, of this second", "", modified, modified, ""},
+		{"a Last-Modified after the Date", "", date, modified, ""},
+		{"a Last-Modified without a Date", "", modified, "", ""},
+		{"a Last-Modified beside a Date that is none", "", modified, "yesterday", ""},
+		{"a Last-Modified beside a Date in 9999", "", modified, "Fri, 31 Dec 9999 23:59:59 GMT", ""},
+		{"a Last-Modified in 1601", "", "Mon, 01 Jan 1601 00:00:00 GMT", date, ""},
+		{"a Last-Modified in 1970", "", "Thu, 01 Jan 1970 00:00:00 GMT", date, ""},
+		{"a Last-Modified in 1980", "", "Tue, 01 Jan 1980 00:00:00 GMT", date, ""},
+		{"a Last-Modified in 1994", "", "Sat, 01 Jan 1994 00:00:00 GMT", date, `"Sat, 01 Jan 1994 00:00:00 GMT", 5257 bytes`},
+		{"a Last-Modified in 9999", "", "Fri, 31 Dec 9999 23:59:59 GMT", date, ""},
+		{"no Last-Modified", "", "", date, ""},
+		{"nothing", "", "", "", ""},
+	} {
+		info := stubInfo{size: 5257, sys: http.Header{"Etag": {tc.etag}, "Date": {tc.date}}}
+		if tc.modified != "" {
+			var err error
+			if info.modTime, err = http.ParseTime(tc.modified); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if got := file.ResumeTag(info); got != tc.want {
+			t.Errorf("%s: ResumeTag = %s, want %s", tc.name, got, tc.want)
+		}
+	}
+
+	// A cache can write its own time as the Date, here one two days after the
+	// Last-Modified, and say beside it how old the answer is.
+	for age, want := range map[string]string{
+		"0": dated, "86400": dated, "86401": "", "2147483647": "", "18446744073709551615": "",
+		"-1": "", "1.5": "", "a day": "", "0, 86401": "",
+	} {
+		header := http.Header{"Date": {"Fri, 21 Jun 2013 14:47:30 GMT"}, "Age": {age}}
+
+		info := stubInfo{size: 5257, modTime: time.Date(2013, 6, 19, 14, 47, 30, 0, time.UTC), sys: header}
+		if got := file.ResumeTag(info); got != want {
+			t.Errorf("a Last-Modified in an answer of the Age %q: ResumeTag = %s, want %s", age, got, want)
+		}
+	}
+
+	// A server's clock can be ahead of this one, but not by days.
+	for ahead, want := range map[time.Duration]string{time.Minute: dated, 36 * time.Hour: ""} {
+		header := http.Header{"Date": {time.Now().Add(ahead).UTC().Format(http.TimeFormat)}}
+
+		info := stubInfo{size: 5257, modTime: time.Date(2013, 6, 19, 14, 47, 30, 0, time.UTC), sys: header}
+		if got := file.ResumeTag(info); got != want {
+			t.Errorf("a Last-Modified beside a Date %v ahead of now: ResumeTag = %s, want %s", ahead, got, want)
+		}
+	}
+
+	second := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+	for name, tc := range map[string]struct {
+		mod  time.Time
+		want string
+	}{
+		"a disk's time":                {second.Add(1_234_500), "W/5257-1767323045001234500"},
+		"a disk's time, to the second": {second, ""},
+		"no time":                      {time.Time{}, ""},
+	} {
+		if got := file.ResumeTag(stubInfo{size: 5257, modTime: tc.mod}); got != tc.want {
+			t.Errorf("%s: ResumeTag = %s, want %s", name, got, tc.want)
+		}
+	}
+
+	// The time is GMT in the tag, wherever it was read.
+	there := time.Date(2013, 6, 19, 7, 47, 30, 0, time.FixedZone("PDT", -7*60*60))
+	if got := file.ResumeTag(stubInfo{size: 5257, modTime: there, sys: http.Header{"Date": {date}}}); got != dated {
+		t.Errorf("ResumeTag at %v = %s, want %s", there, got, dated)
+	}
+}
+
+// TestResumeTagTellsVersionsApart by the size as well, since a file can be
+// replaced by one that is given the same time.
+func TestResumeTagTellsVersionsApart(t *testing.T) {
+	t.Parallel()
+
+	seen := map[string]stubInfo{}
+
+	for _, info := range []stubInfo{
+		{size: 5257, modTime: time.Date(2013, 6, 19, 14, 47, 30, 0, time.UTC)},
+		{size: 5258, modTime: time.Date(2013, 6, 19, 14, 47, 30, 0, time.UTC)},
+		{size: 5257, modTime: time.Date(2013, 6, 19, 14, 47, 31, 0, time.UTC)},
+		{size: 5257, modTime: time.Date(2014, 6, 19, 14, 47, 30, 0, time.UTC)},
+	} {
+		info.sys = http.Header{"Date": {"Wed, 01 Jul 2026 00:00:00 GMT"}}
+
+		tag := file.ResumeTag(info)
+		if other, ok := seen[tag]; ok || tag == "" {
+			t.Errorf("ResumeTag of %d bytes at %v = %q, that of %d bytes at %v", info.size, info.modTime, tag, other.size, other.modTime)
+		}
+
+		seen[tag] = info
+	}
+}
+
 // TestETagReadsARealHTTPResponse is the other half: the stub above asserts the
 // logic, this asserts that the HTTP backend actually puts its header where ETag
 // looks for it. A correct function reading a header nobody supplies is worth
@@ -169,7 +332,6 @@ func TestIsStagingNameRecognizesBookkeeping(t *testing.T) {
 	for _, name := range []string{
 		"jpl/de440s.bsp.lock",
 		"jpl/de440s.bsp.part",
-		"jpl/de440s.bsp.resume",
 		"jpl/de440s.bsp.etag",
 		"de440s.bsp.part",
 	} {

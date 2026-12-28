@@ -224,18 +224,21 @@ func TestNewReaderCallsAShortFileCorrupt(t *testing.T) {
 
 // TestNewReaderKeepsARealReadFailureAsOne is the complement: a storage error
 // that is not a short read must not be dressed up as corruption, or it deletes
-// a kernel that is fine.
+// a kernel that is fine. A transfer cut off is one too, which a kernel read over
+// HTTP reports as io.ErrUnexpectedEOF (#1385).
 func TestNewReaderKeepsARealReadFailureAsOne(t *testing.T) {
 	t.Parallel()
 
-	_, err := NewReader(nopCloser{failingReaderAt{}})
+	for _, failure := range []error{errStorageMisbehaved, io.ErrUnexpectedEOF} {
+		_, err := NewReader(nopCloser{failingReaderAt{failure}})
 
-	if errors.Is(err, ErrCorruptSPK) {
-		t.Errorf("err = %v, want it not to claim corruption for a storage failure", err)
-	}
+		if errors.Is(err, ErrCorruptSPK) {
+			t.Errorf("err = %v, want it not to claim corruption for a storage failure", err)
+		}
 
-	if !errors.Is(err, errStorageMisbehaved) {
-		t.Errorf("err = %v, want it to wrap the storage failure", err)
+		if !errors.Is(err, failure) {
+			t.Errorf("err = %v, want it to wrap the storage failure", err)
+		}
 	}
 }
 
@@ -257,9 +260,9 @@ func (b readerAtFunc) ReadAt(p []byte, off int64) (int, error) {
 }
 
 // failingReaderAt is storage that is broken rather than short.
-type failingReaderAt struct{}
+type failingReaderAt struct{ err error }
 
-func (failingReaderAt) ReadAt([]byte, int64) (int, error) { return 0, errStorageMisbehaved }
+func (f failingReaderAt) ReadAt([]byte, int64) (int, error) { return 0, f.err }
 
 type nopCloser struct{ io.ReaderAt }
 

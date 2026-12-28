@@ -266,8 +266,9 @@ func NewReader(f ReadAtCloser) (*Reader, error) {
 		// cached copy is discarded. Any other read failure is the storage
 		// misbehaving and says nothing about the bytes; see
 		// discardIfCorrupt for why the difference decides whether a shared
-		// 32 MB kernel gets deleted.
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		// 32 MB kernel gets deleted. io.ErrUnexpectedEOF is one of those: a
+		// remote.File reports a transfer cut off before the file's end so.
+		if errors.Is(err, io.EOF) {
 			return nil, fmt.Errorf("%w: file shorter than the %d-byte file record", ErrCorruptSPK, RecordSize)
 		}
 

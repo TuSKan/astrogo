@@ -25,8 +25,8 @@ const resumeBody = "0123456789abcdefghijABCDEFGHIJ"
 // writeResumable are all fully generic over any FS, so exercising them
 // against a local one here tests the same policy code an HTTP-backed
 // endpoint takes; the HTTP backend's Range requests are tested in
-// remote/file's httpfs_test.go. A local file's ETag is file.ETag's
-// size-and-mtime validator, so the unchanged()/resume validator-comparison
+// remote/file's httpfs_test.go. A local file's ETag and its file.ResumeTag are
+// made of its size and mtime, so the unchanged()/resume validator-comparison
 // logic gets genuine, non-trivial coverage, not a stub.
 func fakeSource(t *testing.T, id EndpointID, name, content string) FS {
 	t.Helper()
@@ -52,9 +52,9 @@ func fakeSource(t *testing.T, id EndpointID, name, content string) FS {
 }
 
 // seedPartial writes a partial body (and, when validator != "", the
-// "source-etag" Metadata ResumePoint reads back) into cacheKey's ".part"
-// key under NAIFSPK's cache directory, simulating a download that was
-// interrupted partway.
+// "source-etag" Metadata ResumePoint reads back, which names the source too)
+// into cacheKey's ".part" key under NAIFSPK's cache directory, simulating a
+// download that was interrupted partway.
 func seedPartial(t *testing.T, content, validator string) {
 	t.Helper()
 
@@ -75,8 +75,10 @@ func seedPartial(t *testing.T, content, validator string) {
 	}
 
 	if validator != "" {
+		ep, _ := Lookup(NAIFSPK)
+
 		if err := WriteFile(context.Background(), fsys, pKey+file.SourceETagSuffix,
-			strings.NewReader(validator)); err != nil {
+			strings.NewReader(partialTag(ep, name, validator))); err != nil {
 			t.Fatalf("seed partial etag: %v", err)
 		}
 	}
@@ -106,7 +108,7 @@ func TestGetFileResumesFromPartial(t *testing.T) {
 	}
 
 	seededPrefix := strings.Repeat("X", done)
-	seedPartial(t, seededPrefix, file.ETag(info))
+	seedPartial(t, seededPrefix, file.ResumeTag(info))
 
 	fsys, key, err := GetFile(context.Background(), NAIFSPK, "kernel.bsp")
 	if err != nil {
@@ -210,7 +212,7 @@ func TestGetFileResumeShowsThePolicyTheFullSize(t *testing.T) {
 
 		return nil
 	})
-	seedPartial(t, resumeBody[:done], file.ETag(info))
+	seedPartial(t, resumeBody[:done], file.ResumeTag(info))
 
 	_, _, err = GetFile(context.Background(), NAIFSPK, "kernel.bsp")
 	if !errors.Is(err, ErrDownloadDenied) {

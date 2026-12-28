@@ -1,12 +1,16 @@
 package remote
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"strings"
 	"time"
 
 	"github.com/TuSKan/astrogo/internal/printable"
@@ -24,6 +28,11 @@ type readConfig struct {
 
 	// noFallback is [WithoutCacheFallback].
 	noFallback bool
+
+	// fromStart leaves the partial of an earlier download unused. It is no
+	// caller's to set: it is for the attempt that has to give a copy nothing
+	// here had a part in.
+	fromStart bool
 }
 
 // ReadOption customizes a single GetFile call.
@@ -43,7 +52,9 @@ func WithCacheName(key string) ReadOption {
 // The source version f refused is not downloaded again by this client while
 // the source still serves it: GetFile fails with [ErrRejectedSource] after
 // asking the source only for its metadata. See [WithRead] for why the record
-// lasts as long as the client and no longer.
+// lasts as long as the client and no longer. A download that went on from what
+// an earlier one had left is first made once more from its start, since what
+// was left may be what f refuses.
 func WithValidate(f func(io.Reader) error) ReadOption {
 	return func(c *readConfig) { c.validate = f }
 }
@@ -60,7 +71,8 @@ func WithValidate(f func(io.Reader) error) ReadOption {
 //   - A copy that was already cached may have been damaged where it sits, or
 //     left by something other than GetFile. It is removed and fetched once
 //     more in the same call, so a corrupt cache heals without the caller
-//     noticing.
+//     noticing. So is a copy of which only the rest was downloaded, after an
+//     earlier download was cut off.
 //   - A copy this call downloaded is what the source serves. It is removed,
 //     and its source version (the ETag its source reported) is recorded:
 //     until the source serves a different version, GetFile fails with
@@ -104,8 +116,9 @@ func WithoutCacheFallback() ReadOption {
 }
 
 // WithProgress registers a callback invoked as a download progresses, with
-// the bytes transferred so far and the total (0 if unknown). Never called
-// for a cache hit.
+// the bytes of the file there so far and the total (0 if unknown). A download
+// that goes on from what an earlier one had left counts from there. Never
+// called for a cache hit.
 func WithProgress(f func(downloaded, total int64)) ReadOption {
 	return func(c *readConfig) { c.progress = f }
 }
@@ -127,6 +140,15 @@ func WithProgress(f func(downloaded, total int64)) ReadOption {
 // gives no answer within the endpoint's download timeout, or answers with an
 // error. The source is asked once, under that timeout. [WithoutCacheFallback]
 // turns these fallbacks off.
+//
+// A download that is cut off keeps what arrived, and the next call asks only
+// for the rest, when the source proves that it still serves the same bytes;
+// [file.ResumeTag] says what proves it.
+//
+// A file that changes while it is downloaded fails the call, or has it start
+// over, when the source shows the change by its ETag, its Last-Modified or its
+// size. A source that gives none of them, or the same ones for two versions,
+// cannot be held to one: [WithValidate] can check what is in the copy.
 func GetFile(ctx context.Context, id EndpointID, name string, opts ...ReadOption) (fsys FS, key string, err error) {
 	return Default().GetFile(ctx, id, name, opts...)
 }
@@ -149,17 +171,22 @@ func (c *Client) GetFile(ctx context.Context, id EndpointID, name string, opts .
 	return c.readCopy(ctx, id, name, cfg, fsys, key, got)
 }
 
-// fetched describes the download one getFile call made: none, or one of the
-// source version named by sourceETag.
+// fetched describes what one getFile call downloaded.
 type fetched struct {
-	ok         bool
+	// whole is that it downloaded all of the copy it returns. It did not when
+	// the copy was cached, nor when it went on from the partial of a download
+	// that was cut off: either may have been damaged where it sat, so what is
+	// wrong with the copy is not known to be wrong with the source.
+	whole bool
+	// sourceETag is the source's version, of a copy at least part of which was
+	// downloaded.
 	sourceETag string
 }
 
 // readCopy hands the copy getFile returned to cfg.read, and deals with one that
-// read refuses as [WithRead] documents: a copy that was already cached is
-// removed and fetched once more, and a copy just downloaded is removed and its
-// source version rejected.
+// read refuses as [WithRead] documents: a copy that was already cached, in whole
+// or in part, is removed and fetched once more, and a copy just downloaded is
+// removed and its source version rejected.
 func (c *Client) readCopy(ctx context.Context, id EndpointID, name string, cfg readConfig,
 	fsys FS, key string, got fetched,
 ) (FS, string, error) {
@@ -179,9 +206,12 @@ func (c *Client) readCopy(ctx context.Context, id EndpointID, name string, cfg r
 
 		// A copy this call downloaded is what the source serves, and one
 		// fetched to heal has had its chance: there is nothing fresher.
-		if got.ok || healing {
+		if got.whole || healing {
 			return nil, "", readErr
 		}
+
+		// Not from a partial either, which was here as the refused copy was.
+		cfg.fromStart = true
 
 		var err error
 		if fsys, key, got, err = c.getFile(ctx, id, name, cfg); err != nil {
@@ -194,7 +224,7 @@ func (c *Client) readCopy(ctx context.Context, id EndpointID, name string, cfg r
 // it, first rejecting its source version when this call is the one that
 // downloaded it.
 func (c *Client) discard(ctx context.Context, fsys FS, key string, got fetched, readErr error) error {
-	if got.ok {
+	if got.whole {
 		c.reject(key, got.sourceETag, readErr)
 	}
 
@@ -203,10 +233,9 @@ func (c *Client) discard(ctx context.Context, fsys FS, key string, got fetched, 
 		return err
 	}
 
-	// Only a Mutable endpoint's copy has one. Its failure is ignored, as
-	// file.discardStaging ignores a staging leftover's: alone, the sidecar is
-	// inert, since unchanged() reads it only beside a cached object, and the
-	// next copy fetched overwrites it.
+	// Only a Mutable endpoint's copy has one. Its failure is ignored: alone,
+	// the sidecar is inert, since unchanged() reads it only beside a cached
+	// object, and the next copy fetched overwrites it.
 	_ = file.Remove(ctx, fsys, key+file.SourceETagSuffix)
 
 	return nil
@@ -289,7 +318,7 @@ func (c *Client) getFile(ctx context.Context, id EndpointID, name string, cfg re
 	// the caller's side. And before the lock, which another process can hold
 	// for as long as its download takes, or a crashed one until the lock goes
 	// stale after half an hour, all of it to be refused at the end (#424).
-	// fetchInto checks again, on the size the source reports.
+	// transfer asks again, about the size the source reports.
 	if err := c.CheckDownload(id, name, ep.ApproxSize); err != nil {
 		if !cfg.noFallback {
 			if exists, existsErr := file.Exists(ctx, cacheFS, cacheKey); existsErr == nil && exists {
@@ -377,7 +406,7 @@ func (c *Client) getFile(ctx context.Context, id EndpointID, name string, cfg re
 		return cacheFS, cacheKey, fetched{}, nil
 	}
 
-	sourceETag, err := c.fetchInto(ctx, id, ep, srcFS, cacheFS, name, cacheKey, timeout, cfg)
+	got, err = c.fetchInto(ctx, id, ep, srcFS, cacheFS, name, cacheKey, timeout, cfg)
 	c.heardFile(ctx, host, err)
 
 	if err != nil {
@@ -402,7 +431,7 @@ func (c *Client) getFile(ctx context.Context, id EndpointID, name string, cfg re
 		return nil, "", fetched{}, fmt.Errorf("remote: fetch from %s: %w", id, err)
 	}
 
-	return cacheFS, cacheKey, fetched{ok: true, sourceETag: sourceETag}, nil
+	return cacheFS, cacheKey, got, nil
 }
 
 // openSourceError is err, from opening the filesystem at ep's URL, naming the
@@ -504,26 +533,28 @@ func unchanged(ctx context.Context, srcFS, cacheFS FS, name, cacheKey string) (b
 	}
 
 	if recorded, current := file.RecordedETag(ctx, cacheFS, cacheKey), file.ETag(got); recorded != "" && current != "" {
-		return recorded == current, nil
+		return sameVersion(recorded, current), nil
 	}
 
 	return want.Size() > 0 && want.Size() == got.Size(), nil
 }
 
-// fetchInto performs the transfer from srcFS/name into cacheFS/cacheKey. It
-// owns all policy — the download policy, timeout, progress, resume,
-// validation — for every
-// backend uniformly; a filesystem only moves bytes. It returns the source
-// version it fetched, the ETag the source reported for it.
+// sameVersion compares two of a source's [file.ETag] as weak ones, which is what
+// HTTP asks of a cache's check. The one on record came with the file and the
+// current one with its metadata, and a server can write W/"x" in one and "x" in
+// the other.
+func sameVersion(a, b string) bool {
+	return strings.TrimPrefix(a, `W/"`) == strings.TrimPrefix(b, `W/"`)
+}
+
+// fetchInto downloads srcFS/name into cacheFS/cacheKey. It owns all policy —
+// the download policy, timeout, progress, resume, validation — for every backend
+// uniformly; a filesystem only moves bytes. Its caller has asked the download
+// policy about the endpoint's registered size, and transfer asks it about the size
+// the source reports.
 func (c *Client) fetchInto(ctx context.Context, id EndpointID, ep Endpoint, srcFS, cacheFS FS,
 	name, cacheKey string, timeout time.Duration, cfg readConfig,
-) (sourceETag string, err error) {
-	// The policy is asked twice: once on the registered estimate before any
-	// request, and again below on the size the source actually reports.
-	if err := c.CheckDownload(id, name, ep.ApproxSize); err != nil {
-		return "", err
-	}
-
+) (fetched, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -533,28 +564,68 @@ func (c *Client) fetchInto(ctx context.Context, id EndpointID, ep Endpoint, srcF
 	// here — before any byte moves — rather than at ctrl-C.
 	bound, err := file.RequireContext(ctx, srcFS)
 	if err != nil {
-		return "", fmt.Errorf("%w: %s: %w", ErrDownloadFailed, name, err)
+		return fetched{}, fmt.Errorf("%w: %s: %w", ErrDownloadFailed, name, err)
 	}
 
-	info, err := fs.Stat(bound, name)
+	got, err := c.transfer(ctx, id, ep, bound, cacheFS, name, cacheKey, cfg)
+
+	// All that failed is the partial, so the file is fetched from its start,
+	// which is what would have happened without one.
+	if errors.Is(err, errPartialUnusable) {
+		cfg.fromStart = true
+		got, err = c.transfer(ctx, id, ep, bound, cacheFS, name, cacheKey, cfg)
+	}
+
+	return got, err
+}
+
+// errPartialUnusable is a download that went on from the partial of an earlier
+// one, which turned out not to fit the source.
+var errPartialUnusable = errors.New("remote: the partial download does not fit the source")
+
+// errSourceChanged is a source that was written to while it was copied.
+var errSourceChanged = errors.New("remote: the source changed while it was copied")
+
+// errWrongLength is a complete download that is not as long as the source said
+// the file is.
+var errWrongLength = errors.New("remote: the download is not as long as the file")
+
+// transfer is one attempt of [Client.fetchInto]'s, from src, which is bound to
+// ctx.
+func (c *Client) transfer(ctx context.Context, id EndpointID, ep Endpoint, src, cacheFS FS,
+	name, cacheKey string, cfg readConfig,
+) (fetched, error) {
+	// Opened first, and everything about the file asked of the open one, so that
+	// the version on record is the one whose bytes are read.
+	f, err := src.Open(name)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrDownloadFailed, err)
+		return fetched{}, fmt.Errorf("%w: %w", ErrDownloadFailed, err)
 	}
 
-	sourceETag = file.ETag(info)
+	defer func() { _ = f.Close() }()
 
-	// The same bytes would fail the same way, so the body is not fetched.
-	if r, rejected := c.rejection(cacheKey, sourceETag); rejected {
-		return "", fmt.Errorf("%w: %s, at source version %s, failed: %s", ErrRejectedSource, name, sourceETag, r.cause)
+	info, err := f.Stat()
+	if err != nil {
+		return fetched{}, fmt.Errorf("%w: %w", ErrDownloadFailed, err)
+	}
+
+	// What a copy of this version is on record as, and what a part of it is.
+	sourceETag, tag := file.ETag(info), partialTag(ep, name, file.ResumeTag(info))
+
+	if err := c.notRejected(name, cacheKey, sourceETag); err != nil {
+		return fetched{}, err
 	}
 
 	if err := c.CheckDownload(id, name, info.Size()); err != nil {
-		return "", err
+		return fetched{}, err
 	}
 
-	offset, err := file.ResumePoint(ctx, cacheFS, cacheKey, sourceETag)
-	if err != nil {
-		return "", fmt.Errorf("%w: %s: %w", ErrDownloadFailed, name, err)
+	var offset int64
+
+	if !cfg.fromStart {
+		if offset, err = file.ResumePoint(ctx, cacheFS, cacheKey, tag); err != nil {
+			return fetched{}, fmt.Errorf("%w: %s: %w", ErrDownloadFailed, name, err)
+		}
 	}
 
 	// At Warn, which the default logger shows: a download is a choice the
@@ -563,34 +634,58 @@ func (c *Client) fetchInto(ctx context.Context, id EndpointID, ep Endpoint, srcF
 	logging.WarnContext(ctx, "downloading", "endpoint", id, "cache_key", cacheKey,
 		"size", sizeLabel(info.Size()), "bytes", info.Size())
 
-	f, err := bound.Open(name)
-	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrDownloadFailed, err)
-	}
-
-	defer func() { _ = f.Close() }()
-
 	// Resuming means starting the body where the partial stopped. Seek rather
 	// than a range parameter: every backend here returns a File, the HTTP one
 	// turns a seek into a ranged GET, and the local one into a plain lseek
-	// rather than a second open.
+	// rather than a second open. A source that cannot is read from its start.
 	if offset > 0 {
-		seeker, ok := f.(io.Seeker)
-		if !ok {
-			return "", fmt.Errorf("%w: %s: cannot resume, source is not seekable", ErrDownloadFailed, name)
-		}
-
-		if _, err := seeker.Seek(offset, io.SeekStart); err != nil {
-			return "", fmt.Errorf("%w: %s: %w", ErrDownloadFailed, name, err)
+		if seeker, ok := f.(io.Seeker); !ok {
+			offset = 0
+		} else if _, err := seeker.Seek(offset, io.SeekStart); err != nil {
+			return fetched{}, fmt.Errorf("%w: %s: %w", ErrDownloadFailed, name, err)
 		}
 	}
 
-	var body io.Reader = f
+	// Which version this is, its first bytes say. The metadata came before them,
+	// and a source can change in between, or describe a file otherwise than it
+	// serves it.
+	body, empty := begin(f)
+
+	served, err := f.Stat()
+	if err != nil {
+		return fetched{}, fmt.Errorf("%w: %w", ErrDownloadFailed, err)
+	}
+
+	servedTag := partialTag(ep, name, file.ResumeTag(served))
+	if offset > 0 && (servedTag != tag || empty && served.Size() != offset) {
+		return fetched{}, fmt.Errorf("%w: %s", errPartialUnusable, name)
+	}
+
+	// A source whose metadata always has another ETag than its file has a Mutable
+	// one fetched by every call: for all it says, the copy is out of date.
+	if now := versionOnRecord(info, served); now != sourceETag {
+		sourceETag = now
+
+		if err := c.notRejected(name, cacheKey, sourceETag); err != nil {
+			return fetched{}, err
+		}
+	}
+
+	if served.Size() != info.Size() {
+		if err := c.CheckDownload(id, name, served.Size()); err != nil {
+			return fetched{}, err
+		}
+	}
+
+	info, tag = served, servedTag
+
 	if cfg.progress != nil {
-		body = &progressReader{r: f, total: info.Size(), read: offset, onProgress: cfg.progress}
+		body = &progressReader{r: body, total: info.Size(), read: offset, onProgress: cfg.progress}
 	}
 
-	// What the staged download must pass before it is promoted over cacheKey.
+	// What the staged download must pass before it is promoted over cacheKey,
+	// besides having the length the source gave.
+	//
 	// The validator, always. And the caller's reader when a copy is cached
 	// already: promoted first and read after, a download the reader refused had
 	// replaced that copy by the time it was refused, and removing it left
@@ -613,36 +708,53 @@ func (c *Client) fetchInto(ctx context.Context, id EndpointID, ep Endpoint, srcF
 
 	// Only a check's own refusal rejects the version. A transfer or a write
 	// that failed says nothing about what the source serves.
-	var (
-		check   func(fs.FS, string) error
-		refused error
-	)
+	var refused error
 
-	if len(checks) > 0 {
-		check = func(fsys fs.FS, key string) error {
-			for _, c := range checks {
-				if refused = c(fsys, key); refused != nil {
-					return refused
-				}
-			}
-
-			return nil
+	check := func(fsys fs.FS, key string) error {
+		// The file is open still, and its size may have been said since.
+		now, err := f.Stat()
+		if err != nil {
+			return fmt.Errorf("stat the source: %w", err)
 		}
+
+		if !now.ModTime().Equal(info.ModTime()) {
+			return errSourceChanged
+		}
+
+		if err := asLongAs(fsys, key, now.Size()); err != nil {
+			return err
+		}
+
+		for _, c := range checks {
+			if refused = c(fsys, key); refused != nil {
+				return refused
+			}
+		}
+
+		return nil
 	}
 
-	if err := file.StageAndPromote(ctx, cacheFS, cacheKey, body, offset, sourceETag, check); err != nil {
+	if err := file.StageAndPromote(ctx, cacheFS, cacheKey, body, offset, tag, check); err != nil {
+		if offset > 0 {
+			if left, leftErr := file.Exists(ctx, cacheFS, file.PartialKey(cacheKey)); leftErr == nil && !left {
+				return fetched{}, fmt.Errorf("%w: %w", errPartialUnusable, err)
+			}
+		}
+
 		// A check that refused the copy is not a failed download: the error is
 		// the check's own.
 		if refused != nil {
-			if ctx.Err() == nil {
+			if offset == 0 && ctx.Err() == nil {
 				c.reject(cacheKey, sourceETag, refused)
 			}
 
-			return "", namingFile(name, cfg, err)
+			return fetched{}, namingFile(name, cfg, err)
 		}
 
-		return "", fmt.Errorf("%w: %w", ErrDownloadFailed, namingFile(name, cfg, err))
+		return fetched{}, fmt.Errorf("%w: %w", ErrDownloadFailed, namingFile(name, cfg, err))
 	}
+
+	got := fetched{whole: offset == 0, sourceETag: sourceETag}
 
 	// A version GetFile could fetch is not one it rejected: rejection stops
 	// the fetch above. Whatever was rejected under this key is gone upstream.
@@ -653,14 +765,106 @@ func (c *Client) fetchInto(ctx context.Context, id EndpointID, ep Endpoint, srcF
 	// multi-gigabyte case and the one a user is most likely to go looking at in
 	// their cache directory, gets the object and nothing beside it.
 	if !ep.Mutable {
-		return sourceETag, nil
+		return got, nil
 	}
 
 	if err := file.WriteETag(ctx, cacheFS, cacheKey, sourceETag); err != nil {
-		return "", fmt.Errorf("%w: %w", ErrDownloadFailed, namingFile(name, cfg, err))
+		return fetched{}, fmt.Errorf("%w: %w", ErrDownloadFailed, namingFile(name, cfg, err))
 	}
 
-	return sourceETag, nil
+	return got, nil
+}
+
+// partialTag is what a partial download of ep's file name is kept under: tag, its
+// [file.ResumeTag], and the source it came from. That tag compares versions of
+// one file, while [SetURL] can point ep at another, and [WithCacheName] can have
+// two under one cache key. The source is there as a hash, since a URL can hold a
+// credential. No tag stays none.
+func partialTag(ep Endpoint, name, tag string) string {
+	if tag == "" {
+		return ""
+	}
+
+	source := sha256.Sum256([]byte(ep.URL + "\x00" + name))
+
+	return tag + " of " + hex.EncodeToString(source[:])
+}
+
+// versionOnRecord is the [file.ETag] to keep beside a copy of the file that was
+// served, for the next call to compare with that of the source's metadata, which
+// found is. Metadata without an ETag gives one made of the size and the time, and
+// the file's own ETag would never match it.
+func versionOnRecord(found, served fs.FileInfo) string {
+	if made := file.ETag(untagged{served}); made != "" && file.ETag(found) == file.ETag(untagged{found}) {
+		return made
+	}
+
+	return file.ETag(served)
+}
+
+// untagged is an object without the headers it came with.
+type untagged struct{ fs.FileInfo }
+
+func (untagged) Sys() any { return nil }
+
+// notRejected refuses the source version sourceETag of name when this client
+// has refused it before: the same bytes would fail the same way, so they are
+// not fetched.
+func (c *Client) notRejected(name, cacheKey, sourceETag string) error {
+	r, rejected := c.rejection(cacheKey, sourceETag)
+	if !rejected {
+		return nil
+	}
+
+	return fmt.Errorf("%w: %s, at source version %s, failed: %s", ErrRejectedSource, name, sourceETag, r.cause)
+}
+
+// begin reads the first bytes of r, which is when a source is asked for them,
+// and returns all of r, its error included, and whether it ends there.
+func begin(r io.Reader) (body io.Reader, empty bool) {
+	var (
+		first = make([]byte, 32<<10)
+		n     int
+		err   error
+	)
+
+	for n == 0 && err == nil {
+		n, err = r.Read(first)
+	}
+
+	switch err {
+	case nil:
+		return io.MultiReader(bytes.NewReader(first[:n]), r), false
+	case io.EOF:
+		return bytes.NewReader(first[:n]), n == 0
+	default:
+		return io.MultiReader(bytes.NewReader(first[:n]), failedReader{err}), false
+	}
+}
+
+// failedReader is a source that failed: it is not to be asked again, which has an
+// HTTP one go on with whatever it serves by then.
+type failedReader struct{ err error }
+
+func (r failedReader) Read([]byte) (int, error) { return 0, r.err }
+
+// asLongAs refuses the object at key unless it holds size bytes. A size of zero
+// refuses nothing: a source that does not say how long the file is reports it.
+func asLongAs(fsys fs.FS, key string, size int64) error {
+	if size == 0 {
+		return nil
+	}
+
+	info, err := fs.Stat(fsys, key)
+	if err != nil {
+		return fmt.Errorf("stat staging %s: %w", key, err)
+	}
+
+	if info.Size() != size {
+		return fmt.Errorf("%w: %d bytes of %d", errWrongLength, info.Size(), size)
+	}
+
+	return nil
 }
 
 // namingFile is err, from storing the download of name, saying which file it

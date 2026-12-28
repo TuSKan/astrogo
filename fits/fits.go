@@ -68,6 +68,10 @@ func Open(path string) (_ *File, err error) {
 
 // Read processes a FITS file, decoding table extensions and skipping image
 // payloads.
+//
+// The file ends where r does. An r that fails is an error, also when it fails
+// between two HDUs with one that matches [io.ErrUnexpectedEOF], as a transfer
+// that was cut off and a truncated gzip stream do.
 func Read(r io.Reader) (*File, error) {
 	br := NewBlockReader(r)
 
@@ -81,10 +85,8 @@ func Read(r io.Reader) (*File, error) {
 	for {
 		header, err := ReadHeader(br)
 		if err != nil {
-			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-				if len(f.HDUs) > 0 {
-					break // Successfully finished reading file
-				}
+			if len(f.HDUs) > 0 && endOfFile(err) {
+				break // Successfully finished reading file
 			}
 
 			return nil, err
@@ -186,7 +188,7 @@ func ReadAt(r io.ReaderAt, size int64) (*File, error) {
 		header, err := ReadHeader(NewBlockReader(sr))
 		if err != nil {
 			// As for Read: what follows the last HDU is not one.
-			if (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) && len(f.HDUs) > 0 {
+			if len(f.HDUs) > 0 && endOfFile(err) {
 				break
 			}
 
@@ -221,6 +223,16 @@ func ReadAt(r io.ReaderAt, size int64) (*File, error) {
 	}
 
 	return f, nil
+}
+
+// errShortBlock is a file that ends within a block.
+var errShortBlock = fmt.Errorf("the file ends within a block: %w", io.ErrUnexpectedEOF)
+
+// endOfFile reports whether err, from the header after an HDU, says that there
+// is no other: the file ends there, or a few bytes on. A stream that broke off
+// has not ended, though its error can match io.ErrUnexpectedEOF as well.
+func endOfFile(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, errShortBlock)
 }
 
 // readHDUAt returns the HDU header describes, whose data is the size bytes of
@@ -553,15 +565,27 @@ func (b *BlockReader) Read(p []byte) (int, error) {
 	return n, err //nolint:wrapcheck // io.EOF must pass through unwrapped
 }
 
-// ReadBlock fills the provided buffer with exactly 2880 bytes.
+// ReadBlock fills the provided buffer with exactly 2880 bytes. The error matches
+// [io.EOF] where the stream ends, [io.ErrUnexpectedEOF] where it ends within a
+// block, and the stream's own error where that fails.
 func (b *BlockReader) ReadBlock(buf []byte) error {
 	if len(buf) != BlockSize {
 		return ErrInvalidBlock
 	}
 
-	_, err := io.ReadFull(b.r, buf)
-	if err != nil {
-		return fmt.Errorf("fits: read block: %w", err)
+	// Not io.ReadFull, which makes the end within a block the same error that a
+	// stream gives of its own when it was cut off.
+	for n := 0; n < BlockSize; {
+		m, err := b.r.Read(buf[n:])
+		n += m
+
+		switch {
+		case err == nil, n == BlockSize:
+		case n > 0 && errors.Is(err, io.EOF):
+			return fmt.Errorf("fits: read block: %w", errShortBlock)
+		default:
+			return fmt.Errorf("fits: read block: %w", err)
+		}
 	}
 
 	return nil

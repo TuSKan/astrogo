@@ -15,9 +15,10 @@ import (
 	"github.com/TuSKan/astrogo/internal/testutil"
 )
 
-// mirrorClient is a client whose SIMBAD endpoint is primary, with mirrors,
-// and a timeout short enough to wait out in a test. It sets them in the
-// client's own registry, since SetURL clears an endpoint's mirrors.
+// mirrorClient is a client whose SIMBAD endpoint is primary, with mirrors. It
+// sets them in the client's own registry, since SetURL clears an endpoint's
+// mirrors. It keeps the endpoint's own timeout, which a host that answers never
+// meets however busy the machine is; a test with a silent one takes [impatient].
 func mirrorClient(t *testing.T, primary string, mirrors ...string) *Client {
 	t.Helper()
 
@@ -29,7 +30,14 @@ func mirrorClient(t *testing.T, primary string, mirrors ...string) *Client {
 	c.endpoints[SIMBAD] = ep
 	c.mu.Unlock()
 
-	c.SetAPIOptions(WithTimeout(300 * time.Millisecond))
+	return c
+}
+
+// impatient gives c a timeout short enough to wait out in a test, for one with a
+// silent host. The hosts that answer have to within it as well, so it is no
+// shorter than a busy machine needs.
+func impatient(c *Client) *Client {
+	c.SetAPIOptions(WithTimeout(time.Second))
 
 	return c
 }
@@ -86,7 +94,7 @@ func TestASilentPrimaryIsAnsweredByItsMirror(t *testing.T) {
 			silentMirror, _ := silentHost(t)
 			mirror, mirrorAsked := answeringHost(t, http.StatusOK, `{"Answer":"mirror"}`)
 
-			c := mirrorClient(t, primary, silentMirror, mirror)
+			c := impatient(mirrorClient(t, primary, silentMirror, mirror))
 
 			for i := range 2 {
 				got, err := m.call(c)
@@ -171,6 +179,36 @@ func TestAPrimaryNotServingIsAnsweredByItsMirror(t *testing.T) {
 	}
 }
 
+// TestAPrimaryWhoseRedirectsLeadNowhereIsAnsweredByItsMirror: a primary that
+// redirects to itself, or to no place at all, serves the API no more than one
+// that answers with a 404 page (#1385).
+func TestAPrimaryWhoseRedirectsLeadNowhereIsAnsweredByItsMirror(t *testing.T) {
+	t.Parallel()
+
+	for name, location := range map[string]string{"to itself": "/sync", "to no place": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if location != "" {
+					w.Header().Set("Location", location)
+				}
+
+				w.WriteHeader(http.StatusFound)
+			}))
+			t.Cleanup(primary.Close)
+
+			mirror, mirrorAsked := answeringHost(t, http.StatusOK, "mirror")
+
+			got, err := read(mirrorClient(t, primary.URL+"/sync", mirror).
+				PostForm(t.Context(), SIMBAD, "", url.Values{"QUERY": {"SELECT 1"}}))
+			if err != nil || got != "mirror" || mirrorAsked.Load() != 1 {
+				t.Errorf("PostForm = %q, %v, with the mirror asked %d times; want its one answer", got, err, mirrorAsked.Load())
+			}
+		})
+	}
+}
+
 // TestAPrimaryTurningTheClientAwayIsNotWaitedOut: a primary answering 429
 // with a Retry-After longer than the call's budget is not asked again, since
 // the wait would outlast the call, and its mirror answers at once rather than
@@ -212,7 +250,7 @@ func TestWhenNoHostAnswersEachIsNamed(t *testing.T) {
 	primary, _ := silentHost(t)
 	mirror, mirrorAccepted := silentHost(t)
 
-	_, err := read(mirrorClient(t, primary, mirror).Get(t.Context(), SIMBAD, "", nil))
+	_, err := read(impatient(mirrorClient(t, primary, mirror)).Get(t.Context(), SIMBAD, "", nil))
 	if !errors.Is(err, ErrUnreachable) {
 		t.Fatalf("Get with every host silent = %v, want ErrUnreachable", err)
 	}
@@ -251,7 +289,7 @@ func TestAMirrorsSilenceIsNoVerdictOnTheRequest(t *testing.T) {
 	primary, _ := answeringHost(t, http.StatusNotFound, "This page is currently unavailable")
 	mirror, _ := silentHost(t)
 
-	c := mirrorClient(t, primary, mirror)
+	c := impatient(mirrorClient(t, primary, mirror))
 
 	for i := range 2 {
 		_, err := read(c.Get(t.Context(), SIMBAD, "", nil))
@@ -292,7 +330,7 @@ func TestAMirrorsRefusalKeepsWhatTheOthersSaid(t *testing.T) {
 	refusing, _ := answeringHost(t, http.StatusBadRequest, "Unknown table")
 	last, lastAsked := answeringHost(t, http.StatusOK, "mirror")
 
-	_, err := read(mirrorClient(t, busy, silent, refusing, last).Get(t.Context(), SIMBAD, "", nil))
+	_, err := read(impatient(mirrorClient(t, busy, silent, refusing, last)).Get(t.Context(), SIMBAD, "", nil))
 
 	var status *HTTPError
 	if !errors.As(err, &status) || status.StatusCode != http.StatusBadRequest {
@@ -373,7 +411,7 @@ func TestAMirrorIsNotSentTheToken(t *testing.T) {
 	t.Cleanup(mirror.Close)
 
 	c := mirrorClient(t, primary.URL+"/sync", mirror.URL+"/sync")
-	c.SetAPIOptions(WithTimeout(time.Second), WithAuthToken("Token", "s3cret"))
+	c.SetAPIOptions(WithAuthToken("Token", "s3cret"))
 
 	for name, call := range map[string]func() error{
 		"Get":      func() error { _, err := read(c.Get(t.Context(), SIMBAD, "", nil)); return err },

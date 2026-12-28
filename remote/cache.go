@@ -32,7 +32,8 @@ type CachedObject struct {
 
 	// Partial reports that only what a download leaves on the way is cached
 	// under Key: the partial body of one that was interrupted, which the next
-	// GetFile resumes, or of one still running. There is no complete object.
+	// GetFile resumes if the source still serves the same file, or of one still
+	// running. There is no complete object.
 	Partial bool
 }
 
