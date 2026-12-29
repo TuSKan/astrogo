@@ -219,7 +219,7 @@ func Get(ctx context.Context, id EndpointID, path string, query url.Values) (io.
 func (c *Client) Get(ctx context.Context, id EndpointID, path string, query url.Values) (io.ReadCloser, error) {
 	var body io.ReadCloser
 
-	err := c.call(ctx, id, func(inner *api.Client, base string) (err error) {
+	err := c.call(ctx, id, nil, func(inner *api.Client, base string) (err error) {
 		body, err = inner.Get(ctx, base, path, query)
 
 		return err //nolint:wrapcheck // remote/api is remote's own transport, and call passes this through heard
@@ -235,18 +235,28 @@ func (c *Client) Get(ctx context.Context, id EndpointID, path string, query url.
 // or a 429 or a 5xx once the retries are spent; any other answer ends the
 // search. The error of a request that a host was asked for is a [hostsError].
 //
+// needs is what the request reads, where its caller says so. A mirror that has
+// only a part of the API is passed over unless that part holds all of it: the
+// refusal such a host gives says nothing about the request.
+//
 // A mirror is asked with no Authorization header, so a token never reaches a
 // host it was not issued for. A host remembered as unreachable is passed over
 // without being asked, so after one silent request to SIMBAD's primary the
 // next goes straight to a mirror (#1214).
-func (c *Client) call(ctx context.Context, id EndpointID, do func(inner *api.Client, base string) error) error {
+func (c *Client) call(ctx context.Context, id EndpointID, needs []string, do func(inner *api.Client, base string) error) error {
 	t, base, err := c.transportFor(id)
 	if err != nil {
 		return err
 	}
 
 	ep, _ := c.Lookup(id)
-	bases := append([]string{base}, ep.Mirrors...)
+	bases := []string{base}
+
+	for _, m := range ep.Mirrors {
+		if m.has(needs) {
+			bases = append(bases, m.URL)
+		}
+	}
 
 	var failed []error
 
@@ -336,23 +346,32 @@ func GetJSON(ctx context.Context, id EndpointID, path string, query url.Values, 
 
 // GetJSON issues a GET against endpoint id and decodes the response into out.
 func (c *Client) GetJSON(ctx context.Context, id EndpointID, path string, query url.Values, out any) error {
-	return c.call(ctx, id, func(inner *api.Client, base string) error {
+	return c.call(ctx, id, nil, func(inner *api.Client, base string) error {
 		return inner.GetJSON(ctx, base, path, query, out)
 	})
 }
 
 // PostForm posts form to endpoint id and returns the response body, which the
 // caller closes.
-func PostForm(ctx context.Context, id EndpointID, path string, form url.Values) (io.ReadCloser, error) {
-	return Default().PostForm(ctx, id, path, form)
+//
+// needs names everything the request reads, in the words of [Mirror.Serves],
+// such as "gaiadr4" for a query of Gaia DR4's tables. It is not sent, and it
+// changes nothing while the endpoint's own host answers. When that host is not
+// serving, it decides which mirrors may be asked: one that has only a part of
+// the API is asked only if needs is given and the mirror lists all of it.
+// Without needs such a mirror is passed over, so the request has one host fewer
+// to fall back on, and its error does not mention that host.
+func PostForm(ctx context.Context, id EndpointID, path string, form url.Values, needs ...string) (io.ReadCloser, error) {
+	return Default().PostForm(ctx, id, path, form, needs...)
 }
 
 // PostForm posts form to endpoint id and returns the response body, which the
-// caller closes.
-func (c *Client) PostForm(ctx context.Context, id EndpointID, path string, form url.Values) (io.ReadCloser, error) {
+// caller closes. needs names what the request reads; see the package-level
+// [PostForm].
+func (c *Client) PostForm(ctx context.Context, id EndpointID, path string, form url.Values, needs ...string) (io.ReadCloser, error) {
 	var body io.ReadCloser
 
-	err := c.call(ctx, id, func(inner *api.Client, base string) (err error) {
+	err := c.call(ctx, id, needs, func(inner *api.Client, base string) (err error) {
 		body, err = inner.PostForm(ctx, base, path, form)
 
 		return err //nolint:wrapcheck // remote/api is remote's own transport, and call passes this through heard
@@ -372,7 +391,7 @@ func PostJSON(ctx context.Context, id EndpointID, path string, payload any) (io.
 func (c *Client) PostJSON(ctx context.Context, id EndpointID, path string, payload any) (io.ReadCloser, error) {
 	var body io.ReadCloser
 
-	err := c.call(ctx, id, func(inner *api.Client, base string) (err error) {
+	err := c.call(ctx, id, nil, func(inner *api.Client, base string) (err error) {
 		body, err = inner.PostJSON(ctx, base, path, payload)
 
 		return err //nolint:wrapcheck // remote/api is remote's own transport, and call passes this through heard

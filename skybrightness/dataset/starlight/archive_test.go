@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TuSKan/astrogo/internal/remotetest"
 	"github.com/TuSKan/astrogo/internal/testutil"
 	"github.com/TuSKan/astrogo/remote"
 )
@@ -61,6 +62,8 @@ func requireArchive(t *testing.T, id remote.EndpointID) func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 
-		return testutil.TAPControl(ctx, raw, "gaiadr3.gaia_source", "source_id", ep.Mirrors...)()
+		// This package's queries do not say what they need, so remote asks only
+		// the mirrors that have everything.
+		return testutil.TAPControl(ctx, raw, "gaiadr3.gaia_source", "source_id", remotetest.MirrorURLs(ep)...)()
 	}
 }

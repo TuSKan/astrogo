@@ -321,8 +321,8 @@ func fetchGaiaBrightPage(ctx context.Context, client *remote.Client, lo, hi floa
 		strconv.FormatFloat(lo, 'f', -1, 64), strconv.FormatFloat(hi, 'f', -1, 64))
 
 	// "votable", the one name ESA and its mirrors all accept, each answering
-	// in a serialization of its own (ESA BINARY2, Gaia@AIP TABLEDATA, ARI
-	// BINARY) that the VOTable reader decodes, QUERY_STATUS included.
+	// in a serialization of its own (ESA BINARY2, Gaia@AIP TABLEDATA) that the
+	// VOTable reader decodes, QUERY_STATUS included.
 	form := tapForm(adql)
 	form.Set("FORMAT", "votable")
 

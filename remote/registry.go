@@ -2,6 +2,7 @@ package remote
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 
@@ -36,13 +37,17 @@ func (c *Client) Endpoints() []Endpoint {
 	return out
 }
 
-// cloneEndpoint copies ep's Files and Mirrors slices so a caller mutating a
-// returned Endpoint (or either slice) can never corrupt the registry's own
+// cloneEndpoint copies ep's Files and Mirrors, each mirror's Serves included,
+// so a caller mutating a returned Endpoint can never corrupt the registry's own
 // copy — every other Endpoint field is a value type and already
 // snapshot-safe via Go's plain struct copy.
 func cloneEndpoint(ep Endpoint) Endpoint {
 	ep.Files = slices.Clone(ep.Files)
+
 	ep.Mirrors = slices.Clone(ep.Mirrors)
+	for i := range ep.Mirrors {
+		ep.Mirrors[i].Serves = maps.Clone(ep.Mirrors[i].Serves)
+	}
 
 	return ep
 }
@@ -252,7 +257,7 @@ func (c *Client) CheckDownload(id EndpointID, name string, size int64) error {
 		return nil
 	}
 
-	if err := pol(ep, size); err != nil {
+	if err := pol(cloneEndpoint(ep), size); err != nil {
 		return fmt.Errorf("%w by the policy set with remote.SetPolicy: %s (%s from %s): %w",
 			ErrDownloadDenied, name, sizeLabel(size), printable.URL(ep.URL), err)
 	}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -66,11 +65,7 @@ func (p *Provider) EclipsingBinaries(ctx context.Context, req resolve.ConeReques
 		return nil, err
 	}
 
-	schema := "gaiadr3"
-	if p.release == DR4 {
-		schema = "gaiadr4"
-	}
-
+	schema := p.release.schema()
 	adql := fmt.Sprintf(`SELECT TOP %d e.source_id AS source_id, g.ra AS ra, g.dec AS dec, g.phot_g_mean_mag AS phot_g_mean_mag, `+
 		`e.frequency AS frequency, e.frequency_error AS frequency_error, e.reference_time AS reference_time, e.global_ranking AS global_ranking, `+
 		`%s, %s, DISTANCE(POINT('ICRS', g.ra, g.dec), POINT('ICRS', %s, %s)) AS dist `+
@@ -78,13 +73,7 @@ func (p *Provider) EclipsingBinaries(ctx context.Context, req resolve.ConeReques
 		`WHERE 1=CONTAINS(POINT('ICRS', g.ra, g.dec), CIRCLE('ICRS', %s, %s, %s)) ORDER BY dist ASC`,
 		c.limit, eclipseColumns("primary"), eclipseColumns("secondary"), c.ra, c.dec, schema, schema, c.ra, c.dec, c.radius)
 
-	v := url.Values{}
-	v.Set("REQUEST", "doQuery")
-	v.Set("LANG", "ADQL")
-	v.Set("FORMAT", responseFormat)
-	v.Set("QUERY", adql)
-
-	body, err := p.client.PostForm(ctx, p.endpoint, "", v)
+	body, err := p.post(ctx, adql)
 	if err != nil {
 		return nil, fmt.Errorf("gaia: eclipsing binaries: %w", err)
 	}

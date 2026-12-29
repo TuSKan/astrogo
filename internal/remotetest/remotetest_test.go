@@ -2,11 +2,41 @@ package remotetest_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/TuSKan/astrogo/internal/remotetest"
 	"github.com/TuSKan/astrogo/remote"
 )
+
+// TestMirrorURLsAreThoseWithWhatTheRequestNeeds: a mirror that lists what it
+// has is among them only for a request whose every need it lists, and one with
+// everything always is.
+func TestMirrorURLsAreThoseWithWhatTheRequestNeeds(t *testing.T) {
+	ep := remote.Endpoint{Mirrors: []remote.Mirror{
+		{URL: "part", Serves: map[string]string{"a": "a", "b": "b"}},
+		{URL: "all"},
+		{URL: "nothing", Serves: map[string]string{}},
+	}}
+
+	for _, c := range []struct {
+		needs, want []string
+	}{
+		{nil, []string{"all"}},
+		{[]string{"a"}, []string{"part", "all"}},
+		{[]string{"b", "a"}, []string{"part", "all"}},
+		{[]string{"a", "c"}, []string{"all"}},
+		{[]string{"c", "a"}, []string{"all"}},
+	} {
+		if got := remotetest.MirrorURLs(ep, c.needs...); !slices.Equal(got, c.want) {
+			t.Errorf("MirrorURLs(%q) = %q, want %q", c.needs, got, c.want)
+		}
+	}
+
+	if got := remotetest.MirrorURLs(remote.Endpoint{}, "a"); len(got) != 0 {
+		t.Errorf("an endpoint with no mirrors has %q", got)
+	}
+}
 
 // TestRefuseDownloadsRefusesOnlyWhatItIsGiven: named endpoints are refused
 // with ErrRefused inside remote.ErrDownloadDenied, and the others are not.

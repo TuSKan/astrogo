@@ -24,7 +24,8 @@ hold, cell for cell, what the archive wrote in TABLEDATA and in CSV. The four
 are the same rows, written independently of this package. The only change made
 to them is the line endings, normalized to LF.
 
-To fetch them again (Gaia DR3 is a fixed release, so the values do not change):
+They cannot be fetched again: ARI dropped DR3 when it published DR4 on
+2026-12-02, and answers this query 400 "Unknown table". They were fetched with:
 
 ```sh
 for f in votable votable/b2 votable/td csv; do

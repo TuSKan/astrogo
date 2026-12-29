@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/TuSKan/astrogo/catalog/gaia"
+	"github.com/TuSKan/astrogo/internal/remotetest"
 	"github.com/TuSKan/astrogo/internal/testutil"
 	"github.com/TuSKan/astrogo/remote"
 )
@@ -37,9 +38,10 @@ func simbadAndGaiaControl(t *testing.T) func() error {
 	for _, svc := range []struct {
 		id           remote.EndpointID
 		from, column string
+		needs        []string
 	}{
-		{remote.SIMBAD, "basic", "main_id"},
-		{gaia.DefaultEndpoint, "gaiadr3.gaia_source", "source_id"},
+		{remote.SIMBAD, "basic", "main_id", nil},
+		{gaia.DefaultEndpoint, "gaiadr3.gaia_source", "source_id", []string{"gaiadr3"}},
 	} {
 		syncURL, err := remote.URL(svc.id)
 		if err != nil {
@@ -50,7 +52,7 @@ func simbadAndGaiaControl(t *testing.T) func() error {
 		// serving, so the control asks the host that answered.
 		ep, _ := remote.Lookup(svc.id)
 
-		services = append(services, service{syncURL, svc.from, svc.column, ep.Mirrors})
+		services = append(services, service{syncURL, svc.from, svc.column, remotetest.MirrorURLs(ep, svc.needs...)})
 	}
 
 	return func() error {

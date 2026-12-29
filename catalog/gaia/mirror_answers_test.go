@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -71,40 +72,45 @@ func TestConeSearchReadsEveryMirrorsAnswer(t *testing.T) {
 	}
 }
 
-// TestEveryArchiveFallsBackToTheOthers: Gaia@AIP's endpoint and ESA's each
-// have the other archives as mirrors, so the two cover the same hosts, and a
-// host added to one is added to the other.
+// The sync endpoints of the three archives.
+const (
+	esaSync = "https://gea.esac.esa.int/tap-server/tap/sync"
+	aipSync = "https://gaia.aip.de/tap/sync"
+	ariSync = "https://gaia.ari.uni-heidelberg.de/tap/sync"
+)
+
+// TestEveryArchiveFallsBackToTheOthers: Gaia@AIP's endpoint and ESA's each have
+// the other as their first mirror and ARI Heidelberg, which has the least, last.
 func TestEveryArchiveFallsBackToTheOthers(t *testing.T) {
 	t.Parallel()
 
-	hosts := func(id remote.EndpointID) []string {
+	for id, want := range map[remote.EndpointID][]string{
+		remote.GaiaAIP: {aipSync, esaSync, ariSync},
+		remote.GaiaTAP: {esaSync, aipSync, ariSync},
+	} {
 		ep, ok := remote.Lookup(id)
 		if !ok {
 			t.Fatalf("%s is not registered", id)
 		}
 
-		all := append([]string{ep.URL}, ep.Mirrors...)
-		slices.Sort(all)
+		got := []string{ep.URL}
+		for _, m := range ep.Mirrors {
+			got = append(got, m.URL)
+		}
 
-		return all
-	}
-
-	aip, esa := hosts(remote.GaiaAIP), hosts(remote.GaiaTAP)
-
-	if len(aip) < 3 || !slices.Equal(aip, esa) {
-		t.Errorf("Gaia@AIP and its mirrors are %v, ESA and its mirrors %v; want the same three or more", aip, esa)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s asks %q, want %q", id, got, want)
+		}
 	}
 }
 
-// TestARIIsAskedLast: ARI Heidelberg serves DR4 alone, and answers a DR3
-// query 400 "Unknown table". A 400 is an answer, so a mirror after ARI would
-// never be asked: with Gaia@AIP not serving, a DR3 query would stop at ARI's
-// refusal rather than reach ESA, which serves DR3. Every Gaia archive's
-// endpoint therefore asks ARI last.
-func TestARIIsAskedLast(t *testing.T) {
+// TestARIIsRegisteredWithDR4Alone: ARI Heidelberg dropped DR3 when it published
+// DR4, and answers a DR3 query 400 "Unknown table", which would end the search
+// for an archive (#1366). Gaia@AIP's endpoint and ESA's each register it as
+// serving DR4's schema, by the name a provider's queries give it, and their other
+// mirror as serving everything.
+func TestARIIsRegisteredWithDR4Alone(t *testing.T) {
 	t.Parallel()
-
-	const ari = "https://gaia.ari.uni-heidelberg.de/tap/sync"
 
 	for _, id := range []remote.EndpointID{remote.GaiaAIP, remote.GaiaTAP} {
 		ep, ok := remote.Lookup(id)
@@ -112,8 +118,19 @@ func TestARIIsAskedLast(t *testing.T) {
 			t.Fatalf("%s is not registered", id)
 		}
 
-		if len(ep.Mirrors) == 0 || ep.Mirrors[len(ep.Mirrors)-1] != ari {
-			t.Errorf("%s's mirrors are %v; want ARI Heidelberg last", id, ep.Mirrors)
+		if !slices.ContainsFunc(ep.Mirrors, func(m remote.Mirror) bool { return m.URL == ariSync }) {
+			t.Errorf("%s's mirrors are %v, without ARI Heidelberg", id, ep.Mirrors)
+		}
+
+		for _, m := range ep.Mirrors {
+			var want map[string]string
+			if m.URL == ariSync {
+				want = map[string]string{DR4.schema(): DR4.schema()}
+			}
+
+			if !maps.Equal(m.Serves, want) || (m.Serves == nil) != (want == nil) {
+				t.Errorf("%s's mirror %s serves %v, want %v", id, m.URL, m.Serves, want)
+			}
 		}
 	}
 }

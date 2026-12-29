@@ -51,9 +51,11 @@
 //
 // An endpoint's [Endpoint.Mirrors] are asked in turn when its own host is not
 // serving: no answer, a redirect that leads nowhere, a 404 or a 405, or a 429 or
-// a 5xx after its retries, and asked without the endpoint's token. SIMBAD carries
-// the CfA and IDIA copies, and each Gaia archive two of ESA, Gaia@AIP and ARI
-// Heidelberg.
+// a 5xx after its retries, and asked without the endpoint's token. A mirror that
+// has only a part of the API lists it in [Mirror.Serves], and is asked only for a
+// [PostForm] that says it needs nothing else. SIMBAD carries the CfA and IDIA
+// copies, and each Gaia archive two of ESA, Gaia@AIP and ARI Heidelberg. ARI has
+// DR4 alone, so only a query sent with the need "gaiadr4" reaches it.
 // [SetURL] clears them, since a URL you chose is the one you want, and takes
 // any URL [OpenFS] understands, including its two portable wrappers: ?prefix=
 // scopes into a subdirectory, and ?key= serves one exact object under

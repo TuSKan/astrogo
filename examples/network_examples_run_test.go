@@ -117,7 +117,7 @@ func degraded(t *testing.T, name string) error {
 		ep, _ := remote.Lookup(id)
 
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-		err = control(ctx, base, ep.Mirrors)()
+		err = control(ctx, base, ep)()
 
 		cancel()
 
