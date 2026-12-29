@@ -126,7 +126,7 @@ jobs:
 
       - name: Run golangci-lint
         if: matrix.os == 'ubuntu-latest'
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           # v2.13+: .golangci.yml disables exhaustruct_v5, which does not
           # exist before it - v2.12 rejects the whole config with exit 3.
@@ -141,7 +141,7 @@ jobs:
 
       - name: Run golangci-lint on the simd build
         if: matrix.os == 'ubuntu-latest'
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         env:
           GOEXPERIMENT: simd
         with:
@@ -196,7 +196,7 @@ jobs:
       # the wrong directory would silently stop excluding.
       - name: Run golangci-lint (examples)
         if: matrix.os == 'ubuntu-latest'
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           version: v2.15
           working-directory: examples
@@ -204,7 +204,7 @@ jobs:
 
       - name: Upload coverage to Codecov
         if: matrix.os == 'ubuntu-latest'
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage.out
