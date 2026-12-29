@@ -1,10 +1,12 @@
 package mast
 
 import (
+	"cmp"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -146,6 +148,125 @@ func TestMASTsOwnOutageIsNotAnUnknownName(t *testing.T) {
 
 	if got, err := p.Resolve(t.Context(), "Merope"); err != nil || got.ID != "*  23 Tau" {
 		t.Errorf("MAST back: Resolve = %q, %v; want the star", got.ID, err)
+	}
+}
+
+// matchFrom is one object of a Name.Lookup answer, from service and named after
+// it, in XML and in JSON. No service is an answer that names none.
+func matchFrom(service string) (name, asXML, asJSON string) {
+	name = strings.TrimSpace(service + " object")
+	asXML = `<resolvedCoordinate><canonicalName>` + name + `</canonicalName><dec>-63.37</dec><ra>173.95</ra>`
+	asJSON = `{"canonicalName":"` + name + `","ra":173.95,"decl":-63.37`
+
+	if service != "" {
+		asXML += `<resolver>` + service + `</resolver>`
+		asJSON += `,"resolver":"` + service + `"`
+	}
+
+	return name, asXML + `</resolvedCoordinate>`, asJSON + `}`
+}
+
+// TestAnObjectInSIMBADsPlaceIsAnError: while MAST cannot reach SIMBAD, it passes
+// on what another service has for a name, which can be another object: for the
+// star lam Cen, NED's nebula IC 2944 (#1395). An object that SIMBAD gave, and any
+// object while SIMBAD answers, is returned.
+func TestAnObjectInSIMBADsPlaceIsAnError(t *testing.T) {
+	const nedOut = "SantaError: Unable to connect to NED Service"
+
+	for _, tc := range []struct {
+		name, status string
+		services     []string // of each object, in MAST's order
+		want         []string // those whose object is returned; none is an error
+	}{
+		{"NED's, SIMBAD out", simbadOut, []string{"NED"}, nil},
+		{"VizieR's, SIMBAD out", simbadOut, []string{"VIZIER"}, nil},
+		{"nobody's, SIMBAD out", simbadOut, []string{""}, nil},
+		{"NED's and VizieR's, SIMBAD out", simbadOut, []string{"NED", "VIZIER"}, nil},
+		{"VizieR's, NED and SIMBAD out", nedOut + ", " + simbadOut, []string{"VIZIER"}, nil},
+		{"VizieR's, SIMBAD and NED out", simbadOut + ", " + nedOut, []string{"VIZIER"}, nil},
+		{"none, NED out", nedOut, nil, nil},
+		{"SIMBAD's, its mirror out", simbadOut, []string{"SIMBAD"}, []string{"SIMBAD"}},
+		{"the mirror's, the mirror out", simbadOut, []string{"SIMBADCFA"}, []string{"SIMBADCFA"}},
+		{"NED's and SIMBAD's, SIMBAD out", simbadOut, []string{"NED", "SIMBAD"}, []string{"SIMBAD"}},
+		{"SIMBAD's and NED's, SIMBAD out", simbadOut, []string{"SIMBAD", "NED"}, []string{"SIMBAD"}},
+		{"SIMBAD's, NED out", nedOut, []string{"SIMBAD"}, []string{"SIMBAD"}},
+		{"NED's, a warning alone", simbadRetired, []string{"NED"}, []string{"NED"}},
+		{"NED's, another service out", "SantaError: Unable to connect to VizieR Service, " + simbadRetired, []string{"NED"}, []string{"NED"}},
+		{"NED's and SIMBAD's, all well", "", []string{"NED", "SIMBAD"}, []string{"NED", "SIMBAD"}},
+	} {
+		names, asXML, asJSON := make([]string, len(tc.services)), make([]string, len(tc.services)), make([]string, len(tc.services))
+		for i, service := range tc.services {
+			names[i], asXML[i], asJSON[i] = matchFrom(service)
+		}
+
+		for shape, answer := range map[string]string{
+			"XML":  xmlAnswer(strings.Join(asXML, ""), tc.status),
+			"JSON": `{"status":"` + tc.status + `","resolvedCoordinate":[` + strings.Join(asJSON, ",") + `]}`,
+		} {
+			t.Run(tc.name+", "+shape, func(t *testing.T) {
+				asked := serveMAST(t, answer)
+				p := New()
+
+				got, err := p.Resolve(t.Context(), "lam Cen")
+				all, searchErr := p.Search(t.Context(), "lam Cen")
+
+				if len(tc.want) > 0 {
+					want := make([]string, len(tc.want))
+					for i, service := range tc.want {
+						want[i], _, _ = matchFrom(service)
+					}
+
+					if err != nil || got.ID != want[0] || !got.HasCoord {
+						t.Errorf("Resolve = %q, %v; want %q with its position", got.ID, err, want[0])
+					}
+
+					if searchErr != nil || !slices.Equal(ids(all), want) {
+						t.Errorf("Search = %q, %v; want %q", ids(all), searchErr, want)
+					}
+
+					return
+				}
+
+				said := []string{tc.status}
+				if len(names) > 0 {
+					said = append(said, names[0], cmp.Or(tc.services[0], "another service"))
+				}
+
+				for _, err := range []error{err, searchErr} {
+					if !errors.Is(err, ErrAPIError) || errors.Is(err, resolve.ErrNotFound) {
+						t.Fatalf("Resolve = %q and Search = %q: %v; want ErrAPIError", got.ID, ids(all), err)
+					}
+
+					for _, want := range said {
+						if !strings.Contains(err.Error(), want) {
+							t.Errorf("%v does not say %q", err, want)
+						}
+					}
+				}
+
+				// The iterator does not give the object before the error.
+				yields := 0
+
+				p.ResolveObject(t.Context(), resolve.ObjectRequest{Query: "lam Cen"})(func(got resolve.Target, err error) bool {
+					yields++
+
+					if got.ID != "" || !errors.Is(err, ErrAPIError) {
+						t.Errorf("ResolveObject yields %q, %v; want ErrAPIError alone", got.ID, err)
+					}
+
+					return true
+				})
+
+				if yields != 1 {
+					t.Errorf("ResolveObject yields %d times, want once", yields)
+				}
+
+				// The outage is not kept: the name is asked for again.
+				if n := asked.Load(); n != 3 {
+					t.Errorf("MAST was asked %d times by three calls, want three", n)
+				}
+			})
+		}
 	}
 }
 

@@ -2,6 +2,7 @@ package mast
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"encoding/xml"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/TuSKan/astrogo/angle"
@@ -47,6 +49,12 @@ func (p *Provider) Capabilities() []resolve.Capability {
 }
 
 // Resolve resolves a query to a target.
+//
+// A name that is not in one of MAST's own catalogs, as "TIC 402026209" is, MAST
+// asks SIMBAD and NED for. While it reports that it cannot reach SIMBAD, an
+// object that another service gave for such a name is [ErrAPIError], since it may
+// not be the one asked for: NED answers for the star lam Cen with the nebula
+// IC 2944.
 func (p *Provider) Resolve(ctx context.Context, query string) (resolve.Target, error) {
 	targets, err := p.Search(ctx, query)
 	if err != nil {
@@ -60,7 +68,9 @@ func (p *Provider) Resolve(ctx context.Context, query string) (resolve.Target, e
 	return targets[0], nil
 }
 
-// Search searches for targets matching the query.
+// Search searches for targets matching the query. It fails when
+// [Provider.Resolve] does, but for a name that MAST does not know, which is no
+// target and no error.
 func (p *Provider) Search(ctx context.Context, query string) ([]resolve.Target, error) {
 	req := resolve.ObjectRequest{Query: query, Limit: 10}
 
@@ -72,7 +82,8 @@ func (p *Provider) Search(ctx context.Context, query string) ([]resolve.Target, 
 	return targets, nil
 }
 
-// ResolveObject resolves a query to a target.
+// ResolveObject resolves a query to its targets, and fails as [Provider.Search]
+// does.
 func (p *Provider) ResolveObject(ctx context.Context, req resolve.ObjectRequest) resolve.SeqIterator[resolve.Target] {
 	cacheKey := "resolve:mast:" + resolve.Normalize(req.Query)
 	if seq, ok := p.cache.Get(cacheKey); ok {
@@ -113,7 +124,7 @@ func (p *Provider) ResolveObject(ctx context.Context, req resolve.ObjectRequest)
 		// observed to ignore it and return its default XML body anyway —
 		// sniff the actual content instead of trusting the requested format.
 		var (
-			targets []resolve.Target
+			matches []match
 			status  string
 		)
 
@@ -122,6 +133,7 @@ func (p *Provider) ResolveObject(ctx context.Context, req resolve.ObjectRequest)
 				Status             string `xml:"status"`
 				ResolvedCoordinate []struct {
 					CanonicalName string   `xml:"canonicalName"`
+					Resolver      string   `xml:"resolver"`
 					RA            *float64 `xml:"ra"`
 					Dec           *float64 `xml:"dec"`
 				} `xml:"resolvedCoordinate"`
@@ -134,9 +146,8 @@ func (p *Provider) ResolveObject(ctx context.Context, req resolve.ObjectRequest)
 
 			status = xmlPayload.Status
 
-			targets = make([]resolve.Target, 0, len(xmlPayload.ResolvedCoordinate))
-			for _, match := range xmlPayload.ResolvedCoordinate {
-				targets = append(targets, newMASTTarget(match.CanonicalName, match.RA, match.Dec))
+			for _, m := range xmlPayload.ResolvedCoordinate {
+				matches = append(matches, match{m.CanonicalName, m.Resolver, m.RA, m.Dec})
 			}
 		} else {
 			var jsonPayload struct {
@@ -144,6 +155,7 @@ func (p *Provider) ResolveObject(ctx context.Context, req resolve.ObjectRequest)
 				Msg                string `json:"msg"`
 				ResolvedCoordinate []struct {
 					CanonicalName string   `json:"canonicalName"`
+					Resolver      string   `json:"resolver"`
 					RA            *float64 `json:"ra"`
 					Decl          *float64 `json:"decl"`
 				} `json:"resolvedCoordinate"`
@@ -161,19 +173,20 @@ func (p *Provider) ResolveObject(ctx context.Context, req resolve.ObjectRequest)
 
 			status = jsonPayload.Status
 
-			targets = make([]resolve.Target, 0, len(jsonPayload.ResolvedCoordinate))
-			for _, match := range jsonPayload.ResolvedCoordinate {
-				targets = append(targets, newMASTTarget(match.CanonicalName, match.RA, match.Decl))
+			for _, m := range jsonPayload.ResolvedCoordinate {
+				matches = append(matches, match{m.CanonicalName, m.Resolver, m.RA, m.Decl})
 			}
 		}
 
-		// MAST asks other services for the name. With no object, this status
-		// says that one of them did not answer ("SantaError: Unable to connect
-		// to SimbadCFA Service"), and not that none holds the name. A
-		// "SantaWarning" alone names a service MAST has stopped asking.
-		if len(targets) == 0 && strings.Contains(status, "SantaError") {
-			yield(resolve.Target{}, fmt.Errorf("%w: %s", ErrAPIError, status))
+		matches, err = answered(status, matches)
+		if err != nil {
+			yield(resolve.Target{}, err)
 			return
+		}
+
+		targets := make([]resolve.Target, 0, len(matches))
+		for _, m := range matches {
+			targets = append(targets, newMASTTarget(m.name, m.ra, m.dec))
 		}
 
 		if err := p.cache.Set(cacheKey, targets); err != nil {
@@ -189,8 +202,58 @@ func (p *Provider) ResolveObject(ctx context.Context, req resolve.ObjectRequest)
 	}
 }
 
-// newMASTTarget builds a resolve.Target from one decoded resolvedCoordinate
-// match, in either the XML or JSON response shape.
+// match is one decoded resolvedCoordinate, in either the XML or JSON response
+// shape: an object, and the service MAST has it from.
+type match struct {
+	name, service string
+	ra, dec       *float64
+}
+
+// answered is those of matches that answer for the name, by the status MAST gave
+// beside them, or an error when a service that MAST asked did not answer and none
+// of them stands in for it.
+//
+// MAST says that one did not in the status of a 200 ("SantaError: Unable to
+// connect to SimbadCFA Service"). With no match, it means that the name is not
+// known to be unknown. When it was SIMBAD, MAST went on to services that take a
+// name more loosely, so only what SIMBAD gave answers for it. On 2026-12-28 NED
+// gave the star lam Cen as the nebula IC 2944, at the star's position, and the
+// galaxy UGC 12158 as "SN 2004ef HOST". A caller that goes on by the name, as a
+// Resolver does to match catalogs, has another object.
+//
+// A "SantaWarning" names a service that MAST has stopped asking, and comes with
+// what it has kept of SIMBAD's answers too.
+func answered(status string, matches []match) ([]match, error) {
+	var failed, simbad bool
+
+	for part := range strings.SplitSeq(status, "Santa") {
+		if reason, isError := strings.CutPrefix(part, "Error"); isError {
+			failed = true
+			simbad = simbad || isSIMBAD(reason)
+		}
+	}
+
+	kept := matches
+	if simbad {
+		kept = slices.DeleteFunc(slices.Clone(matches), func(m match) bool { return !isSIMBAD(m.service) })
+	}
+
+	switch {
+	case !failed || len(kept) > 0:
+		return kept, nil
+	case len(matches) == 0:
+		return nil, fmt.Errorf("%w: %s", ErrAPIError, status)
+	default:
+		return nil, fmt.Errorf("%w: %s; %q, which %s gave instead, may be another object",
+			ErrAPIError, status, matches[0].name, cmp.Or(matches[0].service, "another service"))
+	}
+}
+
+// isSIMBAD reports whether s names SIMBAD, at CDS or its mirror at the CfA, which
+// MAST writes "SIMBAD", "SIMBADCFA" and "SimbadCFA".
+func isSIMBAD(s string) bool { return strings.Contains(strings.ToUpper(s), "SIMBAD") }
+
+// newMASTTarget builds a resolve.Target from one match.
 //
 // ra/dec are pointers rather than bare float64 so a genuinely-absent field
 // (no <ra> element, no "ra" JSON key) decodes to nil instead of a
