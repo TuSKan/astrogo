@@ -256,8 +256,8 @@ func TestWithoutCacheFallbackServesOnlyAConfirmedCopy(t *testing.T) {
 		requests := failingSource(t, OpenNGC, http.StatusServiceUnavailable)
 
 		_, _, err := GetFile(context.Background(), OpenNGC, readName, WithoutCacheFallback())
-		if !errors.Is(err, ErrDownloadFailed) {
-			t.Fatalf("err = %v, want ErrDownloadFailed", err)
+		if !errors.Is(err, ErrDownloadFailed) || !errors.Is(err, ErrRetriable) {
+			t.Fatalf("err = %v, want ErrDownloadFailed and ErrRetriable", err)
 		}
 
 		if reason, outage := testutil.UpstreamFailure(err); !outage {
@@ -269,8 +269,8 @@ func TestWithoutCacheFallbackServesOnlyAConfirmedCopy(t *testing.T) {
 			t.Errorf("%q says the name %d times, want 2", err, n)
 		}
 
-		if n := requests.Load(); n != 1 {
-			t.Errorf("the source was asked %d times, want once", n)
+		if n := requests.Load(); n != 4 {
+			t.Errorf("the source was asked %d times, want 4, as for a download", n)
 		}
 	})
 

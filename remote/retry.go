@@ -14,6 +14,11 @@ import (
 // sourceError is a failure of the source a file is asked of, which may be over
 // by the next attempt. Any other failure of a download, the policy's, the
 // cache's or that of a check on the copy, is not: asking again changes nothing.
+//
+// It is a word between an attempt and [Client.retry], which takes the mark off.
+// A check or a policy may ask this package for a file of its own, and wrap the
+// error it gets: with the mark still on, that file's source would pass for the
+// one that is asked here.
 type sourceError struct{ error }
 
 func (e *sourceError) Unwrap() error { return e.error }
@@ -23,9 +28,9 @@ func (e *sourceError) Unwrap() error { return e.error }
 // call: the client's [RetryPolicy], [WithRetries], and the waits between the
 // attempts, a Retry-After among them, all of it before call ends.
 //
-// A host that is [silent] from the start is not asked again, and is remembered as
-// such: the wait for it may have been most of the time there was. One that has
-// answered is only failing when it gives no answer later on.
+// A host that gave no answer from the start, which [Client.hearing] tells by
+// [ErrUnreachable], is not asked again: the wait for it may have been most of the
+// time there was.
 //
 // call is the context that try works under, with the deadline of all attempts,
 // and caller the one it was made from.
@@ -33,13 +38,12 @@ func (c *Client) retry(caller, call context.Context, id EndpointID, host string,
 	for n := 1; ; n++ {
 		err := try()
 
-		switch {
-		case n > 1:
-		case silent(err):
-			err = c.heard(caller, host, err)
-		default:
-			_ = c.heard(caller, host, nil) // it answered, however the attempt ended
+		source, ofSource := errors.AsType[*sourceError](err)
+		if !ofSource {
+			return err
 		}
+
+		err = source.error
 
 		attempt, retryAfter, failed := attemptOf(n, err)
 		if !failed {
@@ -47,7 +51,7 @@ func (c *Client) retry(caller, call context.Context, id EndpointID, host string,
 		}
 
 		// Not once the endpoint was cut off meanwhile, by [Client.SetOffline] or
-		// [Client.Disable].
+		// [Client.Disable], which can be during the wait too.
 		t, _, gateErr := c.transportFor(id)
 		if gateErr != nil || !t.own.Retriable(attempt) {
 			return err
@@ -64,6 +68,8 @@ func (c *Client) retry(caller, call context.Context, id EndpointID, host string,
 			case <-call.Done():
 				again = false
 			case <-time.After(wait):
+				_, gateErr = c.URL(id)
+				again = gateErr == nil
 			}
 		}
 
@@ -77,28 +83,48 @@ func (c *Client) retry(caller, call context.Context, id EndpointID, host string,
 	}
 }
 
-// silent reports whether err is that of a source which gave no answer at all. A
-// file is asked for with a HEAD first, so a source that gives a GET none has
-// answered already. An error that is not the source's own, but wraps that of a
-// request which a check or the download policy made, says nothing about it.
-func silent(err error) bool {
-	source, ok := errors.AsType[*sourceError](err)
-	if !ok {
-		return false
-	}
+// hearing returns what a call made under caller tells of each question about a
+// file: the host it was asked of, and the source's own error. It returns that
+// error, as [ErrUnreachable] when the host is [silent] and has not answered the
+// call before, which the client then remembers. One that has is only failing.
+//
+// A call has one of these for all its questions, those about a cached copy and
+// those of a download alike.
+func (c *Client) hearing(caller context.Context) func(host string, err error) error {
+	answered := map[string]bool{}
 
-	request, ok := errors.AsType[*url.Error](source)
+	return func(host string, err error) error {
+		switch {
+		case !silent(err):
+			answered[host] = true
+			_ = c.heard(caller, host, nil) // it answered, whatever it said
+
+			return err
+		case answered[host]:
+			return err
+		default:
+			return c.heard(caller, host, err)
+		}
+	}
+}
+
+// silent reports whether err, a source's own, is that of one which gave no answer
+// at all. A file is asked for with a HEAD first, so a source that gives a GET none
+// has answered already.
+func silent(err error) bool {
+	request, ok := errors.AsType[*url.Error](err)
 
 	return ok && request.Op == "Head"
 }
 
-// attemptOf is err, with which attempt n of a file ended, as a [RetryPolicy]
-// sees it, with the Retry-After header of the answer. It is no attempt that
-// failed when there is no error, when the error is not the source's, or when it is
-// none of a busy, a failing or a slow source: a file that changed while it was
-// read, one of another length, or a host with no answer at all.
+// attemptOf is err, the source's own, with which attempt n of a file ended, as a
+// [RetryPolicy] sees it, with the Retry-After header of the answer. It is no
+// attempt that failed when it is that of none of a busy, a failing or a slow
+// source: a file that changed while it was read or goes on after its end, or a
+// host with no answer at all. One that ends too early may have been cut off, and
+// is asked for again.
 func attemptOf(n int, err error) (a Attempt, retryAfter string, failed bool) {
-	if _, ok := errors.AsType[*sourceError](err); !ok || errors.Is(err, ErrUnreachable) {
+	if errors.Is(err, ErrUnreachable) {
 		return Attempt{}, "", false
 	}
 
