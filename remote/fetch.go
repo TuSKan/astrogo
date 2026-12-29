@@ -33,6 +33,9 @@ type readConfig struct {
 	// caller's to set: it is for the attempt that has to give a copy nothing
 	// here had a part in.
 	fromStart bool
+
+	// heard is the call's [Client.hearing], and no caller's to set either.
+	heard func(host string, err error) error
 }
 
 // ReadOption customizes a single GetFile call.
@@ -140,8 +143,8 @@ func WithProgress(f func(downloaded, total int64)) ReadOption {
 // the source, Mutable or not, and only a miss fails, with ErrOffline. So is a
 // Mutable entry whose source cannot be asked whether it is current: one that
 // gives no answer within the endpoint's download timeout, or answers with an
-// error. The source is asked once, under that timeout. [WithoutCacheFallback]
-// turns these fallbacks off.
+// error. That source is asked once, under that timeout, and [WithoutCacheFallback]
+// turns these fallbacks off: one that fails is then asked again, as below.
 //
 // A source that is busy or fails, or cuts the download off, is asked again as an
 // API is: under the client's [RetryPolicy], and by default up to three times, all
@@ -170,7 +173,7 @@ func GetFile(ctx context.Context, id EndpointID, name string, opts ...ReadOption
 // the package-level [GetFile]; the download policy, offline and URL decisions
 // it makes are this client's, and the cache it fills is this client's.
 func (c *Client) GetFile(ctx context.Context, id EndpointID, name string, opts ...ReadOption) (fsys FS, key string, err error) {
-	var cfg readConfig
+	cfg := readConfig{heard: c.hearing(ctx)}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
@@ -330,7 +333,8 @@ func (c *Client) getFile(ctx context.Context, id EndpointID, name string, cfg re
 	// the caller's side. And before the lock, which another process can hold
 	// for as long as its download takes, or a crashed one until the lock goes
 	// stale after half an hour, all of it to be refused at the end (#424).
-	// transfer asks again, about the size the source reports.
+	// transfer asks again, about the size the source reports, when it is
+	// another one.
 	if err := c.CheckDownload(id, name, ep.ApproxSize); err != nil {
 		if !cfg.noFallback {
 			if exists, existsErr := file.Exists(ctx, cacheFS, cacheKey); existsErr == nil && exists {
@@ -348,22 +352,40 @@ func (c *Client) getFile(ctx context.Context, id EndpointID, name string, cfg re
 
 	timeout := cmp.Or(cfg.timeout, ep.DownloadTimeout, DefaultDownloadTimeout)
 
+	host := hostOf(ep.URL)
+
+	// Whether what is cached is current, which the source is asked of a Mutable
+	// copy: once, or again while it fails.
+	//
 	// Every question to the source is asked under the timeout the download it
 	// may lead to has. Only the download used to be, and a source that drops
 	// packets cost a lookup four connect timeouts, three of them outside the
 	// endpoint's download timeout (#1279).
-	probe := func() (bool, error) {
-		pctx, cancel := context.WithTimeout(ctx, timeout)
+	probe := func(again bool) (fresh bool, err error) {
+		call, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 
-		return freshInCache(pctx, ep, srcFS, cacheFS, name, cacheKey)
+		ask := func() (err error) {
+			fresh, err = freshInCache(call, ep, srcFS, cacheFS, name, cacheKey, cfg.heard)
+			if again && errors.Is(err, errSourceUnasked) {
+				return &sourceError{err}
+			}
+
+			return err
+		}
+
+		if again {
+			err = c.retry(ctx, call, id, host, ask)
+		} else {
+			err = ask()
+		}
+
+		return fresh, err
 	}
 
 	// A host that gave no answer is not asked again inside the client's
 	// cooldown, for a file as for an API call: one outage costs a program one
 	// timeout, not one per file. OpenNGC's two CSVs waited one out each.
-	host := hostOf(ep.URL)
-
 	if silent := c.answering(host); silent != nil {
 		if !cfg.noFallback {
 			if exists, existsErr := file.Exists(ctx, cacheFS, cacheKey); existsErr == nil && exists {
@@ -374,10 +396,9 @@ func (c *Client) getFile(ctx context.Context, id EndpointID, name string, cfg re
 		return nil, "", fetched{}, fmt.Errorf("%w: %s: %w", ErrDownloadFailed, name, silent)
 	}
 
-	fresh, freshErr := probe()
-	if errors.Is(freshErr, errSourceUnasked) {
-		freshErr = c.heard(ctx, host, freshErr)
-	}
+	// A caller that has the copy to fall back on is not worth a second question,
+	// nor the wait before it. To one that has not, this is the answer it came for.
+	fresh, freshErr := probe(cfg.noFallback)
 
 	switch {
 	case freshErr == nil && fresh:
@@ -414,7 +435,7 @@ func (c *Client) getFile(ctx context.Context, id EndpointID, name string, cfg re
 	defer release()
 
 	// Whoever held the lock before us may have filled the entry already.
-	if fresh, freshErr := probe(); freshErr == nil && fresh {
+	if fresh, freshErr := probe(false); freshErr == nil && fresh {
 		return cacheFS, cacheKey, fetched{}, nil
 	}
 
@@ -434,9 +455,12 @@ func (c *Client) getFile(ctx context.Context, id EndpointID, name string, cfg re
 		// workaround.
 		//
 		// Whether a Mutable copy is current, only its source can say, and one that
-		// has just given no answer is not asked: it would take as long again.
-		if !ep.Mutable || !errors.Is(err, ErrUnreachable) {
-			if fresh, freshErr := probe(); freshErr == nil && fresh {
+		// has just failed for good is not asked: it could take as long again.
+		failed := errors.Is(err, ErrUnreachable) || errors.Is(err, ErrRetriable) ||
+			errors.Is(err, context.DeadlineExceeded)
+
+		if !ep.Mutable || !failed {
+			if fresh, freshErr := probe(false); freshErr == nil && fresh {
 				return cacheFS, cacheKey, fetched{}, nil
 			}
 		}
@@ -496,8 +520,11 @@ func (c *Client) Exists(ctx context.Context, id EndpointID, name string) (bool, 
 
 	var exists bool
 
+	heard := c.hearing(ctx)
+
 	err = c.retry(ctx, call, id, host, func() (err error) {
-		if exists, err = file.Exists(call, srcFS, name); err != nil {
+		exists, err = file.Exists(call, srcFS, name)
+		if err = heard(host, err); err != nil {
 			return &sourceError{err}
 		}
 
@@ -510,8 +537,10 @@ func (c *Client) Exists(ctx context.Context, id EndpointID, name string) (bool, 
 // freshInCache reports whether cacheKey already holds current content for
 // ep+name, so GetFile can skip the transfer entirely. A Mutable copy whose
 // source could not be asked is not fresh, and the error wraps
-// [errSourceUnasked].
-func freshInCache(ctx context.Context, ep Endpoint, srcFS, cacheFS FS, name, cacheKey string) (bool, error) {
+// [errSourceUnasked]. heard is told how the question ended.
+func freshInCache(ctx context.Context, ep Endpoint, srcFS, cacheFS FS, name, cacheKey string,
+	heard func(host string, err error) error,
+) (bool, error) {
 	exists, err := file.Exists(ctx, cacheFS, cacheKey)
 	if err != nil {
 		return false, fmt.Errorf("remote: check cache %s: %w", cacheKey, err)
@@ -525,7 +554,9 @@ func freshInCache(ctx context.Context, ep Endpoint, srcFS, cacheFS FS, name, cac
 		return true, nil
 	}
 
-	return unchanged(ctx, srcFS, cacheFS, name, cacheKey)
+	return unchanged(ctx, srcFS, cacheFS, name, cacheKey, func(err error) error {
+		return heard(hostOf(ep.URL), err)
+	})
 }
 
 // errSourceUnasked is a Mutable copy's freshness check that got no usable
@@ -550,14 +581,14 @@ var errSourceUnasked = errors.New("remote: the source could not be asked whether
 // IERS bulletin every process start and re-downloading it when it actually
 // grows, and an endpoint whose content changes without changing size is one
 // astrogo would need a checksum for regardless.
-func unchanged(ctx context.Context, srcFS, cacheFS FS, name, cacheKey string) (bool, error) {
+func unchanged(ctx context.Context, srcFS, cacheFS FS, name, cacheKey string, heard func(error) error) (bool, error) {
 	want, err := fs.Stat(cacheFS, cacheKey)
 	if err != nil {
 		return false, nil //nolint:nilerr // a cached copy that cannot be stated is not current, and is fetched again
 	}
 
 	got, err := fs.Stat(file.WithContext(ctx, srcFS), name)
-	if errors.Is(err, fs.ErrNotExist) {
+	if err = heard(err); errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
 
@@ -584,7 +615,7 @@ func sameVersion(a, b string) bool {
 // the download policy, timeout, retries, progress, resume, validation — for
 // every backend uniformly; a filesystem only moves bytes. Its caller has asked
 // the download policy about the endpoint's registered size, and transfer asks it
-// about the size the source reports.
+// about the size the source reports, when it is another one.
 func (c *Client) fetchInto(caller context.Context, id EndpointID, ep Endpoint, srcFS, cacheFS FS,
 	name, cacheKey string, timeout time.Duration, cfg readConfig,
 ) (fetched, error) {
@@ -685,11 +716,18 @@ func (c *Client) transfer(ctx context.Context, id EndpointID, ep Endpoint, src, 
 	// Opened first, and everything about the file asked of the open one, so that
 	// the version on record is the one whose bytes are read.
 	f, err := src.Open(name)
-	if err != nil {
+	if err = cfg.heard(hostOf(ep.URL), err); err != nil {
 		return fetched{}, &sourceError{fmt.Errorf("%w: %w", ErrDownloadFailed, err)}
 	}
 
 	defer func() { _ = f.Close() }()
+
+	// The time ran out while the source was opened, which it can be without the
+	// size it was asked for last. Said here, since the next thing to meet it is
+	// the cache.
+	if err := ctx.Err(); err != nil {
+		return fetched{}, &sourceError{fmt.Errorf("%w: %s: %w", ErrDownloadFailed, name, err)}
+	}
 
 	info, err := f.Stat()
 	if err != nil {

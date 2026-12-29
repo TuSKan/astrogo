@@ -26,7 +26,8 @@ import (
 // ended, which says nothing about the host. Nor is a later request of a
 // [GetFile] or an [Exists] that gets no answer from a source which gave one
 // earlier in the call: that attempt failed, and the error of the last is
-// [ErrRetriable].
+// [ErrRetriable]. A host that sends a file's request on to one that gives no
+// answer counts as giving none itself.
 var ErrUnreachable = errors.New("remote: no answer")
 
 // defaultUnreachableCooldown is how long a Client remembers a host that gave

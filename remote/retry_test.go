@@ -364,14 +364,14 @@ func TestThePolicyIsAskedAboutALargerFile(t *testing.T) {
 	assertAsked(t, s, "HEAD", "GET bytes=0-", "HEAD")
 }
 
-// TestARetryPolicySeesACutOff: a policy is told which attempt it was, and that no
-// answer but a cut-off ended it.
-func TestARetryPolicySeesACutOff(t *testing.T) {
+// TestARetryPolicySeesHowAnAttemptEnded: a policy is told which attempt it was,
+// and the status that ended it, or that it was cut off and none did.
+func TestARetryPolicySeesHowAnAttemptEnded(t *testing.T) {
 	t.Parallel()
 
 	var seen []Attempt
 
-	c, _ := scripted(t, serveRetried, cutAt(400))
+	c, _ := scripted(t, status(http.StatusServiceUnavailable, "Retry-After", "0"), serveRetried, cutAt(400))
 	c.SetAPIOptions(WithRetryPolicy(func(a Attempt) bool {
 		seen = append(seen, a)
 
@@ -380,8 +380,16 @@ func TestARetryPolicySeesACutOff(t *testing.T) {
 
 	assertRetried(t, c)
 
-	if len(seen) != 1 || seen[0].Number != 1 || seen[0].StatusCode != 0 || !errors.Is(seen[0].Err, io.ErrUnexpectedEOF) {
-		t.Errorf("the policy saw %+v, want attempt 1 with io.ErrUnexpectedEOF and no status", seen)
+	if len(seen) != 2 {
+		t.Fatalf("the policy saw %+v, want two attempts", seen)
+	}
+
+	if want := (Attempt{Number: 1, StatusCode: http.StatusServiceUnavailable}); seen[0] != want {
+		t.Errorf("the policy saw %+v first, want %+v", seen[0], want)
+	}
+
+	if seen[1].Number != 2 || seen[1].StatusCode != 0 || !errors.Is(seen[1].Err, io.ErrUnexpectedEOF) {
+		t.Errorf("the policy saw %+v next, want attempt 2 with io.ErrUnexpectedEOF and no status", seen[1])
 	}
 }
 
@@ -479,6 +487,81 @@ func TestGetFileAsksAgainOnlyForItsSource(t *testing.T) {
 			assertNotSilent(t, c)
 			assertAsked(t, s, tc.asked...)
 		})
+	}
+
+	later := status(http.StatusServiceUnavailable, "Retry-After", "0")
+
+	// The same of a file that a check or the policy asks this package for. Its error
+	// has been through a retry of its own, and is still not this source's.
+	for source, tc := range map[string]struct {
+		script []answer
+		is     error
+	}{
+		"fails":     {[]answer{later, later, later, later}, ErrRetriable},
+		"is silent": {[]answer{hangUp}, ErrUnreachable},
+	} {
+		for asker, asks := range map[string]struct {
+			use    func(c *Client, fetch func() error) []ReadOption
+			update bool // an earlier version is cached
+			asked  []string
+		}{
+			"a check": {
+				use: func(_ *Client, fetch func() error) []ReadOption {
+					return []ReadOption{WithValidate(func(io.Reader) error { return fetch() })}
+				},
+				asked: []string{"HEAD", "GET bytes=0-"},
+			},
+			"the reader of an update": {
+				use: func(_ *Client, fetch func() error) []ReadOption {
+					return []ReadOption{WithRead(func(FS, string) error { return fetch() })}
+				},
+				update: true,
+				asked:  []string{"HEAD", "HEAD", "HEAD", "GET bytes=0-"},
+			},
+			"the policy": {
+				use: func(c *Client, fetch func() error) []ReadOption {
+					c.SetPolicy(func(_ Endpoint, size int64) error {
+						if size == int64(len(retriedFile)) {
+							return fetch()
+						}
+
+						return nil
+					})
+
+					return nil
+				},
+				asked: []string{"HEAD"},
+			},
+		} {
+			t.Run(asker+" whose own source "+source, func(t *testing.T) {
+				t.Parallel()
+
+				other, sums := scripted(t, tc.script...)
+
+				c, s := scripted(t)
+				if asks.update {
+					c, s = mutableCopy(t)
+				}
+
+				_, _, err := c.GetFile(t.Context(), NAIFSPK, interruptedName, asks.use(c, func() error {
+					// Under a name of its own: a process holds one lock to a cache key,
+					// whichever client's cache it is of, and this call is under c's.
+					_, _, err := other.GetFile(t.Context(), NAIFSPK, "sums.txt")
+
+					return err
+				})...)
+				if !errors.Is(err, tc.is) || errors.Is(err, ErrRejectedSource) {
+					t.Errorf("GetFile: %v, want the other file's own error, %v", err, tc.is)
+				}
+
+				assertNotSilent(t, c)
+				assertAsked(t, s, asks.asked...)
+
+				if n := len(sums.requests()); n != len(tc.script) {
+					t.Errorf("the other source was asked %d times, want %d: %s ran more than once", n, len(tc.script), asker)
+				}
+			})
+		}
 	}
 
 	for name, faults := range map[string]func(fc *faultCache) map[string]error{
@@ -605,19 +688,219 @@ func TestGetFileAsksASilentSourceOnce(t *testing.T) {
 // drops it, and one behind a firewall that lets nothing through.
 var silences = map[string]answer{"a host that hangs up": hangUp, "a host that says nothing": stall}
 
-// TestASourceThatFallsSilentIsNotAskedWhetherACopyIsCurrent: a Mutable copy was out
-// of date, and the source gives no answer when it is asked for the new one. It is
-// not asked about the copy once more, which would take as long again.
-func TestASourceThatFallsSilentIsNotAskedWhetherACopyIsCurrent(t *testing.T) {
+// TestTheSourceOfAnOutdatedCopyIsAskedAgain: a source that has answered whether a
+// Mutable copy is current is only failing when it gives no answer after that. And
+// of a caller without the copy to fall back on, that question is one that a failing
+// source is asked again.
+func TestTheSourceOfAnOutdatedCopyIsAskedAgain(t *testing.T) {
 	t.Parallel()
 
-	c, s := mutableCopy(t, serveRetried, closing(serveRetried), hangUp)
+	for name, tc := range map[string]struct {
+		script []answer
+		opts   []ReadOption
+		asked  []string // before the question under the lock, and the download
+	}{
+		"no answer to the download's HEAD": {
+			script: []answer{serveRetried, closing(serveRetried), hangUp},
+			asked:  []string{"HEAD", "HEAD"},
+		},
+		"busy, with no copy to fall back on": {
+			script: []answer{status(http.StatusServiceUnavailable, "Retry-After", "0")},
+			opts:   []ReadOption{WithoutCacheFallback()},
+			asked:  []string{"HEAD", "HEAD"},
+		},
+		"no answer after a HEAD's 405, with no copy to fall back on": {
+			script: []answer{closing(status(http.StatusMethodNotAllowed)), hangUp},
+			opts:   []ReadOption{WithoutCacheFallback()},
+			asked:  []string{"HEAD", "GET bytes=0-0", "HEAD"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	if _, _, err := c.GetFile(t.Context(), NAIFSPK, interruptedName); !errors.Is(err, ErrUnreachable) {
-		t.Errorf("GetFile: %v, want ErrUnreachable", err)
+			c, s := mutableCopy(t, tc.script...)
+
+			assertRetried(t, c, tc.opts...)
+			assertNotSilent(t, c)
+			assertAsked(t, s, append(tc.asked, "HEAD", "HEAD", "GET bytes=0-")...)
+		})
+	}
+}
+
+// TestACopyToFallBackOnIsWorthOneQuestion: the source fails when it is asked whether
+// a Mutable copy is current, and the caller gets the copy at once.
+func TestACopyToFallBackOnIsWorthOneQuestion(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		script []answer
+		asked  []string
+	}{
+		"busy": {[]answer{status(http.StatusServiceUnavailable)}, []string{"HEAD"}},
+		"no answer after a HEAD's 405": {
+			[]answer{closing(status(http.StatusMethodNotAllowed)), hangUp}, []string{"HEAD", "GET bytes=0-0"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			c, s := mutableCopy(t, tc.script...)
+
+			fsys, key, err := c.GetFile(t.Context(), NAIFSPK, interruptedName)
+			if err != nil {
+				t.Fatalf("GetFile: %v", err)
+			}
+
+			if got := readCached(t, fsys, key); got != earlierVersion {
+				t.Errorf("GetFile gave %d bytes, want the copy that was here", len(got))
+			}
+
+			assertNotSilent(t, c)
+			assertAsked(t, s, tc.asked...)
+		})
+	}
+}
+
+// TestAFailedDownloadIsTheLastQuestion: a source that has failed for good is not
+// asked once more whether the Mutable copy here is current, which could take as
+// long again.
+func TestAFailedDownloadIsTheLastQuestion(t *testing.T) {
+	t.Parallel()
+
+	later := status(http.StatusServiceUnavailable, "Retry-After", "0")
+	never := WithRetryPolicy(func(Attempt) bool { return false })
+
+	for name, tc := range map[string]struct {
+		script []answer
+		opts   []APIOption
+		is     error
+		asked  []string
+	}{
+		"busy to the end": {
+			script: []answer{serveRetried, serveRetried, later, later, later, later},
+			is:     ErrRetriable,
+			asked:  []string{"HEAD", "HEAD", "HEAD", "HEAD", "HEAD", "HEAD"},
+		},
+		"out of time": {
+			script: []answer{serveRetried, serveRetried, serveRetried, stallAt(400)},
+			is:     context.DeadlineExceeded,
+			asked:  []string{"HEAD", "HEAD", "HEAD", "GET bytes=0-"},
+		},
+		"out of time, under a policy that says no": {
+			script: []answer{serveRetried, serveRetried, serveRetried, stallAt(400)},
+			opts:   []APIOption{never},
+			is:     context.DeadlineExceeded,
+			asked:  []string{"HEAD", "HEAD", "HEAD", "GET bytes=0-"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			c, s := mutableCopy(t, tc.script...)
+			c.SetAPIOptions(tc.opts...)
+			patience(t, c, 500*time.Millisecond)
+
+			if _, _, err := c.GetFile(t.Context(), NAIFSPK, interruptedName); !errors.Is(err, tc.is) {
+				t.Errorf("GetFile: %v, want %v", err, tc.is)
+			}
+
+			assertAsked(t, s, tc.asked...)
+		})
 	}
 
-	assertAsked(t, s, "HEAD", "HEAD", "HEAD")
+	// Another process put the copy here while this call waited for the source.
+	t.Run("silent", func(t *testing.T) {
+		t.Parallel()
+
+		var c *Client
+
+		c, s := scripted(t, func(w http.ResponseWriter, r *http.Request) {
+			cacheEarlierVersion(r.Context(), t, c)
+			hangUp(w, r)
+		})
+		ep, _ := c.Lookup(NAIFSPK)
+		ep.Mutable = true
+		c.SetEndpoint(ep)
+
+		if _, _, err := c.GetFile(t.Context(), NAIFSPK, interruptedName); !errors.Is(err, ErrUnreachable) {
+			t.Errorf("GetFile: %v, want ErrUnreachable", err)
+		}
+
+		assertAsked(t, s, "HEAD")
+	})
+}
+
+// TestACopyFetchedAgainIsOfTheSameCall: a source that gave the end of a file whose
+// start was damaged here, and then no answer when it is asked for all of it, has
+// answered the call.
+func TestACopyFetchedAgainIsOfTheSameCall(t *testing.T) {
+	t.Parallel()
+
+	c, s := scripted(t, serveRetried, closing(serveRetried), hangUp)
+
+	fsys, prefix, err := c.CacheDir(t.Context(), NAIFSPK)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ep, _ := c.Lookup(NAIFSPK)
+	partial := file.PartialKey(prefix + interruptedName)
+
+	for key, content := range map[string]string{
+		partial:                         strings.Repeat("x", 100),
+		partial + file.SourceETagSuffix: partialTag(ep, interruptedName, `"v1"`),
+	} {
+		if err := WriteFile(t.Context(), fsys, key, strings.NewReader(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	assertRetried(t, c, WithRead(func(fsys FS, key string) error {
+		if got, err := fs.ReadFile(fsys, key); err != nil || !slices.Equal(got, retriedFile) {
+			return errRejectEverything
+		}
+
+		return nil
+	}))
+	assertNotSilent(t, c)
+	assertAsked(t, s, "HEAD", "GET bytes=100-", "HEAD", "HEAD", "GET bytes=0-")
+}
+
+// TestAnAnswerClearsWhatAnotherCallHeard: the host gave another call no answer
+// while it was giving this one its own.
+func TestAnAnswerClearsWhatAnotherCallHeard(t *testing.T) {
+	t.Parallel()
+
+	var c *Client
+
+	c, _ = scripted(t, func(w http.ResponseWriter, r *http.Request) {
+		ep, _ := c.Lookup(NAIFSPK)
+		_ = c.heard(r.Context(), hostOf(ep.URL), &url.Error{Op: "Head", URL: ep.URL, Err: io.EOF})
+
+		serveRetried(w, r)
+	})
+
+	assertRetried(t, c)
+	assertNotSilent(t, c)
+}
+
+// TestAnEndpointCutOffDuringTheWait: the source is not asked again once its
+// endpoint was disabled, and its last answer is the error.
+//
+// It is not parallel, since it replaces the process-wide logger.
+func TestAnEndpointCutOffDuringTheWait(t *testing.T) {
+	var c *Client
+
+	listen(t, func() { c.Disable(NAIFSPK) }) // on the line that says that it waits
+
+	c, s := scripted(t, status(http.StatusServiceUnavailable, "Retry-After", "0"))
+
+	_, _, err := c.GetFile(t.Context(), NAIFSPK, interruptedName)
+	if !errors.Is(err, ErrRetriable) || !errors.Is(err, file.ErrHTTPStatus) {
+		t.Errorf("GetFile: %v, want ErrRetriable and the 503", err)
+	}
+
+	assertAsked(t, s, "HEAD")
 }
 
 // mutableCopy is [scripted], of a Mutable file whose copy in the cache is of an
@@ -631,16 +914,26 @@ func mutableCopy(t *testing.T, script ...answer) (*Client, *scriptedSource) {
 	ep.Mutable = true
 	c.SetEndpoint(ep)
 
-	fsys, prefix, err := c.CacheDir(t.Context(), NAIFSPK)
+	cacheEarlierVersion(t.Context(), t, c)
+
+	return c, s
+}
+
+// earlierVersion is what mutableCopy has in the cache.
+const earlierVersion = "an earlier version"
+
+// cacheEarlierVersion has c's cache hold earlierVersion as the source's file.
+func cacheEarlierVersion(ctx context.Context, t *testing.T, c *Client) {
+	t.Helper()
+
+	fsys, prefix, err := c.CacheDir(ctx, NAIFSPK)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := WriteFile(t.Context(), fsys, prefix+interruptedName, strings.NewReader("an earlier version")); err != nil {
+	if err := WriteFile(ctx, fsys, prefix+interruptedName, strings.NewReader(earlierVersion)); err != nil {
 		t.Fatal(err)
 	}
-
-	return c, s
 }
 
 // TestASilentSourceOfACachedCopyIsUnreachable: a source that cannot be asked
@@ -707,6 +1000,27 @@ func TestASourceIsAskedAgainWhenItSaid(t *testing.T) {
 	})
 }
 
+// TestARefusedConnectionIsAFailedAttempt: a server that restarts refuses the
+// connection for a moment, which is neither a cut-off nor a time that ran out.
+func TestARefusedConnectionIsAFailedAttempt(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+
+		err := NewClient().retry(t.Context(), t.Context(), NAIFSPK, "source.invalid", func() error {
+			if attempts++; attempts == 1 {
+				return &sourceError{busyForError("0")}
+			}
+
+			return &sourceError{&url.Error{Op: "Head", URL: "http://source.invalid/", Err: syscall.ECONNREFUSED}}
+		})
+		if !errors.Is(err, ErrRetriable) || !errors.Is(err, syscall.ECONNREFUSED) || attempts != 4 {
+			t.Errorf("retry = %v after %d attempts, want ErrRetriable and ECONNREFUSED after 4", err, attempts)
+		}
+	})
+}
+
 // busyForError is a source's 503 with a Retry-After.
 type busyForError string
 
@@ -750,6 +1064,8 @@ func TestADownloadsTimeoutBoundsItsAttempts(t *testing.T) {
 			getFile, []answer{busy, serveRetried, stall}, []string{"HEAD", "HEAD", "GET bytes=0-"}, true,
 		},
 		"half of the file": {getFile, []answer{serveRetried, stallAt(400)}, []string{"HEAD", "GET bytes=0-"}, false},
+		// Its size is asked for with a GET of one byte.
+		"no size": {getFile, []answer{status(http.StatusOK), stall}, []string{"HEAD", "GET bytes=0-0"}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -764,6 +1080,10 @@ func TestADownloadsTimeoutBoundsItsAttempts(t *testing.T) {
 			err := tc.ask(ctx, c)
 			if !errors.Is(err, ErrRetriable) || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUnreachable) {
 				t.Errorf("%v; want ErrRetriable, a deadline, and not ErrUnreachable", err)
+			}
+
+			if strings.Contains(err.Error(), "partial") {
+				t.Errorf("%v; blames the cache", err)
 			}
 
 			if _, request := errors.AsType[*url.Error](err); request != tc.request {
