@@ -45,7 +45,7 @@ var (
 
 	// ErrRejectedSource is returned by GetFile when the source still serves a
 	// version whose copy this client already refused, through [WithRead] or
-	// [WithValidate]. Nothing was downloaded, since the same bytes would fail
+	// [WithValidate], or for its hash ([Endpoint.SHA256]). Nothing was downloaded, since the same bytes would fail
 	// the same way. The wrapped message carries the earlier failure. A new
 	// version at the source, or a new client, fetches again.
 	ErrRejectedSource = errors.New("remote: source still serves a refused copy")

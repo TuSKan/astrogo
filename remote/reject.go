@@ -1,64 +1,74 @@
 package remote
 
-// rejection is a source version whose copy was refused, by a [WithRead] read
-// or a [WithValidate] check: the ETag its source reported when it was fetched,
-// and what the refusal said.
+// sourceVersion is one version of a file: the URL of the endpoint it came from,
+// and the ETag it had there. A file whose SHA-256 is on record is the same one
+// wherever it came from, and has its hash in place of both.
+type sourceVersion struct {
+	url  string
+	etag string
+}
+
+// recordedVersion is the version of the file whose SHA-256 on record is sum.
+func recordedVersion(sum string) sourceVersion { return sourceVersion{etag: "sha256:" + sum} }
+
+// rejection is a version whose copy was refused, by a [WithRead] read, a
+// [WithValidate] check or the hash on record: the ETag it had, and what the
+// refusal said.
 type rejection struct {
-	sourceETag string
-	cause      string
+	etag  string
+	cause string
 }
 
-// rejectionKey names a cached object across every data directory this client
-// is pointed at in its lifetime. The cache key alone would let a rejection made
-// against one cache refuse a fetch into another.
-func (c *Client) rejectionKey(cacheKey string) string {
-	return c.DataDirURL() + "\x00" + cacheKey
-}
+// rejectedFile is what a rejection is recorded against: a cached object, in one
+// of the data directories this client is pointed at in its lifetime, and the URL
+// it was fetched from. The cache key alone would let a rejection made against
+// one cache refuse a fetch into another, and one source's refuse another's.
+type rejectedFile struct{ dir, cacheKey, url string }
 
-// reject records that cacheKey's source version sourceETag was refused for
-// cause. A version with no ETag cannot be recognized again, so it is not
-// recorded and the next call fetches it again.
-func (c *Client) reject(cacheKey, sourceETag string, cause error) {
-	if sourceETag == "" {
+// reject records that version v of cacheKey was refused for cause. A version with
+// no ETag cannot be recognized again, so it is not recorded and the next call
+// fetches it again.
+func (c *Client) reject(cacheKey string, v sourceVersion, cause error) {
+	if v.etag == "" {
 		return
 	}
 
-	key := c.rejectionKey(cacheKey)
+	file := rejectedFile{c.DataDirURL(), cacheKey, v.url}
 
 	c.rejectedMu.Lock()
 	defer c.rejectedMu.Unlock()
 
 	if c.rejected == nil {
-		c.rejected = make(map[string]rejection)
+		c.rejected = make(map[rejectedFile]rejection)
 	}
 
-	c.rejected[key] = rejection{sourceETag: sourceETag, cause: cause.Error()}
+	c.rejected[file] = rejection{etag: v.etag, cause: cause.Error()}
 }
 
-// rejection reports whether cacheKey's source version sourceETag is one this
-// client refused, and what the refusal said.
-func (c *Client) rejection(cacheKey, sourceETag string) (rejection, bool) {
-	if sourceETag == "" {
+// rejection reports whether version v of cacheKey is one this client refused, and
+// what the refusal said.
+func (c *Client) rejection(cacheKey string, v sourceVersion) (rejection, bool) {
+	if v.etag == "" {
 		return rejection{}, false
 	}
 
-	key := c.rejectionKey(cacheKey)
+	file := rejectedFile{c.DataDirURL(), cacheKey, v.url}
 
 	c.rejectedMu.Lock()
 	defer c.rejectedMu.Unlock()
 
-	r, ok := c.rejected[key]
+	r, ok := c.rejected[file]
 
-	return r, ok && sameVersion(r.sourceETag, sourceETag)
+	return r, ok && sameVersion(r.etag, v.etag)
 }
 
-// forgetRejection drops what was recorded against cacheKey, once a different
-// version of it has been fetched.
-func (c *Client) forgetRejection(cacheKey string) {
-	key := c.rejectionKey(cacheKey)
+// forgetRejection drops what was recorded against cacheKey from url, once a
+// different version of it has been fetched from there.
+func (c *Client) forgetRejection(cacheKey, url string) {
+	file := rejectedFile{c.DataDirURL(), cacheKey, url}
 
 	c.rejectedMu.Lock()
 	defer c.rejectedMu.Unlock()
 
-	delete(c.rejected, key)
+	delete(c.rejected, file)
 }

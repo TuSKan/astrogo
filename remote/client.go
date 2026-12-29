@@ -93,7 +93,7 @@ type Client struct {
 	// copied by Clone: see [WithRead] for why.
 	//
 	// It has its own lock because its key needs DataDirURL, which takes mu.
-	rejected   map[string]rejection
+	rejected   map[rejectedFile]rejection
 	rejectedMu sync.Mutex
 
 	// noAnswer holds, per host, the last request that got no answer, so a

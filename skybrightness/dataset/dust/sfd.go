@@ -64,9 +64,10 @@ type hemisphere struct {
 //
 // Two files of 64 MB, one per galactic hemisphere, downloaded on first use
 // and logged like every other bulk fetch; the policy set with
-// [github.com/TuSKan/astrogo/remote.SetPolicy] can refuse them. Held in memory afterwards: 4096 squared float64 per hemisphere is
-// 268 MB, which is the cost of not asking a shared service twenty thousand
-// questions.
+// [github.com/TuSKan/astrogo/remote.SetPolicy] can refuse them. A download that
+// is not the file on record, by its SHA-256, is refused and not cached. Held in
+// memory afterwards: 4096 squared float64 per hemisphere is 268 MB, which is the
+// cost of not asking a shared service twenty thousand questions.
 func Open(ctx context.Context) (*SFD, error) {
 	north, err := openHemisphere(ctx, northFile)
 	if err != nil {
