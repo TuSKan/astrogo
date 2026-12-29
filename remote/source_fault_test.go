@@ -71,7 +71,7 @@ func clientOf(t *testing.T, src fs.FS) *Client {
 	t.Helper()
 	registerFaultSources()
 
-	host := strings.NewReplacer("/", "-", "_", "-").Replace(strings.ToLower(t.Name()))
+	host := testHost(t)
 	faultSources.Store(host, src)
 
 	c := NewClient()

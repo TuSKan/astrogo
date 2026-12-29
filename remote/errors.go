@@ -45,17 +45,19 @@ var (
 
 	// ErrRejectedSource is returned by GetFile when the source still serves a
 	// version whose copy this client already refused, through [WithRead] or
-	// [WithValidate], or for its hash ([Endpoint.SHA256]). Nothing was downloaded, since the same bytes would fail
-	// the same way. The wrapped message carries the earlier failure. A new
-	// version at the source, or a new client, fetches again.
+	// [WithValidate], or for its hash ([Endpoint.SHA256]). Nothing was
+	// downloaded, since the same bytes would fail the same way. The wrapped
+	// message carries the earlier failure. A new version at the source, or a new
+	// client, fetches again.
 	ErrRejectedSource = errors.New("remote: source still serves a refused copy")
 
 	// ErrRetriable marks a failure that was retried and failed anyway, of an API
 	// call as of a download.
 	//
-	// It is wrapped around the last attempt's error whenever the client's retry
-	// policy would have retried that failure — which, arriving as the final
-	// answer, means the attempts or the time ran out, or were disabled.
+	// It is wrapped around the last attempt's error when the client's retry policy
+	// would have retried that failure: the attempts or the time ran out, or retries
+	// are off. A host that gave no answer is [ErrUnreachable] instead, but for a
+	// download whose source had answered an earlier request of the call.
 	//
 	// The point is that a caller can tell the two kinds of non-2xx apart:
 	//

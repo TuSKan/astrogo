@@ -66,7 +66,9 @@ func TestGetFileGoesOnWithAKernelOfNAIF(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var asked []string // the Range of every GET, which come one at a time
+	// The Range of every GET that was served, which come one at a time. One that
+	// NAIF is too busy for is asked again.
+	var asked []string
 
 	proxy := httptest.NewServer(&httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(naif) },
@@ -76,7 +78,7 @@ func TestGetFileGoesOnWithAKernelOfNAIF(t *testing.T) {
 			t.Logf("%s %s: %s, ETag %q, Last-Modified %q, Date %q, Content-Range %q", r.Request.Method, r.Request.Header.Get("Range"),
 				r.Status, r.Header.Get("ETag"), r.Header.Get("Last-Modified"), r.Header.Get("Date"), r.Header.Get("Content-Range"))
 
-			if r.Request.Method != http.MethodGet {
+			if r.Request.Method != http.MethodGet || r.StatusCode != http.StatusOK && r.StatusCode != http.StatusPartialContent {
 				return nil
 			}
 

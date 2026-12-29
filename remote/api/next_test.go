@@ -32,6 +32,7 @@ func TestNextIsTheRuleOfEveryRetry(t *testing.T) {
 		"the fourth":                   {left: time.Hour, attempt: status(4, http.StatusBadGateway)},
 		"the first, without retries":   {left: time.Hour, opts: []Option{WithRetries(0)}, attempt: status(1, http.StatusBadGateway)},
 		"the fourth, with four":        {left: time.Hour, opts: []Option{WithRetries(4)}, attempt: status(4, http.StatusBadGateway), least: 400 * time.Millisecond, most: 800 * time.Millisecond, ok: true},
+		"the tenth, with ten":          {left: time.Hour, opts: []Option{WithRetries(10)}, attempt: status(10, http.StatusBadGateway), least: time.Second, most: 2 * time.Second, ok: true},
 		"a call out of time":           {left: -time.Second, attempt: status(1, http.StatusBadGateway)},
 		"a call that was canceled":     {canceled: true, attempt: status(1, http.StatusBadGateway)},
 		"a 503 that says when":         {left: time.Hour, attempt: status(1, http.StatusServiceUnavailable), retryAfter: "7", least: 7 * time.Second, most: 7 * time.Second, ok: true},

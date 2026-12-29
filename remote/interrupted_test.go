@@ -418,7 +418,7 @@ func TestGetFileGoesOnWithADownloadThatWasCutOff(t *testing.T) {
 				cleanRemoteState(t)
 
 				if cache == "mem" {
-					SetDataDir("mem://" + strings.NewReplacer("/", "-", "_", "-").Replace(strings.ToLower(t.Name())))
+					SetDataDir("mem://" + testHost(t))
 				}
 
 				s := &interruptedSource{t: t, body: kernel, etag: tc.etag, modified: tc.modified, date: tc.date, drops: tc.drops}
