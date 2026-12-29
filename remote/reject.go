@@ -1,8 +1,15 @@
 package remote
 
-// sourceVersion is one version of a file: the URL of the endpoint it came from,
-// and the ETag it had there. A file whose SHA-256 is on record is the same one
-// wherever it came from, and has its hash in place of both.
+import (
+	"errors"
+	"io/fs"
+	"path"
+	"strings"
+)
+
+// sourceVersion is one version of a file: the URL it came from, its endpoint's with
+// its name, and the ETag it had there. A file whose SHA-256 is on record is the
+// same one wherever it came from, and has its hash in place of both.
 type sourceVersion struct {
 	url  string
 	etag string
@@ -22,14 +29,17 @@ type rejection struct {
 // rejectedFile is what a rejection is recorded against: a cached object, in one
 // of the data directories this client is pointed at in its lifetime, and the URL
 // it was fetched from. The cache key alone would let a rejection made against
-// one cache refuse a fetch into another, and one source's refuse another's.
+// one cache refuse a fetch into another, and one file's refuse another's, of
+// another source or of the same, which [WithCacheName] can have two of under one
+// key.
 type rejectedFile struct{ dir, cacheKey, url string }
 
 // reject records that version v of cacheKey was refused for cause. A version with
 // no ETag cannot be recognized again, so it is not recorded and the next call
-// fetches it again.
+// fetches it again. Nor is one recorded whose copy the cache could not give, which
+// says nothing of what is in it.
 func (c *Client) reject(cacheKey string, v sourceVersion, cause error) {
-	if v.etag == "" {
+	if v.etag == "" || cacheFailed(cause, cacheKey) {
 		return
 	}
 
@@ -43,6 +53,17 @@ func (c *Client) reject(cacheKey string, v sourceVersion, cause error) {
 	}
 
 	c.rejected[file] = rejection{etag: v.etag, cause: cause.Error()}
+}
+
+// cacheFailed reports whether err, with which a check refused the copy under
+// cacheKey, is that of a cache which failed to give it. The error of a file that
+// cannot be opened or read names that file, by its key, that of its partial or a
+// path of the disk. One that names another, such as a member that an archive
+// lacks, is about the content.
+func cacheFailed(err error, cacheKey string) bool {
+	fault, ok := errors.AsType[*fs.PathError](err)
+
+	return ok && strings.Contains(fault.Path, path.Base(cacheKey))
 }
 
 // rejection reports whether version v of cacheKey is one this client refused, and

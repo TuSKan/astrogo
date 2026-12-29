@@ -58,6 +58,10 @@ func WithCacheName(key string) ReadOption {
 // lasts as long as the client and no longer. A download that went on from what
 // an earlier one had left is first made once more from its start, since what
 // was left may be what f refuses.
+//
+// A download that has the hash on record ([Endpoint.SHA256]) is that file,
+// whatever parts or source it came from: refused, it is neither fetched once more
+// nor asked for again by this client.
 func WithValidate(f func(io.Reader) error) ReadOption {
 	return func(c *readConfig) { c.validate = f }
 }
@@ -82,9 +86,7 @@ func WithValidate(f func(io.Reader) error) ReadOption {
 //     [ErrRejectedSource] after asking only for metadata, instead of
 //     downloading the same bytes to fail the same way. One download per
 //     source version, not one per call, which for a gigabyte archive is the
-//     difference that matters. Of a file with a hash on record
-//     ([Endpoint.SHA256]) no source has another version, so GetFile then fails
-//     without asking any.
+//     difference that matters.
 //   - A download that would replace a copy already cached, a Mutable
 //     source's update, is read before it replaces that copy, so a refusal
 //     leaves the cached copy and its recorded ETag as they were, and an
@@ -98,7 +100,13 @@ func WithValidate(f func(io.Reader) error) ReadOption {
 //
 // A source that reports no validator at all cannot be recognized again, so
 // such a version is fetched again on every call that rejects it. A read that
-// fails because ctx ended says nothing about the copy, which is kept.
+// fails because ctx ended says nothing about the copy, which is kept. One that
+// fails because the cache could not open or read the copy says nothing about the
+// source: the copy is removed, and its version is not recorded.
+//
+// A download that has the hash on record ([Endpoint.SHA256]) is that file,
+// whatever parts or source it came from: refused, it is neither fetched once more
+// nor asked for again by this client.
 func WithRead(read func(fsys FS, key string) error) ReadOption {
 	return func(c *readConfig) { c.read = read }
 }
@@ -163,7 +171,8 @@ func WithProgress(f func(downloaded, total int64)) ReadOption {
 //
 // A download of a file whose hash is on record ([Endpoint.SHA256]) is cached only
 // when it has that hash. Any other fails with [ErrDownloadFailed], and until its
-// source serves another version with [ErrRejectedSource].
+// source serves another version with [ErrRejectedSource], unless the source gives
+// neither an ETag nor a Last-Modified to know a version by.
 func GetFile(ctx context.Context, id EndpointID, name string, opts ...ReadOption) (fsys FS, key string, err error) {
 	return Default().GetFile(ctx, id, name, opts...)
 }
@@ -735,7 +744,7 @@ func (c *Client) transfer(ctx context.Context, id EndpointID, ep Endpoint, src, 
 	}
 
 	// What a copy of this version is on record as, and what a part of it is.
-	version, tag := sourceVersion{ep.URL, file.ETag(info)}, partialTag(ep, name, file.ResumeTag(info))
+	version, tag := sourceVersion{ep.URL + name, file.ETag(info)}, partialTag(ep, name, file.ResumeTag(info))
 
 	if err := c.notRejected(name, cacheKey, version); err != nil {
 		return fetched{}, err
@@ -926,8 +935,8 @@ func (c *Client) transfer(ctx context.Context, id EndpointID, ep Endpoint, src, 
 	}
 
 	// A version GetFile could fetch is not one it rejected: rejection stops
-	// the fetch above. Whatever this source had that was rejected is gone.
-	c.forgetRejection(cacheKey, ep.URL)
+	// the fetch above. Whatever this file was there that was rejected is gone.
+	c.forgetRejection(cacheKey, version.url)
 
 	// Only a Mutable endpoint keeps its ETag. unchanged() is the sole reader of
 	// one, and it runs only for those — so an immutable kernel, which is the

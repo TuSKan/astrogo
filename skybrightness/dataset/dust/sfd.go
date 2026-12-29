@@ -89,8 +89,9 @@ func Open(ctx context.Context) (*SFD, error) {
 
 // The Dataverse file identifiers of the two hemispheres, under
 // doi:10.7910/DVN/EWCNL5. Not filenames: Dataverse addresses a deposited file
-// by identifier, and the header check in openHemisphere is what confirms the
-// identifier still points at the file it is supposed to.
+// by identifier. The hashes on record at [remote.SFDDustMap] are what confirms that
+// they still point at these files, and the header check in openHemisphere covers a
+// copy that was cached some other way.
 const (
 	northFile = "2902710"
 	southFile = "2902711"

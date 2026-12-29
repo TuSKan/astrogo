@@ -48,7 +48,8 @@ var (
 	// [WithValidate], or for its hash ([Endpoint.SHA256]). Nothing was
 	// downloaded, since the same bytes would fail the same way. The wrapped
 	// message carries the earlier failure. A new version at the source, or a new
-	// client, fetches again.
+	// client, fetches again. Where the caller's check refused the file on record
+	// itself, only a new client does, and no source is asked.
 	ErrRejectedSource = errors.New("remote: source still serves a refused copy")
 
 	// ErrRetriable marks a failure that was retried and failed anyway, of an API

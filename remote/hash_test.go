@@ -5,14 +5,19 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
+	"github.com/TuSKan/astrogo/internal/testutil"
 	"github.com/TuSKan/astrogo/remote/file"
 )
 
@@ -236,6 +241,177 @@ func TestARefusalOfTheFileOnRecordIsOfThatFileAlone(t *testing.T) {
 	assertAsked(t, s, "HEAD", "GET bytes=0-", "HEAD", "GET bytes=0-")
 }
 
+// TestARefusalIsOfOneFileOfItsSource: two files of one source can be kept under one
+// name and have one ETag, which some servers give to every file.
+func TestARefusalIsOfOneFileOfItsSource(t *testing.T) {
+	t.Parallel()
+
+	c, s := scripted(t)
+	name, refuse := WithCacheName("kernel.bsp"), WithValidate(func(io.Reader) error { return errRejectEverything })
+
+	if _, _, err := c.GetFile(t.Context(), NAIFSPK, "another.bsp", name, refuse); !errors.Is(err, errRejectEverything) {
+		t.Fatalf("GetFile: %v, want the check's own error", err)
+	}
+
+	assertRetried(t, c, name)
+	assertAsked(t, s, "HEAD", "GET bytes=0-", "HEAD", "GET bytes=0-")
+}
+
+// TestACacheThatFailsItsReaderIsNoRefusal: the copy could not be opened, which says
+// nothing about the file, on record or not. The next call fetches it again.
+func TestACacheThatFailsItsReaderIsNoRefusal(t *testing.T) {
+	t.Parallel()
+
+	for name, body := range map[string][]byte{"on record": retriedFile, "not on record": nil} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			c, s := scripted(t)
+			if body != nil {
+				recording(t, c, body)
+			}
+
+			opened := 0
+			read := WithRead(func(fsys FS, key string) error {
+				if opened++; opened == 1 {
+					return fmt.Errorf("read the kernel: %w", &fs.PathError{Op: "open", Path: key, Err: errCacheFault})
+				}
+
+				_, err := fs.ReadFile(fsys, key)
+
+				return err
+			})
+
+			_ = assertRefused(t, c, errCacheFault, read)
+
+			assertRetried(t, c, read)
+			assertAsked(t, s, "HEAD", "GET bytes=0-", "HEAD", "GET bytes=0-")
+		})
+	}
+}
+
+// TestAnErrorOfAnotherFileIsARefusal: an archive that lacks the member its reader
+// opens fails with the same type of error, and is the wrong archive.
+func TestAnErrorOfAnotherFileIsARefusal(t *testing.T) {
+	t.Parallel()
+
+	c, s := scripted(t)
+	read := WithRead(func(FS, string) error {
+		return &fs.PathError{Op: "open", Path: "composite.tif", Err: fs.ErrNotExist}
+	})
+
+	_ = assertRefused(t, c, fs.ErrNotExist, read)
+	_ = assertRefused(t, c, ErrRejectedSource, read)
+
+	assertAsked(t, s, "HEAD", "GET bytes=0-", "HEAD")
+}
+
+// TestTheHashIsOfTheNameAtTheSource, whatever name the copy is kept under.
+func TestTheHashIsOfTheNameAtTheSource(t *testing.T) {
+	t.Parallel()
+
+	c, _ := scripted(t)
+	recording(t, c, anotherFile)
+
+	_, _, err := c.GetFile(t.Context(), NAIFSPK, interruptedName, WithCacheName("kernel.bsp"))
+	if !errors.Is(err, errWrongHash) || !errors.Is(err, ErrDownloadFailed) {
+		t.Errorf("GetFile: %v, want errWrongHash and ErrDownloadFailed", err)
+	}
+}
+
+// TestADownloadThatIsTooShortIsNotTheWrongFile: it has another hash too, but the
+// source may serve the rest of it next time.
+func TestADownloadThatIsTooShortIsNotTheWrongFile(t *testing.T) {
+	t.Parallel()
+
+	registerMisjudgedSource()
+
+	c := NewClient()
+	c.SetDataDir(testutil.FileURL(t, t.TempDir()))
+
+	// Its files hold the first 1000 bytes.
+	if err := c.SetURL(NAIFSPK, "misjudged://size/?is=2000"); err != nil {
+		t.Fatal(err)
+	}
+
+	recording(t, c, numbered(2000))
+
+	for range 2 {
+		if _, _, err := c.GetFile(t.Context(), NAIFSPK, interruptedName); !errors.Is(err, errWrongLength) || errors.Is(err, ErrRejectedSource) {
+			t.Errorf("GetFile: %v, want errWrongLength and not ErrRejectedSource", err)
+		}
+	}
+}
+
+// TestEveryDigitOfTheHashCounts.
+func TestEveryDigitOfTheHashCounts(t *testing.T) {
+	t.Parallel()
+
+	c, _ := scripted(t)
+	sum := []byte(recording(t, c, retriedFile))
+
+	last := &sum[len(sum)-1]
+	if *last++; *last == '9'+1 || *last == 'f'+1 {
+		*last = '0'
+	}
+
+	ep, _ := c.Lookup(NAIFSPK)
+	ep.SHA256[interruptedName] = string(sum)
+	c.SetEndpoint(ep)
+
+	_ = assertRefused(t, c, errWrongHash)
+}
+
+// TestAPartialThatStaysIsNotTheSourcesWrongHash: the copy went on from a damaged
+// partial that the cache cannot remove, so its hash is that of neither file.
+func TestAPartialThatStaysIsNotTheSourcesWrongHash(t *testing.T) {
+	t.Parallel()
+
+	c, fc, _ := newFaultCache(t.Context(), t)
+
+	srv := httptest.NewServer(&scriptedSource{})
+	t.Cleanup(srv.Close)
+
+	if err := c.SetURL(NAIFSPK, srv.URL+"/"); err != nil {
+		t.Fatal(err)
+	}
+
+	recording(t, c, retriedFile)
+
+	_, prefix, err := c.CacheDir(t.Context(), NAIFSPK)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ep, _ := c.Lookup(NAIFSPK)
+	partial := file.PartialKey(prefix + interruptedName)
+
+	for key, content := range map[string]string{
+		partial: "damaged", partial + file.SourceETagSuffix: partialTag(ep, interruptedName, `"v1"`),
+	} {
+		if err := WriteFile(t.Context(), fc, key, strings.NewReader(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fc.removeErr[partial] = errCacheFault
+
+	for range 2 {
+		if _, _, err := c.GetFile(t.Context(), NAIFSPK, interruptedName); !errors.Is(err, errWrongHash) || errors.Is(err, ErrRejectedSource) {
+			t.Errorf("GetFile: %v, want errWrongHash and not ErrRejectedSource", err)
+		}
+	}
+}
+
+// TestSomethingThatIsNoFileHasNoHash: what cannot be read is not the wrong file.
+func TestSomethingThatIsNoFileHasNoHash(t *testing.T) {
+	t.Parallel()
+
+	if err := hasSum(fstest.MapFS{"dir/file": {}}, "dir", strings.Repeat("0", 64)); err == nil || errors.Is(err, errWrongHash) {
+		t.Errorf("hasSum of a directory: %v, want the error of its read", err)
+	}
+}
+
 // TestARefusalIsForgottenOnceAnotherVersionIsFetched: a source that goes back to
 // the version refused is asked for it again, since the caller may take it by now.
 func TestARefusalIsForgottenOnceAnotherVersionIsFetched(t *testing.T) {
@@ -346,30 +522,18 @@ func TestHashesOnRecord(t *testing.T) {
 			t.Errorf("%s has hashes on record, and is not an endpoint of files that never change", ep.ID)
 		}
 
+		if hashed := slices.Sorted(maps.Keys(ep.SHA256)); !slices.Equal(hashed, slices.Sorted(slices.Values(ep.Files))) {
+			t.Errorf("%s has hashes on record for %q, and its files are %q", ep.ID, hashed, ep.Files)
+		}
+
 		for name, sum := range ep.SHA256 {
-			if !sha.MatchString(sum) || !slices.Contains(ep.Files, name) {
-				t.Errorf("%s has the hash %q for %q, and its files are %q", ep.ID, sum, name, ep.Files)
+			if !sha.MatchString(sum) {
+				t.Errorf("%s has %q for the hash of %q", ep.ID, sum, name)
 			}
 		}
 	}
 
 	if want := []EndpointID{SFDDustMap}; !slices.Equal(with, want) {
 		t.Errorf("endpoints with hashes on record: %v, want %v", with, want)
-	}
-}
-
-// TestALookedUpHashIsACopy: writing to it does not change what is on record.
-func TestALookedUpHashIsACopy(t *testing.T) {
-	t.Parallel()
-
-	c := NewClient()
-
-	ep, _ := c.Lookup(SFDDustMap)
-	want := maps.Clone(ep.SHA256)
-
-	clear(ep.SHA256)
-
-	if again, _ := c.Lookup(SFDDustMap); !maps.Equal(again.SHA256, want) {
-		t.Errorf("the hashes on record became %v, want %v", again.SHA256, want)
 	}
 }

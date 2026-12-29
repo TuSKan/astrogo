@@ -19,7 +19,8 @@ import (
 // nothing offline can exercise Open against them. What can be exercised is
 // every reason Open refuses a file — and those are the failure modes that
 // actually happen: a deposit reorganized, an identifier repointed at the
-// reddening map, a header keyword dropped.
+// reddening map, a header keyword dropped. A download of such a file is refused
+// for its hash, so these tests are of a cached copy, which is not hashed.
 //
 // The fixtures below are 2x2 SFD-shaped images built here rather than checked
 // in, so what each test is varying is visible in the test itself.
