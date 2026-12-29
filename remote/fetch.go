@@ -426,8 +426,13 @@ func (c *Client) getFile(ctx context.Context, id EndpointID, name string, cfg re
 		// The exclusive lock and the pid-named staging file have closed that
 		// race; the check stays because it is the right question, not a
 		// workaround.
-		if fresh, freshErr := probe(); freshErr == nil && fresh {
-			return cacheFS, cacheKey, fetched{}, nil
+		//
+		// Whether a Mutable copy is current, only its source can say, and one that
+		// has just given no answer is not asked: it would take as long again.
+		if !ep.Mutable || !errors.Is(err, ErrUnreachable) {
+			if fresh, freshErr := probe(); freshErr == nil && fresh {
+				return cacheFS, cacheKey, fetched{}, nil
+			}
 		}
 
 		// The endpoint rather than the file, which every error fetchInto
@@ -717,7 +722,14 @@ func (c *Client) transfer(ctx context.Context, id EndpointID, ep Endpoint, src, 
 	// Which version this is, its first bytes say. The metadata came before them,
 	// and a source can change in between, or describe a file otherwise than it
 	// serves it.
-	body, empty := begin(f)
+	source := &sourceReader{r: f}
+	body, empty := begin(source)
+
+	// The time ran out before the first byte came. Said here, since the cache would
+	// refuse to be written to by then and be blamed for it.
+	if source.err != nil && !source.gave && ctx.Err() != nil {
+		return fetched{}, &sourceError{fmt.Errorf("%w: %s: %w", ErrDownloadFailed, name, source.err)}
+	}
 
 	served, err := f.Stat()
 	if err != nil {
@@ -744,9 +756,6 @@ func (c *Client) transfer(ctx context.Context, id EndpointID, ep Endpoint, src, 
 	}
 
 	info, tag = served, servedTag
-
-	source := &sourceReader{r: body}
-	body = source
 
 	if cfg.progress != nil {
 		body = &progressReader{r: body, total: info.Size(), read: offset, onProgress: cfg.progress}

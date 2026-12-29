@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"time"
 
 	"github.com/TuSKan/astrogo/logging"
@@ -22,16 +23,22 @@ func (e *sourceError) Unwrap() error { return e.error }
 // call: the client's [RetryPolicy], [WithRetries], and the waits between the
 // attempts, a Retry-After among them, all of it before call ends.
 //
-// A host that gives no answer to the first attempt is not asked again, and is
-// remembered as such: the wait for it may have been most of the time there was.
+// A host that is [silent] from the start is not asked again, and is remembered as
+// such: the wait for it may have been most of the time there was. One that has
+// answered is only failing when it gives no answer later on.
 //
 // call is the context that try works under, with the deadline of all attempts,
 // and caller the one it was made from.
 func (c *Client) retry(caller, call context.Context, id EndpointID, host string, try func() error) error {
 	for n := 1; ; n++ {
 		err := try()
-		if n == 1 {
+
+		switch {
+		case n > 1:
+		case silent(err):
 			err = c.heard(caller, host, err)
+		default:
+			_ = c.heard(caller, host, nil) // it answered, however the attempt ended
 		}
 
 		attempt, retryAfter, failed := attemptOf(n, err)
@@ -48,7 +55,9 @@ func (c *Client) retry(caller, call context.Context, id EndpointID, host string,
 
 		wait, again := t.own.Next(call, attempt, retryAfter)
 		if again {
-			logging.InfoContext(call, "asking the source again", "endpoint", id, "host", host,
+			// At Warn, as a download is logged: a source can have a call wait for
+			// minutes, which otherwise looks like a hang.
+			logging.WarnContext(call, "asking the source again", "endpoint", id, "host", host,
 				"attempt", n+1, "wait", wait, "error", err)
 
 			select {
@@ -68,11 +77,26 @@ func (c *Client) retry(caller, call context.Context, id EndpointID, host string,
 	}
 }
 
+// silent reports whether err is that of a source which gave no answer at all. A
+// file is asked for with a HEAD first, so a source that gives a GET none has
+// answered already. An error that is not the source's own, but wraps that of a
+// request which a check or the download policy made, says nothing about it.
+func silent(err error) bool {
+	source, ok := errors.AsType[*sourceError](err)
+	if !ok {
+		return false
+	}
+
+	request, ok := errors.AsType[*url.Error](source)
+
+	return ok && request.Op == "Head"
+}
+
 // attemptOf is err, with which attempt n of a file ended, as a [RetryPolicy]
 // sees it, with the Retry-After header of the answer. It is no attempt that
-// failed when there is no error, when the error is not the source's, or when it
-// is one that no other attempt would change: a file that is of another version or
-// another length, or a host with no answer at all.
+// failed when there is no error, when the error is not the source's, or when it is
+// none of a busy, a failing or a slow source: a file that changed while it was
+// read, one of another length, or a host with no answer at all.
 func attemptOf(n int, err error) (a Attempt, retryAfter string, failed bool) {
 	if _, ok := errors.AsType[*sourceError](err); !ok || errors.Is(err, ErrUnreachable) {
 		return Attempt{}, "", false
@@ -90,7 +114,7 @@ func attemptOf(n int, err error) (a Attempt, retryAfter string, failed bool) {
 	switch {
 	case errors.As(err, &status):
 		return Attempt{Number: n, StatusCode: status.HTTPStatus()}, retryAfter, true
-	case errors.Is(err, io.ErrUnexpectedEOF), noAnswerIn(err):
+	case errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, context.DeadlineExceeded), noAnswerIn(err):
 		return Attempt{Number: n, Err: err}, "", true
 	default:
 		return Attempt{}, "", false

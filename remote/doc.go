@@ -79,9 +79,9 @@
 // object and its size; a cache hit logs nothing.
 //
 // [SetPolicy] decides otherwise. Every download asks the policy first, once
-// against the endpoint's registered estimate before any request and again
-// against the size the source actually reports, and a refusal is
-// [ErrDownloadDenied] naming the file, its size and its source:
+// against the endpoint's registered estimate before any request and again,
+// when it is another one, against the size the source actually reports, and a
+// refusal is [ErrDownloadDenied] naming the file, its size and its source:
 //
 //	remote.SetPolicy(func(ep remote.Endpoint, size int64) error {
 //		if size > 500<<20 {

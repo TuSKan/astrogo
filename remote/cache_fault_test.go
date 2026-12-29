@@ -3,12 +3,14 @@ package remote
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/url"
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -57,6 +59,20 @@ type faultCache struct {
 	exclErr    error
 }
 
+// testHosts counts the hosts that testHost gave.
+var testHosts atomic.Int64
+
+// testHost is the host of a URL for t alone, another one in every run of t: what
+// a mem:// one holds, or was registered under it, stays, and a later run under
+// -count would find that of the first.
+func testHost(t *testing.T) string {
+	t.Helper()
+
+	name := strings.NewReplacer("/", "-", "_", "-").Replace(strings.ToLower(t.Name()))
+
+	return fmt.Sprintf("%s-%d", name, testHosts.Add(1))
+}
+
 // newFaultCache returns a client over a faultCache wrapping a fresh
 // directory, and that directory's OS path.
 func newFaultCache(ctx context.Context, t *testing.T) (c *Client, fc *faultCache, dir string) {
@@ -82,7 +98,7 @@ func newFaultCache(ctx context.Context, t *testing.T) (c *Client, fc *faultCache
 		removeErr:  map[string]error{},
 	}
 
-	host := strings.NewReplacer("/", "-", "_", "-").Replace(strings.ToLower(t.Name()))
+	host := testHost(t)
 	faultCaches.Store(host, fc)
 
 	c = NewClient()

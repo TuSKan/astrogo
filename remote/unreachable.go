@@ -23,7 +23,10 @@ import (
 //
 // A status the service sent is an [HTTPError], never this: a host that
 // answers 404 or 503 answered. Neither is a request the caller's own context
-// ended, which says nothing about the host.
+// ended, which says nothing about the host. Nor is a later request of a
+// [GetFile] or an [Exists] that gets no answer from a source which gave one
+// earlier in the call: that attempt failed, and the error of the last is
+// [ErrRetriable].
 var ErrUnreachable = errors.New("remote: no answer")
 
 // defaultUnreachableCooldown is how long a Client remembers a host that gave
