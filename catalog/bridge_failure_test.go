@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/TuSKan/astrogo/angle"
@@ -268,6 +269,54 @@ func TestALooseMatchNeedsEveryAnswer(t *testing.T) {
 
 		if got, err := resolverOf(0, []resolve.Provider{nebula, answered}).Resolve(t.Context(), "Merope"); err != nil || got.ID != "NGC1435" {
 			t.Errorf("%s: Resolve = %q, %v; want the match", why, got.ID, err)
+		}
+	}
+}
+
+// searchedFor is a provider that resolves no name, for the reason lookup, and
+// counts the searches it is asked for.
+type searchedFor struct {
+	unresolving
+
+	searches *atomic.Int32
+}
+
+func (p searchedFor) Search(ctx context.Context, query string) ([]Target, error) {
+	p.searches.Add(1)
+
+	return p.unresolving.Search(ctx, query)
+}
+
+// TestNothingIsSearchedForPastAnOutage: whatever a search finds is not returned
+// once a catalog could not say whether it holds the name, so none is asked to
+// search. MAST takes 12 seconds to say that it cannot reach SIMBAD.
+func TestNothingIsSearchedForPastAnOutage(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		why    string
+		lookup error
+		want   int32
+	}{
+		{"an outage", errOutage, 0},
+		{"several objects", resolve.ErrAmbiguous, 1},
+		{"no such object", nil, 1},
+	} {
+		var searches atomic.Int32
+
+		// The one that answered is not asked again either.
+		r := resolverOf(0, []resolve.Provider{
+			searchedFor{unresolving{mockProvider: &mockProvider{name: "mast"}, lookup: tc.lookup}, &searches},
+			looseMatch{&mockProvider{name: "openngc"}, Target{ID: "NGC1435", Name: "Merope Nebula"}},
+			searchedFor{unresolving{mockProvider: &mockProvider{name: "sbdb"}}, &searches},
+		})
+
+		if got, err := r.Resolve(t.Context(), "Merope"); (tc.want == 0) != errors.Is(err, errOutage) || (tc.want == 0) != (got.ID == "") {
+			t.Errorf("%s: Resolve = %q, %v", tc.why, got.ID, err)
+		}
+
+		if n := searches.Load(); n != 2*tc.want {
+			t.Errorf("%s: two catalogs were asked for %d searches, want %d", tc.why, n, 2*tc.want)
 		}
 	}
 }

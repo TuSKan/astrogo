@@ -346,11 +346,11 @@ func (fs failures) silent() bool {
 // A provider that resolves the name wins outright: the failures of the others
 // asked for that name are not reported, because the question was answered.
 //
-// A name that none resolves is searched for, and the best match is returned
-// only if every provider answered. While SIMBAD is out, the best match for the
-// star Merope is the Merope Nebula, so the outage is returned instead. A
-// provider that finds several objects of that name, [ErrAmbiguous], has
-// answered.
+// A name that none resolves is searched for once every provider has answered,
+// and the best match is returned only if each answers the search too. While
+// SIMBAD is out, the best match for the star Merope is the Merope Nebula, so the
+// outage is returned instead. A provider that finds several objects of that
+// name, [ErrAmbiguous], has answered.
 //
 // The catalogs bridged in for the object found are another question. One of
 // them that cannot answer, as Gaia during an outage, fails the call. A target
@@ -403,14 +403,15 @@ func (r *Resolver) Resolve(ctx context.Context, query string) (Target, error) {
 	// provider's hit unless it was merged with a later one.
 	objects := r.reconcile(ctx, candidates)
 
-	if len(objects) == 0 {
+	// The best match of the catalogs that answered can be another object than
+	// the one a silent catalog would have resolved. So nothing is searched for
+	// after a catalog was silent, and nothing found while one is.
+	if len(objects) == 0 && !unasked.silent() {
 		var more failures
 
 		objects, more = r.search(ctx, query)
 		unasked = append(unasked, more...)
 
-		// The best match of the catalogs that answered can be another object
-		// than the one a silent catalog would have resolved.
 		if unasked.silent() {
 			objects = nil
 		}
