@@ -118,6 +118,10 @@ func TestDetrendMatchesBruteForce(t *testing.T) {
 			}
 
 			flux := 100 + r.NormFloat64()
+			if r.IntN(4) == 0 {
+				flux = math.Round(flux) // which others in the window have too
+			}
+
 			if r.IntN(8) == 0 {
 				flux = -flux
 			}
@@ -179,6 +183,42 @@ func TestDetrendMatchesBruteForce(t *testing.T) {
 			!slices.Equal(got.FluxSigma, want.FluxSigma) || !slices.Equal(got.Segments, want.Segments) {
 			t.Fatalf("trial %d (n %d, width %v, gap %v, min %d): Detrend kept %v, brute force %v", trial, n, width, gap, minSamples, kept, wantKept)
 		}
+	}
+}
+
+// BenchmarkDetrend normalizes a light curve of each mission, with the window of
+// a transit search: Kepler's 3.7 years of one exposure every 29.4 minutes, in 17
+// quarters, and a TESS sector's 27 days of one every 2 minutes.
+func BenchmarkDetrend(b *testing.B) {
+	for _, m := range []struct {
+		name     string
+		n        int
+		cadence  unit.Duration
+		segments int
+		width    unit.Duration
+	}{
+		{"Kepler", 65536, unit.Minutes(29.4244), 17, unit.Days(2)},
+		{"TESS", 19440, unit.Minutes(2), 1, unit.Days(1)},
+	} {
+		b.Run(m.name, func(b *testing.B) {
+			r := rand.New(rand.NewPCG(1404, 2))
+
+			var c timeseries.LightCurve
+			for i := range m.n {
+				c.TimeOffsets = append(c.TimeOffsets, unit.Duration(float64(i)*m.cadence.Seconds()))
+				c.Flux = append(c.Flux, 1000+math.Sin(float64(i)/500)+r.NormFloat64())
+				c.FluxSigma = append(c.FluxSigma, 1)
+				c.Segments = append(c.Segments, i*m.segments/m.n)
+			}
+
+			b.ReportAllocs()
+
+			for b.Loop() {
+				if _, _, err := timeseries.Detrend(c, m.width, unit.Days(.5), 10, nil); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
 
