@@ -440,7 +440,8 @@ func TestExistsTellsAbsentFromRefused(t *testing.T) {
 	}
 }
 
-// refusingServer answers every request with code. With servesHEAD set it
+// refusingServer answers every request with code, and one that says when to ask
+// again with a Retry-After header of 120 seconds. With servesHEAD set it
 // answers a HEAD as if the object were there, so an Open succeeds and the
 // first read is refused, as STScI's archive refused the Kepler target pixel
 // files of a nightly run.
@@ -456,7 +457,21 @@ func (s refusingServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if retryAfter := retryAfterOf(s.code); retryAfter != "" {
+		w.Header().Set("Retry-After", retryAfter)
+	}
+
 	w.WriteHeader(s.code)
+}
+
+// retryAfterOf is the Retry-After header of a refusingServer's answer, empty for
+// none.
+func retryAfterOf(code int) string {
+	if code == http.StatusTooManyRequests || code == http.StatusServiceUnavailable {
+		return "120"
+	}
+
+	return ""
 }
 
 // openThen is a request that opens de440s.bsp and returns what read makes of
@@ -508,7 +523,8 @@ func seek(offset int64, whence int) func(fs.File) error {
 
 // TestHTTPRefusalKeepsItsStatus: a refusal matches the error a caller of any
 // backend matches, and still carries its status, by which
-// testutil.UpstreamFailure tells an outage from a request astrogo got wrong.
+// testutil.UpstreamFailure tells an outage from a request astrogo got wrong, and
+// when the server says to ask again.
 // Only the first was true, so every file outage was reported as astrogo's own
 // failure. It is not a *url.Error, which is how remote tells a host that gave
 // no answer from one that did.
@@ -590,6 +606,11 @@ func TestHTTPRefusalKeepsItsStatus(t *testing.T) {
 
 				if status.HTTPStatus() != tc.code {
 					t.Errorf("status %d, want %d", status.HTTPStatus(), tc.code)
+				}
+
+				var wait interface{ RetryAfter() string }
+				if !errors.As(err, &wait) || wait.RetryAfter() != retryAfterOf(tc.code) {
+					t.Errorf("%v does not carry the Retry-After header %q", err, retryAfterOf(tc.code))
 				}
 
 				if _, outage := testutil.UpstreamFailure(err); outage != tc.outage {
