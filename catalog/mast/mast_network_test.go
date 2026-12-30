@@ -4,7 +4,9 @@ package mast
 
 import (
 	"context"
+	"errors"
 	"io/fs"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +27,18 @@ func requireMast(t *testing.T) {
 	testutil.RequireReachable(t, "mast.stsci.edu:443")
 }
 
+// skipWhileSIMBADIsOut skips the test when err is MAST's report that it could not
+// connect to SIMBAD, which is then no fault of the provider's: "SantaError: Unable
+// to connect to SimbadCFA Service". The "Disabled resolver SIMBAD" that comes
+// with every answer since is no such report.
+func skipWhileSIMBADIsOut(t *testing.T, err error) {
+	t.Helper()
+
+	if errors.Is(err, ErrAPIError) && strings.Contains(err.Error(), "SantaError: Unable to connect to Simbad") {
+		t.Skipf("MAST cannot reach SIMBAD, and says so: %v", err)
+	}
+}
+
 func TestMastNetworkResolve(t *testing.T) {
 	requireMast(t)
 
@@ -41,6 +55,7 @@ func TestMastNetworkResolve(t *testing.T) {
 	var targets []resolve.Target
 
 	iter(func(tar resolve.Target, err error) bool {
+		skipWhileSIMBADIsOut(t, err)
 		testutil.SkipOnUpstreamFailure(t, err)
 
 		if err != nil {
@@ -58,6 +73,28 @@ func TestMastNetworkResolve(t *testing.T) {
 
 	if !targets[0].HasCoord {
 		t.Fatalf("Expected ICRS coordinates mapped properly")
+	}
+}
+
+// TestMASTDoesNotTakeANebulaForAStar: lam Cen is a star, and IC 2944 the nebula
+// beside it, whose name NED gives with the star's position. While MAST cannot
+// reach SIMBAD the name is an error, and with SIMBAD it is the star's.
+func TestMASTDoesNotTakeANebulaForAStar(t *testing.T) {
+	requireMast(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	got, err := New().Resolve(ctx, "lam Cen")
+	if err != nil {
+		skipWhileSIMBADIsOut(t, err)
+		testutil.SkipOnUpstreamFailure(t, err)
+		t.Fatalf("Resolve: %v", err)
+	}
+
+	// SIMBAD's name for it, as "* alf Cen" is for its neighbor.
+	if resolve.Normalize(got.ID) != resolve.Normalize("* lam Cen") || !got.HasCoord {
+		t.Errorf("Resolve(lam Cen) = %q, with a position %t; want the star", got.ID, got.HasCoord)
 	}
 }
 

@@ -71,7 +71,7 @@ func Detrend(c LightCurve, width, gap unit.Duration, minSamples int, mask []bool
 	half := width / 2
 	medians := make([]float64, n)
 
-	var window []float64
+	var window []float64 // the unmasked fluxes of the window, ascending
 
 	// Each pass takes one stretch of a segment without a gap, in time order.
 	for first := 0; first < n; {
@@ -81,30 +81,28 @@ func Detrend(c LightCurve, width, gap unit.Duration, minSamples int, mask []bool
 			last++
 		}
 
+		window = window[:0]
+
 		lo, hi := first, first
 		for _, i := range order[first:last] {
 			t := c.TimeOffsets[i]
-			for c.TimeOffsets[order[lo]] < t-half {
-				lo++
+			for ; hi < last && c.TimeOffsets[order[hi]] <= t+half; hi++ {
+				if k := order[hi]; mask == nil || !mask[k] {
+					at, _ := slices.BinarySearch(window, c.Flux[k])
+					window = slices.Insert(window, at, c.Flux[k])
+				}
 			}
 
-			for hi < last && c.TimeOffsets[order[hi]] <= t+half {
-				hi++
-			}
-
-			window = window[:0]
-
-			for _, k := range order[lo:hi] {
-				if mask == nil || !mask[k] {
-					window = append(window, c.Flux[k])
+			for ; c.TimeOffsets[order[lo]] < t-half; lo++ {
+				if k := order[lo]; mask == nil || !mask[k] {
+					at, _ := slices.BinarySearch(window, c.Flux[k])
+					window = slices.Delete(window, at, at+1)
 				}
 			}
 
 			medians[i] = math.NaN()
 
 			if len(window) >= minSamples {
-				slices.Sort(window)
-
 				m := len(window) / 2
 				if medians[i] = window[m]; len(window)%2 == 0 {
 					medians[i] = .5*window[m-1] + .5*window[m]

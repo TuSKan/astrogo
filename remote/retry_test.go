@@ -1279,6 +1279,34 @@ func TestWhatEndsTheWait(t *testing.T) {
 	}
 }
 
+// TestRetryAsksNoSourceThatIsCutOff: another goroutine can cut an endpoint off
+// after a call has looked at it and before the call asks its source.
+func TestRetryAsksNoSourceThatIsCutOff(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		cut  func(c *Client)
+		want error
+	}{
+		"a disabled endpoint":   {func(c *Client) { c.Disable(NAIFSPK) }, ErrEndpointDisabled},
+		"a client gone offline": {func(c *Client) { c.SetOffline(true) }, ErrOffline},
+	} {
+		c := NewClient()
+		tc.cut(c)
+
+		attempts := 0
+
+		err := c.retry(t.Context(), t.Context(), NAIFSPK, "source.invalid", func() error {
+			attempts++
+
+			return nil
+		})
+		if !errors.Is(err, tc.want) || attempts != 0 {
+			t.Errorf("%s: retry = %v after %d attempts, want %v after none", name, err, attempts, tc.want)
+		}
+	}
+}
+
 // mutableCopy is [scripted], of a Mutable file whose copy in the cache is of an
 // earlier version.
 func mutableCopy(t *testing.T, script ...answer) (*Client, *scriptedSource) {
