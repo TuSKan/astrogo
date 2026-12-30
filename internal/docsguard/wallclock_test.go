@@ -33,6 +33,7 @@ var wallClockAllowed = map[string]string{
 	"remote/file/promote_test.go":                           "a failed promotion that waiting cannot cure must be reported at once; how long Close took is the subject",
 	"remote/file/promote_windows_test.go":                   "a promotion's wait on a held destination is bounded and ends with its context; how long Close waited is the subject",
 	"remote/file/trylock_test.go":                           "a lock's age is measured from the present; the tests need one under 30 minutes old and one past it",
+	"remote/retry_test.go":                                  "the wait between attempts, on a testing/synctest clock; elapsed time is the subject",
 	"remote/unreachable_test.go":                            "a silent host's cooldown is defined relative to now, and a refusal's speed is the subject",
 	"remote/unreachable_source_test.go":                     "a silent source's freshness check is bounded by a timeout; how long it waited is the subject",
 	"skybrightness/dataset/airglow/almanac_network_test.go": "queries a live service for the current sky",

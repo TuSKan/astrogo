@@ -52,6 +52,7 @@ type faultCache struct {
 	failListAt map[string]int   // fail a directory's nth listing, from 1; -1 fails every one
 	missingDir map[string]bool  // report the directory as absent
 	infoErr    map[string]error // what Info of a name returns
+	statTakes  map[string]time.Duration
 	statErr    map[string]error
 	openErr    map[string]error
 	createErr  map[string]error
@@ -92,6 +93,7 @@ func newFaultCache(ctx context.Context, t *testing.T) (c *Client, fc *faultCache
 		failListAt: map[string]int{},
 		missingDir: map[string]bool{},
 		infoErr:    map[string]error{},
+		statTakes:  map[string]time.Duration{},
 		statErr:    map[string]error{},
 		openErr:    map[string]error{},
 		createErr:  map[string]error{},
@@ -108,6 +110,8 @@ func newFaultCache(ctx context.Context, t *testing.T) (c *Client, fc *faultCache
 }
 
 func (f *faultCache) Stat(name string) (fs.FileInfo, error) {
+	time.Sleep(f.statTakes[name])
+
 	if err := f.statErr[name]; err != nil {
 		return nil, err
 	}

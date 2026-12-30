@@ -279,7 +279,7 @@ func TestACacheThatFailsItsReaderIsNoRefusal(t *testing.T) {
 
 				_, err := fs.ReadFile(fsys, key)
 
-				return err
+				return err //nolint:wrapcheck // as the reader met it
 			})
 
 			_ = assertRefused(t, c, errCacheFault, read)

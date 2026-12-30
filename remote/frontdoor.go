@@ -432,7 +432,8 @@ type APIOption = api.Option
 type HTTPError = api.HTTPError
 
 // RetryPolicy decides whether a failed attempt is worth repeating, of an API
-// call or of a download.
+// call or of a download. It is not asked about a file whose source gives its first
+// request no answer: that is [ErrUnreachable].
 type RetryPolicy = api.RetryPolicy
 
 // Attempt is one request's outcome, as [RetryPolicy] sees it.
