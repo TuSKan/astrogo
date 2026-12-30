@@ -359,7 +359,8 @@ func fold(t, period float64) float64 {
 // bins. bins[g] is the g-th group's bin on the first cycle and bins[groups+g]
 // its bin on the second, both non-decreasing in g. tree is a sum tree over
 // the groups in that order, and prefix[g] and suffix[g] sum those before and
-// from g. measured[j] and measured[n+j] are the j-th of the n measurements'
+// from g. slack is how far off a difference of two prefixes can be, by
+// slackFor. measured[j] and measured[n+j] are the j-th of the n measurements'
 // bins on the two cycles.
 type order struct {
 	groups         int
@@ -367,6 +368,7 @@ type order struct {
 	bins, measured []int64
 	tree           []sums
 	prefix, suffix []sums
+	slack          sums
 	counts         [][1 << radixBits]int
 }
 
@@ -519,12 +521,19 @@ func merge(ordered []keyed) int {
 func (o *order) accumulate() {
 	g := o.groups
 
-	var s, c sums
+	var (
+		s, c     sums
+		absolute float64
+	)
 
 	for j := range g {
-		s, c = compensated(s, c, o.tree[g+j])
+		x := o.tree[g+j]
+		s, c = compensated(s, c, x)
 		o.prefix[j+1] = s.plus(c)
+		absolute += math.Abs(x.flux)
 	}
+
+	o.slack = slackFor(o.prefix[g].weight, absolute)
 
 	s, c = sums{}, sums{}
 
@@ -534,6 +543,21 @@ func (o *order) accumulate() {
 	}
 
 	o.suffix[g] = sums{}
+}
+
+// sides sums the groups from lo to hi, where a box is, and the others, its
+// baseline. Past the last group a box goes on with the first, hi counting on.
+func (o *order) sides(lo, hi int) (inner, outer sums) {
+	n := o.groups
+	tree := o.tree[:2*n]
+
+	if hi > n {
+		// The box holds a prefix and a suffix of the order, and the baseline lies
+		// between them.
+		return o.prefix[hi-n].plus(o.suffix[lo]), sumRange(tree, hi-n, lo)
+	}
+
+	return sumRange(tree, lo, hi), o.prefix[lo].plus(o.suffix[hi])
 }
 
 // compensated adds x to the running sum s, carrying each addition's exact
@@ -620,7 +644,7 @@ func searchWidth(best *Trial, chosen *box, o *order, step, origin, requested flo
 
 	d := unit.Days(duration)
 	n := o.groups
-	bins, tree := o.bins[:2*n], o.tree[:2*n]
+	bins := o.bins[:2*n]
 	stop := int64(math.Ceil(period / step))
 	mid0 := wrap(wrap(origin, period)+duration/2, period)
 	// Even in a gap, check the point where canonical midpoints wrap to zero:
@@ -637,16 +661,8 @@ func searchWidth(best *Trial, chosen *box, o *order, step, origin, requested flo
 			hi++
 		}
 
-		if hi > lo && hi-lo < n {
-			var inner, outer sums
-
-			if hi > n {
-				// The window wraps: it holds a prefix and a suffix of the
-				// order, and the baseline lies between them.
-				inner, outer = o.prefix[hi-n].plus(o.suffix[lo]), sumRange(tree, hi-n, lo)
-			} else {
-				inner, outer = sumRange(tree, lo, hi), o.prefix[lo].plus(o.suffix[hi])
-			}
+		if hi > lo && hi-lo < n && !o.weaker(lo, hi, best.Power) {
+			inner, outer := o.sides(lo, hi)
 
 			depth, power, err := fit(inner, outer, best.Period)
 			if err != nil {
