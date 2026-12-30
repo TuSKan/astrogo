@@ -50,11 +50,13 @@ var (
 	// version at the source, or a new client, fetches again.
 	ErrRejectedSource = errors.New("remote: source still serves a refused copy")
 
-	// ErrRetriable marks a failure that was retried and failed anyway.
+	// ErrRetriable marks a failure that was retried and failed anyway, of an API
+	// call as of a download.
 	//
-	// remote/api's Client wraps it around the final *api.HTTPError whenever the
-	// client's retry policy would have retried that status — which, arriving as
-	// the final answer, means the attempts ran out or were disabled.
+	// It is wrapped around the last attempt's error when the client's retry policy
+	// would have retried that failure: the attempts or the time ran out, or retries
+	// are off. A host that gave no answer is [ErrUnreachable] instead, but for a
+	// download whose source had answered an earlier request of the call.
 	//
 	// The point is that a caller can tell the two kinds of non-2xx apart:
 	//
@@ -69,16 +71,16 @@ var (
 	//		// produce exactly the same answer.
 	//	}
 	//
-	// The *api.HTTPError is wrapped rather than replaced, so errors.As still
-	// reaches the status and body underneath.
+	// The attempt's own error is wrapped rather than replaced, so errors.As still
+	// reaches an API's *api.HTTPError, with its status and body, and a download's
+	// status as [ErrDownloadFailed] shows.
 	//
 	// Which statuses qualify is [github.com/TuSKan/astrogo/remote/api.RetryPolicy]'s
 	// decision; [github.com/TuSKan/astrogo/remote/api.DefaultRetryPolicy] is the
 	// answer without one.
 	//
 	// The value is remote/api's own, so errors.Is matches whichever name a
-	// caller reached for: the wrapping happens down there and the documented
-	// name is up here.
+	// caller reached for.
 	ErrRetriable = api.ErrRetriable
 
 	// ErrNotFileEndpoint is returned by GetFile for an endpoint

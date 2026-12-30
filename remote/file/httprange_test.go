@@ -855,17 +855,19 @@ func TestHTTPClosesEveryAnswer(t *testing.T) {
 					tc.get(w, first, last)
 				})
 
-				counted := &countingTransport{RoundTripper: http.DefaultTransport}
+				// Not over http.DefaultTransport: a server that another test closes
+				// can take an answer from a request over that.
+				counted := &countingTransport{RoundTripper: f.fsys.client.Transport}
 				f.fsys.client.Transport = counted
 
-				_, _ = read(f, 100, 100)
+				_, readErr := read(f, 100, 100)
 
 				if err := f.Close(); err != nil {
 					t.Errorf("Close: %v", err)
 				}
 
 				if opened, closed := counted.opened.Load(), counted.closed.Load(); opened == 0 || opened != closed {
-					t.Errorf("%d answers, of which %d were closed", opened, closed)
+					t.Errorf("%d answers, of which %d were closed; the read ended with %v", opened, closed, readErr)
 				}
 			})
 		}

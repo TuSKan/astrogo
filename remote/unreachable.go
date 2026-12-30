@@ -23,7 +23,11 @@ import (
 //
 // A status the service sent is an [HTTPError], never this: a host that
 // answers 404 or 503 answered. Neither is a request the caller's own context
-// ended, which says nothing about the host.
+// ended, which says nothing about the host. Nor is a later request of a
+// [GetFile] or an [Exists] that gets no answer from a source which gave one
+// earlier in the call: that attempt failed, and the error of the last is
+// [ErrRetriable]. A host that sends a file's request on to one that gives no
+// answer counts as giving none itself.
 var ErrUnreachable = errors.New("remote: no answer")
 
 // defaultUnreachableCooldown is how long a Client remembers a host that gave
@@ -87,50 +91,45 @@ func (c *Client) answering(host string) error {
 		ErrUnreachable, host, since.Round(time.Second), (c.cooldown - since).Round(time.Second), last.err)
 }
 
-// heardFile is [Client.heard] for a request to a file source: it remembers host
-// when err is a transport failure with no answer, a refused connection or a
-// timeout, and forgets it on any answer. The http backend reports a status as
-// an error of its own, so the transport failure is told apart by its type, the
-// *url.Error net/http returns for a request that got no response, rather than
-// by api.ErrNoResponse. Not by net.Error: syscall.Errno satisfies it, and a
-// file:// source's missing file would then be a host that gave no answer.
-func (c *Client) heardFile(ctx context.Context, host string, err error) {
-	var transport *url.Error
-
-	silent := err != nil && errors.As(err, &transport)
-
-	c.noAnswerMu.Lock()
-	defer c.noAnswerMu.Unlock()
-
-	switch {
-	case !silent:
-		delete(c.noAnswer, host)
-	case ctx.Err() == nil && c.cooldown > 0:
-		c.noAnswer[host] = noAnswer{at: time.Now(), err: err}
-	}
-}
-
 // heard records how a request to host ended, and returns its error, wrapped
 // in [ErrUnreachable] when the host gave no answer. Any answer, an
 // [HTTPError] included, clears what c remembers about the host. A request the
 // caller's own context ended records nothing.
 func (c *Client) heard(ctx context.Context, host string, err error) error {
-	switch {
-	case err == nil || !errors.Is(err, api.ErrNoResponse):
-		c.noAnswerMu.Lock()
-		delete(c.noAnswer, host)
-		c.noAnswerMu.Unlock()
-
-		return err
-	case ctx.Err() != nil:
+	silent := noAnswerIn(err)
+	if silent && ctx.Err() != nil {
 		return err
 	}
 
 	c.noAnswerMu.Lock()
+	defer c.noAnswerMu.Unlock()
+
+	if !silent {
+		delete(c.noAnswer, host)
+
+		return err
+	}
+
 	if c.cooldown > 0 {
 		c.noAnswer[host] = noAnswer{at: time.Now(), err: err}
 	}
-	c.noAnswerMu.Unlock()
 
 	return fmt.Errorf("%w: %s: %w", ErrUnreachable, host, err)
+}
+
+// noAnswerIn reports whether err is that of a request which got no response: a
+// refused connection, or a timeout. An API call's says so itself. A file
+// source's is the *url.Error of net/http, which the http backend passes on, while
+// it reports a status as an error of its own. It is not told by net.Error:
+// syscall.Errno satisfies that, and a file:// source's missing file would be a
+// host that gave no answer. A *url.Error is also what net/url gives for a URL it
+// cannot parse, which was never asked of a host.
+func noAnswerIn(err error) bool {
+	if errors.Is(err, api.ErrNoResponse) {
+		return true
+	}
+
+	transport, ok := errors.AsType[*url.Error](err)
+
+	return ok && transport.Op != "parse"
 }

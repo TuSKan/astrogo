@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -179,16 +180,8 @@ func TestRetryPolicySeesTheAttemptNumber(t *testing.T) {
 		t.Errorf("server saw %d requests, want 2 — the policy stopped at attempt 2", got)
 	}
 
-	if len(seen) < 2 {
-		t.Fatalf("policy was consulted %d times, want at least 2", len(seen))
-	}
-
-	if seen[0] != 1 {
-		t.Errorf("first attempt reported Number = %d, want 1 — the count is 1-based", seen[0])
-	}
-
-	if seen[1] != 2 {
-		t.Errorf("second attempt reported Number = %d, want 2 — the count does not advance", seen[1])
+	if want := []int{1, 2}; !slices.Equal(seen, want) {
+		t.Errorf("the policy was asked about attempts %v, want %v: each once, counted from 1", seen, want)
 	}
 }
 

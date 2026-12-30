@@ -51,8 +51,8 @@ func WithTimeout(d time.Duration) Option {
 	return func(c *config) { c.timeout = d }
 }
 
-// WithRetries sets how many times a retriable failure is re-attempted.
-// Zero disables retrying.
+// WithRetries sets how many times a retriable failure is re-attempted, three
+// without it. Zero disables retrying.
 func WithRetries(n int) Option {
 	return func(c *config) { c.retries = n }
 }
@@ -292,17 +292,16 @@ func (c *Client) PostJSON(ctx context.Context, baseURL string, path string, payl
 func (c *Client) do(ctx context.Context, method, full, contentType string, body []byte) (io.ReadCloser, error) {
 	ctx, cancel := c.budget(ctx)
 
-	retries := c.retries
-	if method == http.MethodPost && !c.idempotentPost {
-		retries = 0
-	}
+	repeatable := method != http.MethodPost || c.idempotentPost
 
 	for attempt := 1; ; attempt++ {
 		resp, err := c.send(ctx, method, full, contentType, body)
 
 		a := Attempt{Number: attempt, Err: err}
+		header := ""
+
 		if resp != nil {
-			a.StatusCode = resp.StatusCode
+			a.StatusCode, header = resp.StatusCode, resp.Header.Get("Retry-After")
 		}
 
 		// A 300 has content: SBDB lists the objects a name matches under it. The
@@ -312,10 +311,11 @@ func (c *Client) do(ctx context.Context, method, full, contentType string, body 
 			return &budgetedBody{ReadCloser: resp.Body, cancel: cancel}, nil
 		}
 
-		if attempt <= retries && ctx.Err() == nil && c.retryPolicy(a) {
-			wait := retryWait(resp, attempt)
+		// Asked once of an attempt, since a caller's policy may count them.
+		retriable := c.Retriable(a)
 
-			if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > wait {
+		if repeatable && retriable {
+			if wait, ok := c.Next(ctx, a, header); ok {
 				discard(resp)
 
 				if sleep(ctx, wait) == nil {
@@ -324,7 +324,7 @@ func (c *Client) do(ctx context.Context, method, full, contentType string, body 
 			}
 		}
 
-		return c.failure(resp, err, a, cancel)
+		return c.failure(resp, err, retriable, cancel)
 	}
 }
 
@@ -376,7 +376,7 @@ func (c *Client) send(ctx context.Context, method, full, contentType string, bod
 // failures in it, and wraps [ErrRetriable] when the policy would have
 // retried that status: the attempts ran out, rather than the request being
 // wrong.
-func (c *Client) failure(resp *http.Response, err error, a Attempt, cancel context.CancelFunc) (io.ReadCloser, error) {
+func (c *Client) failure(resp *http.Response, err error, retriable bool, cancel context.CancelFunc) (io.ReadCloser, error) {
 	defer cancel()
 
 	if err != nil {
@@ -390,7 +390,7 @@ func (c *Client) failure(resp *http.Response, err error, a Attempt, cancel conte
 	detail, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
 	httpErr := &HTTPError{StatusCode: resp.StatusCode, Body: string(detail)}
 
-	if c.retryPolicy(a) {
+	if retriable {
 		return nil, fmt.Errorf("%w: %w", ErrRetriable, httpErr)
 	}
 

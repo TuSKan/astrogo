@@ -79,9 +79,9 @@
 // object and its size; a cache hit logs nothing.
 //
 // [SetPolicy] decides otherwise. Every download asks the policy first, once
-// against the endpoint's registered estimate before any request and again
-// against the size the source actually reports, and a refusal is
-// [ErrDownloadDenied] naming the file, its size and its source:
+// against the endpoint's registered estimate before any request and again,
+// when it is another one, against the size the source actually reports, and a
+// refusal is [ErrDownloadDenied] naming the file, its size and its source:
 //
 //	remote.SetPolicy(func(ep remote.Endpoint, size int64) error {
 //		if size > 500<<20 {
@@ -126,7 +126,13 @@
 // miss downloads under a cross-process lock, staging the bytes and
 // validating them before anything appears at the cache key.
 //
-// A transfer that is cut off keeps what arrived, and the next GetFile asks for
+// A source that is busy, fails or cuts the transfer off is asked again under the
+// client's [RetryPolicy], as an API is, within [Endpoint.DownloadTimeout]. One that
+// gives no answer at all is asked once, and remembered: until the cooldown of
+// [Client.SetUnreachableCooldown] ends, the next call fails at once with
+// [ErrUnreachable].
+//
+// A transfer that is cut off keeps what arrived, and the next attempt asks for
 // the rest alone, when the source proves that it is the rest of the same file;
 // [github.com/TuSKan/astrogo/remote/file.ResumeTag] says what proves it. Any
 // other file is fetched from its start. A source that does not support ranges

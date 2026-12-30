@@ -3,12 +3,14 @@ package remote
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/url"
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,11 +52,26 @@ type faultCache struct {
 	failListAt map[string]int   // fail a directory's nth listing, from 1; -1 fails every one
 	missingDir map[string]bool  // report the directory as absent
 	infoErr    map[string]error // what Info of a name returns
+	statTakes  map[string]time.Duration
 	statErr    map[string]error
 	openErr    map[string]error
 	createErr  map[string]error
 	removeErr  map[string]error
 	exclErr    error
+}
+
+// testHosts counts the hosts that testHost gave.
+var testHosts atomic.Int64
+
+// testHost is the host of a URL for t alone, another one in every run of t: what
+// a mem:// one holds, or was registered under it, stays, and a later run under
+// -count would find that of the first.
+func testHost(t *testing.T) string {
+	t.Helper()
+
+	name := strings.NewReplacer("/", "-", "_", "-").Replace(strings.ToLower(t.Name()))
+
+	return fmt.Sprintf("%s-%d", name, testHosts.Add(1))
 }
 
 // newFaultCache returns a client over a faultCache wrapping a fresh
@@ -76,13 +93,14 @@ func newFaultCache(ctx context.Context, t *testing.T) (c *Client, fc *faultCache
 		failListAt: map[string]int{},
 		missingDir: map[string]bool{},
 		infoErr:    map[string]error{},
+		statTakes:  map[string]time.Duration{},
 		statErr:    map[string]error{},
 		openErr:    map[string]error{},
 		createErr:  map[string]error{},
 		removeErr:  map[string]error{},
 	}
 
-	host := strings.NewReplacer("/", "-", "_", "-").Replace(strings.ToLower(t.Name()))
+	host := testHost(t)
 	faultCaches.Store(host, fc)
 
 	c = NewClient()
@@ -92,6 +110,8 @@ func newFaultCache(ctx context.Context, t *testing.T) (c *Client, fc *faultCache
 }
 
 func (f *faultCache) Stat(name string) (fs.FileInfo, error) {
+	time.Sleep(f.statTakes[name])
+
 	if err := f.statErr[name]; err != nil {
 		return nil, err
 	}

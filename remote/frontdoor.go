@@ -431,13 +431,16 @@ type APIOption = api.Option
 // its body is data, the list of what a request matches.
 type HTTPError = api.HTTPError
 
-// RetryPolicy decides whether a failed attempt is worth repeating.
+// RetryPolicy decides whether a failed attempt is worth repeating, of an API
+// call or of a download. It is not asked about a file whose source gives its first
+// request no answer: that is [ErrUnreachable].
 type RetryPolicy = api.RetryPolicy
 
 // Attempt is one request's outcome, as [RetryPolicy] sees it.
 type Attempt = api.Attempt
 
-// DefaultRetryPolicy retries 429, 5xx other than 501, and transport failures.
+// DefaultRetryPolicy retries 429, 5xx other than 501, and transport failures, a
+// download that is cut off among them.
 func DefaultRetryPolicy(a Attempt) bool { return api.DefaultRetryPolicy(a) }
 
 // DefaultAPITimeout is the per-request timeout an endpoint that registers none
@@ -458,11 +461,13 @@ func WithMinInterval(d time.Duration) APIOption { return api.WithMinInterval(d) 
 // WithAuthToken sets the bearer token sent with every request.
 func WithAuthToken(scheme, token string) APIOption { return api.WithAuthToken(scheme, token) }
 
-// WithRetries sets how many times a failed request is repeated.
+// WithRetries sets how many times a failed request, or a failed download, is
+// repeated: three times without it, and never with zero.
 func WithRetries(n int) APIOption { return api.WithRetries(n) }
 
 // WithUserAgent overrides the User-Agent header.
 func WithUserAgent(ua string) APIOption { return api.WithUserAgent(ua) }
 
-// WithRetryPolicy replaces the rule deciding whether an attempt is repeated.
+// WithRetryPolicy replaces the rule deciding whether an attempt is repeated, of a
+// request or of a download.
 func WithRetryPolicy(p RetryPolicy) APIOption { return api.WithRetryPolicy(p) }

@@ -461,8 +461,8 @@ type Endpoint struct {
 	// Timeout is the API request timeout (KindAPI). Zero means
 	// DefaultAPITimeout.
 	Timeout time.Duration
-	// DownloadTimeout is the whole-transfer timeout (KindFile). Zero means
-	// DefaultDownloadTimeout.
+	// DownloadTimeout bounds a whole download (KindFile): every attempt, and the
+	// waits between them. Zero means DefaultDownloadTimeout.
 	DownloadTimeout time.Duration
 	// Enabled gates all access to the endpoint.
 	Enabled bool
