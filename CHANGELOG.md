@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.31.0] — 2026-12-30
+
+### Added
+- **Constraints with a top.** `plan.AltitudeBand` and `plan.HorizonBand` pass a target between two altitudes or two clearances over the skyline, and `plan.NewTargetIllumination` one whose own disk is lit between two fractions. (#1387)
+- **`resolve.CapFixedObjects`** says that a source's bright list is the same on every date, as SIMBAD's and OpenNGC's are, so a search over many days asks it once. (#1387)
+- **`plan.GatherVisibleCandidates` asks the catalogs once for many searches.** `plan.WithCandidates` then answers for any site, and any window and magnitude limit inside the gathered ones, with no further catalog query. A night's candidates serve `plan.VisibleTonight` from any instant of that night. (#1387)
+- **`plan.VisibleDuring` finds what can be seen in any window**, twilight, an afternoon or a week, under whatever constraints `plan.WithConstraints` adds. `plan.VisibleTonight` is now that search over one astronomical night. A constraint's error about one object leaves that object out, reported with `plan.ErrIncomplete`, and the search goes on. (#1387)
+
+### Changed — BREAKING
+- **`plan.VisibleObject` describes each window it can be seen in.** `Windows` is now `[]VisibleWindow`, which holds the peak, magnitude, constellation, rise, transit, set and note that were on the object; read them from `BestWindow()`. (#1387)
+- **`catalog.Resolver.Resolve` fails when a catalog it needs cannot answer.** That is one it asked about the object found, as Gaia is, or any of them when no catalog resolves the name and only a search matches it: with SIMBAD out, `Resolve("Merope")` was the Merope Nebula. It returned the target and no error. `catalog.Resolver.Search` still returns such a match, beside `catalog.ErrIncomplete`. (#1396)
+- **A mirror says what it serves.** `remote.Endpoint.Mirrors` is a `[]remote.Mirror`: write `{URL: "https://…"}` for each string. A mirror whose `Serves` is set is asked only for a request that names what it needs, in the new last arguments of `remote.PostForm` and `remote.Client.PostForm`. A Gaia DR4 query sent with either has to name `"gaiadr4"`, or it no longer falls back to ARI Heidelberg. (#1401)
+- **`mast.Provider` fails while MAST cannot reach SIMBAD, even where NED has the name.** It returned NED's object and no error: for the star `lam Cen`, the nebula `IC 2944`. That is now `ErrAPIError`, and is not cached. What MAST kept of SIMBAD's answers still resolves. (#1403)
+- **A `sbdb.Provider` value can no longer be compared with `==`**, since it now holds a map. `sbdb.NewProvider` returns a pointer, which still can. (#1387)
+
+### Changed
+- **`plan.ObservableWindows` puts an instant that one constraint rejects to none after it**, and asks a `LimitingMagnitudeConstraint` last. A constraint that returns an error ends the search only where every one before it passed. `plan.Find` is now the same search, so a target that cannot be placed in the sky is an error from it whatever the constraints ask. A search, a schedule and `plan.ObserveTransits` refuse a constraint set up wrong, with a NaN threshold say, before they begin, and a nil constraint is the new `plan.ErrNilConstraint` everywhere. It used to panic. (#1387)
+- **`plan.VisibleTonight` returns an error and no results for an ended context, a nil site or a step it cannot search with.** It used to return what it had so far, panic, and report every candidate as skipped. (#1387)
+- **The error of a failed API request names the host of a status, and keeps what the other hosts said.** When a mirror refused a query, the failures of the hosts asked before it were dropped, so an outage read as a bad query. (#1389)
+- The `examples` module requires v0.30.0, so it resolves against the current release for anyone who fetches it directly. (#1392)
+- **`remote.GetFile` caches a file only when all of it is here.** The copy must be as long as the source says, only a 200 or a 206 counts as the file, where a 202 was cached as an empty one, and a source seen to change during the copy fails the call or starts it over. (#1397)
+- **`bls.Search` and `timeseries.Detrend` are faster, with the same results to the last bit.** The search no longer fits a box that its bound shows to be weaker than the best one so far, and `Detrend` moves one sorted window along instead of sorting each measurement's. (#1404)
+- **`remote.GetFile` and `remote.Exists` ask a file's source again when it is busy, fails or cuts the transfer off**, as API calls do, within the endpoint's `DownloadTimeout`. A `RetryPolicy` or a `WithRetries` set with `SetAPIOptions` now applies to downloads too, and the error of one that failed to the end matches `ErrRetriable`. (#1405)
+
+### Fixed
+- **A small body's kernel is cached with the days it covers.** One generated for another date used to answer in its place, and `eph.NewProvider` then had no position to give. A number such as `433` was downloaded each time, and `1` was refused. Every kernel ended 69 s before the interval did, and began too late for the light time. (#1387)
+- **`plan.VisibleTonight` judged an object that is up twice in a night by its first window alone**, so one better placed before dawn than after dusk had the wrong peak and magnitude, or was missing. (#1387)
+- **Live tests skip when a service answers 404 because it is down and its mirrors are silent.** SIMBAD's outage failed the nightly run on 2026-12-19 and 2026-12-20. (#1389)
+- **A Gaia archive that answers with an empty body or a notice is reported as an error.** `gaia.Provider` read it as Gaia holding no such star, and kept that answer. (#1396)
+- **A Horizons outage during kernel generation keeps `remote.ErrRetriable` and the name of the host**, which its error lost, so a caller that checks that mark sees an outage as one. (#1396)
+- **`mast.Provider` reports a SIMBAD outage that MAST tells of inside a 200.** It read that, and kept it, as MAST holding no such name. (#1396)
+- **A name that SBDB or Horizons cannot hold is `resolve.ErrNotFound`.** SBDB's refusal of a character such as `+` or `&`, and Horizons' of a number outside its records, were errors like an outage's. (#1396)
+- **`catalog.Resolver.Search` reports a Gaia or VizieR it could not ask about a match** with `catalog.ErrIncomplete`; it dropped the failure. A source `catalog.NewProvider` refuses is reported too, where `catalog.NewResolver` left it out. (#1396)
+- **A transfer that is cut off is not the end of the file.** It is an error that matches `io.ErrUnexpectedEOF`. `fits.Read` and `fits.ReadAt` returned the HDUs that had arrived, with no error, and `spk.NewReader` called the kernel corrupt. (#1397)
+- **A file read by parts over HTTP gives the bytes asked for, or an error.** From a server that ignores `Range`, `remote.Open` and `remote.GetFile` took the start of the file for the part asked for, with no error. A server that sends less of a range than was asked for is asked for the rest, and a file that changes while it is read is an error. (#1397)
+- **A redirect that leads nowhere is an answer, not a silent host.** One file or query with a redirect loop made `remote` refuse everything on its host for five minutes, with `remote.ErrUnreachable`. An API's mirror is asked instead, as after a 404. (#1397)
+- **A download that was cut off goes on where it stopped.** `remote.GetFile` always started over. It goes on when the source proves that the file is the same, by a strong ETag or by a `Last-Modified` at least a day old, as NAIF's kernels have. (#1397)
+- **A name with an apostrophe reaches JPL Horizons whole.** `catalog/horizons` sent "Cat's Eye" as `Cat` and answered with the QuikSCAT spacecraft, and "Barnard's Star" with one of Barnard's comets. `spk.CacheAPI` cut a body's name the same way. (#1398)
+- **A Gaia DR3 query during an outage of Gaia@AIP and ESA fails as an outage.** It went on to ARI Heidelberg, which has DR4 alone, and the caller got its `400 Unknown table`, as for a malformed query. (#1401)
+- **A download policy that writes to its endpoint no longer changes the registry.** The function given to `remote.SetPolicy` got the registry's own slices, and now gets copies. (#1401)
+- **`catalog.Resolver.Resolve` no longer asks every catalog twice before it fails.** When a catalog could not answer for the name, it searched all of them for it, and then dropped what they found. (#1403)
+- **The call that finds a file's host silent now fails with `remote.ErrUnreachable`**, as the calls after it did, and `remote.Exists` keeps to the endpoint's `DownloadTimeout` in place of waiting for up to 30 minutes. (#1405)
+
 ## [0.30.0] — 2026-12-24
 
 ### Added
@@ -3761,7 +3804,8 @@ First observatory-grade release. Validated against USNO, JPL Horizons, and NASA 
 - `VisibleIntervals` creates independent Contexts per grid step (correct; each step is a different epoch)
 - IERS EOP data fetched via `go:generate`, not at runtime
 
-[Unreleased]: https://github.com/TuSKan/astrogo/compare/v0.30.0...HEAD
+[Unreleased]: https://github.com/TuSKan/astrogo/compare/v0.31.0...HEAD
+[0.31.0]: https://github.com/TuSKan/astrogo/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/TuSKan/astrogo/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/TuSKan/astrogo/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/TuSKan/astrogo/compare/v0.27.0...v0.28.0
