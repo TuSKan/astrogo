@@ -35,8 +35,14 @@ func (e *sourceError) Unwrap() error { return e.error }
 // call is the context that try works under, with the deadline of all attempts,
 // and caller the one it was made from.
 func (c *Client) retry(caller, call context.Context, id EndpointID, host string, try func() error) error {
+	// Before the first attempt, during which the endpoint can be cut off.
+	transport, _, err := c.transportFor(id)
+	if err != nil {
+		return err
+	}
+
 	for n := 1; ; n++ {
-		err := try()
+		err = try()
 
 		source, ofSource := errors.AsType[*sourceError](err)
 		if !ofSource {
@@ -46,19 +52,16 @@ func (c *Client) retry(caller, call context.Context, id EndpointID, host string,
 		err = source.error
 
 		attempt, retryAfter, failed := attemptOf(n, err)
-		if !failed {
+		if !failed || !transport.own.Retriable(attempt) {
 			return err
 		}
 
 		// Not once the endpoint was cut off meanwhile, by [Client.SetOffline] or
 		// [Client.Disable], which can be during the wait too.
-		t, _, gateErr := c.transportFor(id)
-		if gateErr != nil || !t.own.Retriable(attempt) {
-			return err
-		}
+		_, gateErr := c.URL(id)
 
-		wait, again := t.own.Next(call, attempt, retryAfter)
-		if again {
+		wait, again := transport.own.Next(call, attempt, retryAfter)
+		if again = again && gateErr == nil; again {
 			// At Warn, as a download is logged: a source can have a call wait for
 			// minutes, which otherwise looks like a hang.
 			logging.WarnContext(call, "asking the source again", "endpoint", id, "host", host,
