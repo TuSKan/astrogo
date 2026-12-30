@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -245,6 +246,12 @@ func CheckDownload(id EndpointID, name string, size int64) error {
 // CheckDownload asks this client's download policy about a prospective
 // download. See the package-level [CheckDownload].
 func (c *Client) CheckDownload(id EndpointID, name string, size int64) error {
+	return c.checkDownload(id, "", name, size)
+}
+
+// checkDownload is [Client.CheckDownload] for a file that base has, which is one of
+// the endpoint's hosts, or none for the endpoint's own.
+func (c *Client) checkDownload(id EndpointID, base, name string, size int64) error {
 	c.mu.RLock()
 
 	ep, ok := c.endpoints[id]
@@ -262,7 +269,7 @@ func (c *Client) CheckDownload(id EndpointID, name string, size int64) error {
 
 	if err := pol(cloneEndpoint(ep), size); err != nil {
 		return fmt.Errorf("%w by the policy set with remote.SetPolicy: %s (%s from %s): %w",
-			ErrDownloadDenied, name, sizeLabel(size), printable.URL(ep.URL), err)
+			ErrDownloadDenied, name, sizeLabel(size), printable.URL(cmp.Or(base, ep.URL)), err)
 	}
 
 	return nil

@@ -28,8 +28,6 @@ import (
 // fetched and cached — the byproduct of an earlier all-sky run — so the
 // service is not asked anything it has not already been asked.
 func TestSFDMatchesIRSA(t *testing.T) {
-	testutil.RequireReachable(t, "dataverse.harvard.edu:443")
-
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
 	defer cancel()
 

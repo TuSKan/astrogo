@@ -274,6 +274,17 @@ func refusesHEAD(err error) bool {
 	return ok && (refused.code == http.StatusMethodNotAllowed || refused.code < http.StatusMultipleChoices)
 }
 
+// whyEnded is err, or the cause of ctx's end when err says no more than that it
+// ended. net/http gives the cause itself over HTTP/1.1, but not over HTTP/2, and one
+// who ends a request for want of an answer has not canceled it.
+func whyEnded(ctx context.Context, err error) error {
+	if ended := ctx.Err(); ended != nil && err == ended { //nolint:err113,errorlint // that error itself: one that wraps it says more
+		return context.Cause(ctx) //nolint:wrapcheck // the caller's own
+	}
+
+	return err
+}
+
 // do issues one request and maps its status onto an error: a [statusError] for
 // any that does not give the object, and the *url.Error net/http returns when
 // there was no answer to take a status from. A 200 gives the object, and a 206
@@ -315,6 +326,8 @@ func (h *httpFS) do(ctx context.Context, method, objURL, rng string) (*http.Resp
 			if errors.Is(failed.Err, io.EOF) {
 				failed.Err = io.ErrUnexpectedEOF
 			}
+
+			failed.Err = whyEnded(ctx, failed.Err)
 		}
 
 		return nil, fmt.Errorf("remote/file: %s %s: %w", method, printable.URL(objURL), err)

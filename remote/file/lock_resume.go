@@ -275,11 +275,14 @@ func PartialKey(cacheKey string) string { return cacheKey + ".part" }
 // ResumePoint reports how many bytes of cacheKey a previous attempt already
 // fetched that can be gone on from, when tag is that of the source as it is now,
 // see [ResumeTag]. It returns 0 when there is no partial, or an empty one, and
-// also, discarding the partial on the way, when that was recorded under another
-// tag or under none, or when tag is "".
+// also when that was recorded under another tag or under none, or when tag is "".
 //
-// A partial whose ETag sidecar exists but cannot be read is neither resumed
-// nor discarded: the error is returned, and the caller must not start over,
+// It leaves the partial where it is. The first bytes of a download that starts
+// over replace it, and a source that gives none has cost nothing: another host of
+// the file can still go on from it.
+//
+// A partial whose ETag sidecar exists but cannot be read is not resumed: the
+// error is returned, and the caller must not start over,
 // since a fresh download is written over the partial: a transient sharing
 // violation on Windows must not throw away what a multi-gigabyte download has
 // fetched so far.
@@ -308,10 +311,6 @@ func ResumePoint(ctx context.Context, fsys fs.FS, cacheKey, tag string) (int64, 
 	}
 
 	if tag == "" || recorded != tag {
-		// One that cannot be removed now stops writePartial, if it still
-		// cannot be by then.
-		_ = discardPartial(ctx, fsys, pKey)
-
 		return 0, nil
 	}
 
@@ -658,7 +657,9 @@ func writePartial(ctx context.Context, fsys fs.FS, pKey string, body io.Reader, 
 	case bodyErr == io.EOF && offset > 0:
 		return nil // the partial was all of it
 	case bodyErr != io.EOF:
-		if contradictsPartial(bodyErr) {
+		// From the start, the partial there is not the one it was asked to go on
+		// from, and another host may still do so.
+		if offset > 0 && contradictsPartial(caller, bodyErr) {
 			_ = discardPartial(ctx, fsys, pKey)
 		}
 
@@ -683,7 +684,7 @@ func writePartial(ctx context.Context, fsys fs.FS, pKey string, body io.Reader, 
 	added, err := appendTo(caller, w, bound, pKey, offset, body)
 
 	switch {
-	case err != nil && contradictsPartial(err):
+	case contradictsPartial(caller, err):
 		abort(w)
 
 		_ = discardPartial(ctx, fsys, pKey)
@@ -754,8 +755,14 @@ func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
 // after a partial, says that it has none that go on from it: it serves another
 // version by now, or answers with another range than the one asked for, or with a
 // part of the file as if it were the whole. Any other error, a cut-off transfer
-// or a server out of service, says nothing about the partial.
-func contradictsPartial(err error) bool {
+// or a server out of service, says nothing about the partial. Nor does that of a
+// call its caller has ended, ctx, since it wraps the caller's reason, which can be
+// what the source of another file said.
+func contradictsPartial(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+
 	if errors.Is(err, errChanged) || errors.Is(err, errTooShort) {
 		return true
 	}

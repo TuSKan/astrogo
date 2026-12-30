@@ -121,14 +121,14 @@ func Remove(ctx context.Context, fsys fs.FS, name string) error {
 // An error that is not [fs.ErrNotExist] is returned rather than folded into
 // false: "not cached" and "the store is broken" are different answers, and
 // treating the second as the first re-downloads a kernel every time and reports
-// nothing.
+// nothing. Nor is false the answer once ctx has ended, whatever its cause matches.
 func Exists(ctx context.Context, fsys fs.FS, name string) (bool, error) {
 	_, err := fs.Stat(WithContext(ctx, fsys), name)
 
 	switch {
 	case err == nil:
 		return true, nil
-	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, fs.ErrNotExist) && !errors.Is(err, context.Cause(ctx)):
 		return false, nil
 	default:
 		return false, fmt.Errorf("remote/file: %w", err) // an *fs.PathError, which names the object

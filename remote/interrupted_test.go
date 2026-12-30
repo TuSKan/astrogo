@@ -771,7 +771,7 @@ func seedPartialOf(t *testing.T, partial []byte, tag string) {
 
 	ep, _ := Lookup(NAIFSPK)
 	pKey := file.PartialKey(prefix + interruptedName)
-	tag = partialTag(ep, interruptedName, tag)
+	tag = partialTag(ep, interruptedName, sourcesOf(ep, interruptedName)[0], tag)
 
 	for key, content := range map[string][]byte{pKey: partial, pKey + file.SourceETagSuffix: []byte(tag)} {
 		if err := WriteFile(t.Context(), fsys, key, bytes.NewReader(content)); err != nil {
@@ -1006,7 +1006,7 @@ func TestGetFileDoesNotRejectASourceForAPartialThatStays(t *testing.T) {
 	fc.removeErr[pKey] = errCacheFault
 
 	for key, content := range map[string]string{
-		pKey: "damaged", pKey + file.SourceETagSuffix: partialTag(ep, interruptedName, `"v1"`),
+		pKey: "damaged", pKey + file.SourceETagSuffix: partialTag(ep, interruptedName, sourcesOf(ep, interruptedName)[0], `"v1"`),
 	} {
 		if err := WriteFile(t.Context(), fc, key, strings.NewReader(content)); err != nil {
 			t.Fatalf("seed %s: %v", key, err)

@@ -56,6 +56,8 @@
 // [PostForm] that says it needs nothing else. SIMBAD carries the CfA and IDIA
 // copies, and each Gaia archive two of ESA, Gaia@AIP and ARI Heidelberg. ARI has
 // DR4 alone, so only a query sent with the need "gaiadr4" reaches it.
+// The mirrors of a file are asked whatever its own host answered, a 403 or another
+// file than the one on record included; see [GetFile]. The SFD dust map has one.
 // [SetURL] clears them, since a URL you chose is the one you want, and takes
 // any URL [OpenFS] understands, including its two portable wrappers: ?prefix=
 // scopes into a subdirectory, and ?key= serves one exact object under
@@ -129,13 +131,15 @@
 // A source that is busy, fails or cuts the transfer off is asked again under the
 // client's [RetryPolicy], as an API is, within [Endpoint.DownloadTimeout]. One that
 // gives no answer at all is asked once, and remembered: until the cooldown of
-// [Client.SetUnreachableCooldown] ends, the next call fails at once with
-// [ErrUnreachable].
+// [Client.SetUnreachableCooldown] ends it is not asked again, and a call that has no
+// other host to turn to fails at once with [ErrUnreachable].
 //
 // A transfer that is cut off keeps what arrived, and the next attempt asks for
 // the rest alone, when the source proves that it is the rest of the same file;
-// [github.com/TuSKan/astrogo/remote/file.ResumeTag] says what proves it. Any
-// other file is fetched from its start. A source that does not support ranges
+// [github.com/TuSKan/astrogo/remote/file.ResumeTag] says what proves it. One whose
+// hash is on record ([Endpoint.SHA256]) needs no proof, since the whole is checked,
+// and goes on from what any of its hosts left. Any other file is fetched from its
+// start. A source that does not support ranges
 // sends the whole file, and the bytes that are already here are skipped.
 //
 // A copy is cached only when it has the length the source gave, if it gave one. A

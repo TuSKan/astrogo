@@ -121,10 +121,10 @@ func TestResumePointIsZeroWithoutAUsablePartial(t *testing.T) {
 				"would splice two different downloads together", got)
 		}
 
-		// The unusable partial is discarded on the way, so the next attempt
-		// does not re-examine it.
-		if present(t, fsys, file.PartialKey(key)) {
-			t.Error("a partial that no longer matches its source was left behind")
+		// Only the first bytes of a new download replace it: another host can have
+		// the version it is of.
+		if got, err := file.ResumePoint(t.Context(), fsys, key, `"old"`); got != 4 || err != nil {
+			t.Errorf("ResumePoint for the source it is of = %d, %v, want 4", got, err)
 		}
 	})
 }

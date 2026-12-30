@@ -514,7 +514,7 @@ func (b *httpBody) cutOff(err error) error {
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return fmt.Errorf("remote/file: read %s: cut off: %w", at, io.ErrUnexpectedEOF)
 	case b.file.fsys.context().Err() != nil:
-		return fmt.Errorf("remote/file: read %s: %w", at, err)
+		return fmt.Errorf("remote/file: read %s: %w", at, whyEnded(b.file.fsys.context(), err))
 	default:
 		return fmt.Errorf("remote/file: read %s: cut off: %w: %w", at, io.ErrUnexpectedEOF, err)
 	}

@@ -30,7 +30,6 @@ import (
 // It asserts almost nothing. Its output is the error budget, and a budget whose
 // entries are asserted is a budget nobody will update when the physics changes.
 func TestGAMBONSGapDecomposition(t *testing.T) {
-	testutil.RequireReachable(t, sfdHost)
 	testutil.RequireReachable(t, "etimecalret-002.eso.org:443")
 	testutil.RequireReachable(t, "github.com:443")
 

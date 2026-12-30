@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -426,7 +427,7 @@ func TestGetFileHealsOverACutOff(t *testing.T) {
 	for key, content := range map[string]string{
 		key:                             damagedOld,
 		partial:                         string(retriedFile[:100]),
-		partial + file.SourceETagSuffix: partialTag(ep, interruptedName, `"v1"`),
+		partial + file.SourceETagSuffix: partialTag(ep, interruptedName, sourcesOf(ep, interruptedName)[0], `"v1"`),
 	} {
 		if err := WriteFile(t.Context(), fsys, key, strings.NewReader(content)); err != nil {
 			t.Fatal(err)
@@ -616,6 +617,81 @@ func TestGetFileAsksAgainOnlyForItsSource(t *testing.T) {
 
 		assertAsked(t, s, "HEAD")
 	})
+}
+
+// TestAFinalAnswerIsNotRetriable, whatever the host said before it: asking later
+// changes nothing.
+func TestAFinalAnswerIsNotRetriable(t *testing.T) {
+	t.Parallel()
+
+	busy := status(http.StatusServiceUnavailable, "Retry-After", "0")
+
+	for name, tc := range map[string]struct {
+		script []answer
+		opts   []ReadOption
+		is     error
+	}{
+		"not there": {script: []answer{busy, status(http.StatusNotFound)}, is: fs.ErrNotExist},
+		"forbidden": {script: []answer{busy, status(http.StatusForbidden), status(http.StatusForbidden)}, is: fs.ErrPermission},
+		"a file that the caller refuses": {
+			script: []answer{busy}, is: errRejectEverything,
+			opts: []ReadOption{WithValidate(func(io.Reader) error { return errRejectEverything })},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			c, _ := scripted(t, tc.script...)
+
+			if _, _, err := c.GetFile(t.Context(), NAIFSPK, interruptedName, tc.opts...); !errors.Is(err, tc.is) || errors.Is(err, ErrRetriable) {
+				t.Errorf("GetFile: %v, want %v and not ErrRetriable", err, tc.is)
+			}
+		})
+	}
+}
+
+// TestAFinalAnswerIsNotTheCallersEnd, though the caller ended the call as it came:
+// that is not why it failed.
+func TestAFinalAnswerIsNotTheCallersEnd(t *testing.T) {
+	t.Parallel()
+
+	for _, from := range [][]source{{firstSource}, {firstSource, secondSource}} {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		c, left := NewClient(), len(from)
+
+		err := c.ask(ctx, ctx, NAIFSPK, from, c.hearing(ctx), func(context.Context, question) error {
+			if left--; left == 0 {
+				cancel()
+			}
+
+			return &sourceError{error: fs.ErrPermission, final: true}
+		})
+		if !errors.Is(err, fs.ErrPermission) || errors.Is(err, context.Canceled) {
+			t.Errorf("ask of %d hosts = %v, want fs.ErrPermission and not context.Canceled", len(from), err)
+		}
+	}
+}
+
+// TestACallEndedForAReasonOfTheCallersOwn is a canceled one all the same, though all
+// that a source has to say of it is that reason.
+func TestACallEndedForAReasonOfTheCallersOwn(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+
+	c := NewClient()
+
+	err := c.ask(ctx, ctx, NAIFSPK, []source{firstSource}, c.hearing(ctx), func(context.Context, question) error {
+		cancel(errRejectEverything)
+
+		return &sourceError{error: context.Cause(ctx)}
+	})
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, errRejectEverything) {
+		t.Errorf("ask = %v, want context.Canceled and the caller's reason", err)
+	}
 }
 
 // countedSource counts how often it is asked for a file.
@@ -1147,7 +1223,7 @@ func TestACopyFetchedAgainIsOfTheSameCall(t *testing.T) {
 
 	for key, content := range map[string]string{
 		partial:                         strings.Repeat("x", 100),
-		partial + file.SourceETagSuffix: partialTag(ep, interruptedName, `"v1"`),
+		partial + file.SourceETagSuffix: partialTag(ep, interruptedName, sourcesOf(ep, interruptedName)[0], `"v1"`),
 	} {
 		if err := WriteFile(t.Context(), fsys, key, strings.NewReader(content)); err != nil {
 			t.Fatal(err)
@@ -1225,6 +1301,9 @@ func TestATransferThatBreaksOffClearsNothing(t *testing.T) {
 	}
 }
 
+// oneSource is where a file is asked for when it has one host.
+var oneSource = []source{{base: "https://source.invalid/", name: "file"}}
+
 // TestWhatEndsTheWait: a call that ends in the wait before the next attempt returns at
 // once, and an endpoint that is cut off then is not asked again. The error is the
 // source's last answer, beside what ended the wait.
@@ -1258,30 +1337,30 @@ func TestWhatEndsTheWait(t *testing.T) {
 
 				attempts := 0
 
-				err := c.retry(ctx, ctx, NAIFSPK, "source.invalid", func() error {
+				err := c.ask(ctx, ctx, NAIFSPK, oneSource, c.hearing(ctx), func(context.Context, question) error {
 					attempts++
 
 					if tc.asked {
 						tc.during(c, cancel)
 					}
 
-					return &sourceError{busyForError("7")}
+					return &sourceError{error: busyForError("7")}
 				})
 				if !errors.Is(err, tc.is) || !errors.Is(err, busyForError("7")) || attempts != 1 {
-					t.Errorf("retry = %v after %d attempts, want %v and the 503 after 1", err, attempts, tc.is)
+					t.Errorf("ask = %v after %d attempts, want %v and the 503 after 1", err, attempts, tc.is)
 				}
 
 				if took := time.Since(began); (took < 7*time.Second) != tc.early {
-					t.Errorf("retry returned after %v of a wait of 7 s; before its end: %t is wanted", took, tc.early)
+					t.Errorf("ask returned after %v of a wait of 7 s; before its end: %t is wanted", took, tc.early)
 				}
 			})
 		})
 	}
 }
 
-// TestRetryAsksNoSourceThatIsCutOff: another goroutine can cut an endpoint off
+// TestAskAsksNoSourceThatIsCutOff: another goroutine can cut an endpoint off
 // after a call has looked at it and before the call asks its source.
-func TestRetryAsksNoSourceThatIsCutOff(t *testing.T) {
+func TestAskAsksNoSourceThatIsCutOff(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
@@ -1296,13 +1375,13 @@ func TestRetryAsksNoSourceThatIsCutOff(t *testing.T) {
 
 		attempts := 0
 
-		err := c.retry(t.Context(), t.Context(), NAIFSPK, "source.invalid", func() error {
+		err := c.ask(t.Context(), t.Context(), NAIFSPK, oneSource, c.hearing(t.Context()), func(context.Context, question) error {
 			attempts++
 
 			return nil
 		})
 		if !errors.Is(err, tc.want) || attempts != 0 {
-			t.Errorf("%s: retry = %v after %d attempts, want %v after none", name, err, attempts, tc.want)
+			t.Errorf("%s: ask = %v after %d attempts, want %v after none", name, err, attempts, tc.want)
 		}
 	}
 }
@@ -1395,7 +1474,9 @@ func TestASourceIsAskedAgainWhenItSaid(t *testing.T) {
 
 		attempts := 0
 
-		err := NewClient().retry(t.Context(), t.Context(), NAIFSPK, "source.invalid", func() error {
+		c := NewClient()
+
+		err := c.ask(t.Context(), t.Context(), NAIFSPK, oneSource, c.hearing(t.Context()), func(context.Context, question) error {
 			if attempts++; attempts == 2 {
 				return nil
 			}
@@ -1403,10 +1484,10 @@ func TestASourceIsAskedAgainWhenItSaid(t *testing.T) {
 			time.AfterFunc(6*time.Second, func() { six.Store(true) })
 			time.AfterFunc(8*time.Second, func() { eight.Store(true) })
 
-			return &sourceError{busyForError("7")}
+			return &sourceError{error: busyForError("7")}
 		})
 		if err != nil || attempts != 2 {
-			t.Fatalf("retry = %v after %d attempts, want 2", err, attempts)
+			t.Fatalf("ask = %v after %d attempts, want 2", err, attempts)
 		}
 
 		if !six.Load() || eight.Load() {
@@ -1423,15 +1504,17 @@ func TestARefusedConnectionIsAFailedAttempt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		attempts := 0
 
-		err := NewClient().retry(t.Context(), t.Context(), NAIFSPK, "source.invalid", func() error {
+		c := NewClient()
+
+		err := c.ask(t.Context(), t.Context(), NAIFSPK, oneSource, c.hearing(t.Context()), func(context.Context, question) error {
 			if attempts++; attempts == 1 {
-				return &sourceError{busyForError("0")}
+				return &sourceError{error: busyForError("0")}
 			}
 
-			return &sourceError{&url.Error{Op: "Head", URL: "http://source.invalid/", Err: syscall.ECONNREFUSED}}
+			return &sourceError{error: &url.Error{Op: "Head", URL: "http://source.invalid/", Err: syscall.ECONNREFUSED}}
 		})
 		if !errors.Is(err, ErrRetriable) || !errors.Is(err, syscall.ECONNREFUSED) || attempts != 4 {
-			t.Errorf("retry = %v after %d attempts, want ErrRetriable and ECONNREFUSED after 4", err, attempts)
+			t.Errorf("ask = %v after %d attempts, want ErrRetriable and ECONNREFUSED after 4", err, attempts)
 		}
 	})
 }
@@ -1697,6 +1780,21 @@ func TestExistsAsksAFailingSourceAgain(t *testing.T) {
 				assertAsked(t, s, "HEAD")
 			}
 		})
+	}
+}
+
+// TestExistsOfASourceThatIsNotThere: a directory that is missing, as one is on a
+// drive that is not mounted, has not said that the file is.
+func TestExistsOfASourceThatIsNotThere(t *testing.T) {
+	t.Parallel()
+
+	c, _ := scripted(t)
+	if err := c.SetURL(NAIFSPK, testutil.FileURL(t, filepath.Join(t.TempDir(), "unmounted"))+"/"); err != nil {
+		t.Fatal(err)
+	}
+
+	if exists, err := c.Exists(t.Context(), NAIFSPK, interruptedName); err == nil || exists {
+		t.Errorf("Exists = %t, %v; want an error", exists, err)
 	}
 }
 

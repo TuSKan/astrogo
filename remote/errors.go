@@ -34,8 +34,9 @@ var (
 	//
 	// When a server refused the request, the error also matches
 	// fs.ErrNotExist (404, 410) or fs.ErrPermission (401, 403), and carries the
-	// status itself, as [HTTPError] does for an API call. Read it through the
-	// interface both have:
+	// status itself, as [HTTPError] does for an API call. That of a file asked of
+	// several hosts matches what any of them said, but fs.ErrNotExist only when all
+	// did. Read the status through the interface both have:
 	//
 	//	var status interface{ HTTPStatus() int }
 	//	if errors.As(err, &status) && status.HTTPStatus() >= 500 {
@@ -46,7 +47,7 @@ var (
 	// ErrRejectedSource is returned by GetFile when the source still serves a
 	// version whose copy this client already refused, through [WithRead] or
 	// [WithValidate], or for its hash ([Endpoint.SHA256]). Nothing was
-	// downloaded, since the same bytes would fail the same way. The wrapped
+	// downloaded from it, since the same bytes would fail the same way. The wrapped
 	// message carries the earlier failure. A new version at the source, or a new
 	// client, fetches again. Where the caller's check refused the file on record
 	// itself, only a new client does, and no source is asked.
