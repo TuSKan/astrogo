@@ -547,22 +547,18 @@ func TestAMirrorIsNotSentTheToken(t *testing.T) {
 	}
 }
 
-// TestMirrorsAreOtherHostsOfAnAPI: every registered mirror belongs to an API
-// endpoint, is an https URL, and is on a host other than the endpoint's own
-// and the other mirrors', since a request is passed over by host. One that lists
-// what it has lists something, by the names a request gives, since a mirror is
-// sent the request unchanged, and belongs to an endpoint whose requests say what
-// they need, or it would never be asked.
+// TestMirrorsAreOtherHostsOfAnAPI: every mirror registered for an API is an https
+// URL, and is on a host other than the endpoint's own and the other mirrors', since
+// a request is passed over by host. One that lists what it has lists something, by
+// the names a request gives, since a mirror is sent the request unchanged, and
+// belongs to an endpoint whose requests say what they need, or it would never be
+// asked. TestFileMirrorsOnRecord holds the mirrors of files to rules of their own.
 func TestMirrorsAreOtherHostsOfAnAPI(t *testing.T) {
 	t.Parallel()
 
 	for _, ep := range Endpoints() {
-		if len(ep.Mirrors) == 0 {
-			continue
-		}
-
 		if ep.Kind != KindAPI {
-			t.Errorf("%s: mirrors on a KindFile endpoint, which no request method serves", ep.ID)
+			continue
 		}
 
 		hosts := map[string]bool{hostOf(ep.URL): true}

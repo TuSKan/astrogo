@@ -287,13 +287,15 @@ func (c *Client) call(ctx context.Context, id EndpointID, needs []string, do fun
 		}
 
 		if !notServing(err) || ctx.Err() != nil {
-			return &hostsError{append([]error{err}, failed...)}
+			failed = append([]error{err}, failed...)
+
+			return &hostsError{said: failed, matched: failed}
 		}
 
 		failed = append(failed, err)
 	}
 
-	return &hostsError{failed}
+	return &hostsError{said: failed, matched: failed}
 }
 
 // hostsError is the error of one request: what each host asked for it said, in
@@ -301,11 +303,14 @@ func (c *Client) call(ctx context.Context, id EndpointID, needs []string, do fun
 // first. So errors.As finds that answer, and otherwise the first host's, while
 // errors.Is asks all of them: a query a mirror refused is still [ErrRetriable]
 // when the host before it was only busy.
-type hostsError struct{ hosts []error }
+type hostsError struct {
+	said    []error // by each host
+	matched []error // those of them that errors.Is and errors.As see
+}
 
-func (e *hostsError) Error() string { return errors.Join(e.hosts...).Error() }
+func (e *hostsError) Error() string { return errors.Join(e.said...).Error() }
 
-func (e *hostsError) Unwrap() []error { return e.hosts }
+func (e *hostsError) Unwrap() []error { return e.matched }
 
 // OneRequest tells these errors from those of several requests, which
 // errors.Join holds the same way. Of one request, a host that failed might have

@@ -325,22 +325,25 @@ const (
 // fetchable as a file.
 func (k Kind) cacheable() bool { return k == KindFile }
 
-// Mirror is another host of the API an [Endpoint] serves, or of a part of it; see
+// Mirror is another host of what an [Endpoint] serves, or of a part of it; see
 // [Endpoint.Mirrors].
 type Mirror struct {
-	// URL is the base request URL of the API at this host.
+	// URL is the base request URL of the API at this host, or the directory its
+	// files are in, as [Endpoint.URL] is.
 	URL string
-	// Serves is nil for a mirror that has everything the endpoint serves, which
-	// may be asked for any request.
+	// Serves is nil for a mirror that has everything the endpoint serves, under the
+	// same names, which may be asked for any request.
 	//
 	// For a mirror that has only a part, the keys name that part, such as the
 	// schemas of a TAP service. The mirror is then asked only for a [PostForm]
 	// that says what it needs, and only when every need is a key here, spelled
 	// the same. It is passed over for a PostForm that says nothing, and for
-	// every [Get], [GetJSON] and [PostJSON], which cannot say.
+	// every [Get], [GetJSON] and [PostJSON], which cannot say. A mirror of files
+	// is asked for those whose names are keys here.
 	//
-	// Each value is the mirror's own name for its key. For an API the two are
-	// the same, since a mirror is sent the request unchanged.
+	// Each value is the mirror's own name for its key: the name a file has there.
+	// For an API the two are the same, since a mirror is sent the request
+	// unchanged.
 	Serves map[string]string
 }
 
@@ -359,6 +362,17 @@ func (m Mirror) has(needs []string) bool {
 	}
 
 	return len(needs) > 0
+}
+
+// nameOf is the name that file name of the endpoint has at m, and whether m has it.
+func (m Mirror) nameOf(name string) (string, bool) {
+	if m.Serves == nil {
+		return name, true
+	}
+
+	there, ok := m.Serves[name]
+
+	return there, ok
 }
 
 // Endpoint describes one remote service: where it lives, what it is for,
@@ -448,6 +462,17 @@ type Endpoint struct {
 	// no Authorization header, so a token a caller set for the endpoint
 	// (TokenEnv) never reaches another operator's host.
 	//
+	// The mirrors of a KindFile endpoint are other hosts of the same files, and
+	// one is asked when the host at URL does not give the file, for whatever
+	// reason: a 403 or a 404 as well, or a file that is not the one on record
+	// ([Endpoint.SHA256]) or, with none on record, that the caller's check refuses. A
+	// host that is busy, or breaks off, is asked again only once each mirror has had
+	// its turn. One that sends nothing for Timeout is left for the next, unless that
+	// one is busy: then not before it can be asked again. All of them share the
+	// DownloadTimeout. A file is not at any host, [fs.ErrNotExist], when all of them
+	// say so. A Mutable endpoint has none: only its own host knows which version is
+	// current.
+	//
 	// [SetURL] clears them, since a URL the caller chose is the one it wants,
 	// and [Reset] restores them.
 	Mirrors []Mirror
@@ -463,11 +488,12 @@ type Endpoint struct {
 	// ApproxSize is the typical bytes moved per fetch; SizeVaries means it
 	// varies too much to state.
 	ApproxSize int64
-	// Timeout is the API request timeout (KindAPI). Zero means
-	// DefaultAPITimeout.
+	// Timeout is the API request timeout (KindAPI). For a KindFile endpoint it is
+	// how long a host may send nothing while another one is there to be asked. Zero
+	// means DefaultAPITimeout.
 	Timeout time.Duration
-	// DownloadTimeout bounds a whole download (KindFile): every attempt, and the
-	// waits between them. Zero means DefaultDownloadTimeout.
+	// DownloadTimeout bounds a whole download (KindFile): every attempt at every
+	// host, and the waits between them. Zero means DefaultDownloadTimeout.
 	DownloadTimeout time.Duration
 	// Enabled gates all access to the endpoint.
 	Enabled bool
@@ -867,12 +893,20 @@ func defaultEndpoints() map[EndpointID]Endpoint {
 			Description: "Schlegel, Finkbeiner & Davis (1998) 100 micron all-sky maps, " +
 				"4096 squared per galactic hemisphere in MJy/sr",
 			Files: []string{"2902710", "2902711"},
-			// Of the files Dataverse served on 2026-08-22. NERSC's copies of
-			// SFD_i100_4096_ngp.fits and _sgp.fits were the same on 2026-12-23.
+			// Of the files Dataverse served on 2026-08-22. NERSC's were the same on
+			// 2026-12-23.
 			SHA256: map[string]string{
 				"2902710": "e67d37f1f700db87e2f387c9bc086870b7334afc1d7b18b693fc336041426eab",
 				"2902711": "d5e4528ae8c49c1a14e055f902a94b3859269fa167545b18bce1f12ba4123758",
 			},
+			// NERSC's public copy of the same two files, under their own names.
+			Mirrors: []Mirror{{
+				URL: "https://portal.nersc.gov/cfs/cosmo/data/dust/v0_1/maps/",
+				Serves: map[string]string{
+					"2902710": "SFD_i100_4096_ngp.fits",
+					"2902711": "SFD_i100_4096_sgp.fits",
+				},
+			}},
 			// Each hemisphere is 67,115,520 bytes: a 4096-square float32
 			// image, 64 MiB, and 6,656 bytes of FITS header and padding.
 			// This read 64 << 20, which is under the file, so the size check

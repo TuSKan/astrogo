@@ -182,7 +182,6 @@ type allSkySample struct {
 // cost in clarity.
 func runAllSky(t *testing.T) allSkyRun {
 	t.Helper()
-	testutil.RequireReachable(t, sfdHost)
 	testutil.RequireReachable(t, "etimecalret-002.eso.org:443")
 	testutil.RequireReachable(t, "github.com:443")
 
@@ -386,8 +385,12 @@ func TestAgainstGAMBONSAllSky(t *testing.T) {
 	// added to prevent, in a suite that had been retrofitted onto it.
 	bandSuite := gambonsBandSuite()
 
-	if !testutil.Reachable(sfdHost) {
-		metrology.NotVerified(t, sfdHost+" is unreachable", bandSuite)
+	if _, err := openGAMBONSDust(); err != nil {
+		if reason, outage := testutil.UpstreamFailure(err); outage {
+			metrology.NotVerified(t, "the SFD dust map could not be fetched ("+reason+"): "+err.Error(), bandSuite)
+		}
+
+		t.Fatalf("dust.Open: %v", err)
 	}
 
 	run := runAllSky(t)

@@ -78,7 +78,7 @@ func seedPartial(t *testing.T, content, validator string) {
 		ep, _ := Lookup(NAIFSPK)
 
 		if err := WriteFile(context.Background(), fsys, pKey+file.SourceETagSuffix,
-			strings.NewReader(partialTag(ep, name, validator))); err != nil {
+			strings.NewReader(partialTag(ep, name, sourcesOf(ep, name)[0], validator))); err != nil {
 			t.Fatalf("seed partial etag: %v", err)
 		}
 	}

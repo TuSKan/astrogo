@@ -102,7 +102,6 @@ func johnsonVFromTable1() magnitude.Passband {
 // whole circle of declination 40, so the Milky Way and the ecliptic pass
 // through it and out again, and a single night says nothing about the mean.
 func TestAgainstGAMBONSTable2(t *testing.T) {
-	testutil.RequireReachable(t, sfdHost)
 	testutil.RequireReachable(t, "etimecalret-002.eso.org:443")
 	testutil.RequireReachable(t, "github.com:443")
 

@@ -162,8 +162,10 @@ func (c *Client) Clone() *Client {
 // SetAPIOptions configures every transport this client builds from now on:
 // timeouts, retry policy, pacing, a bearer token.
 //
-// The downloads of a file endpoint keep to [WithRetries] and [WithRetryPolicy],
-// and to none of the others, which are for an API.
+// The downloads of a file endpoint keep to [WithRetries] and [WithRetryPolicy], and
+// a host of a file may send nothing for as long as [WithTimeout] says while another
+// one that has it can be asked; see [Endpoint.Mirrors]. The other options are for an
+// API.
 //
 // It replaces rather than appends, and it discards any transport already
 // built, so the next request opens a fresh one under the new settings. A

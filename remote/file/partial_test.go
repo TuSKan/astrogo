@@ -420,6 +420,61 @@ func TestADownloadItsCallerEndedDoesNotCopyThePartial(t *testing.T) {
 	}
 }
 
+// TestAPartialIsRemovedOnlyAtTheWordOfItsSource: of one that was asked for the
+// bytes after it, and in a call that is not over, whose reason can be what the
+// source of another file said.
+func TestAPartialIsRemovedOnlyAtTheWordOfItsSource(t *testing.T) {
+	t.Parallel()
+
+	pKey := PartialKey(partialCacheKey)
+
+	for name, tc := range map[string]struct {
+		offset int64
+		gives  string // before it fails
+		ended  bool   // by the caller, then
+		left   string
+	}{
+		"asked to go on":                         {offset: 4, left: ""},
+		"asked to go on, and gives some":         {offset: 4, gives: "45", left: ""},
+		"asked for the start":                    {offset: 0, left: "0123"},
+		"asked to go on, but ended":              {offset: 4, ended: true, left: "0123"},
+		"asked to go on, gives some, then ended": {offset: 4, gives: "45", ended: true, left: "012345"},
+	} {
+		for says, err := range map[string]error{
+			"changed":     errChanged,
+			"too short":   errTooShort,
+			"a wrong 206": &statusError{code: http.StatusPartialContent},
+		} {
+			t.Run(name+"/"+says, func(t *testing.T) {
+				t.Parallel()
+
+				ctx, end := context.WithCancel(t.Context())
+				defer end()
+
+				fsys := backends["mem"](t)
+				put(t, fsys, pKey, []byte("0123"))
+				put(t, fsys, pKey+SourceETagSuffix, []byte("v1"))
+
+				body := io.MultiReader(strings.NewReader(tc.gives), readerFunc(func([]byte) (int, error) {
+					if tc.ended {
+						end()
+					}
+
+					return 0, err
+				}))
+
+				if got := StageAndPromote(ctx, fsys, partialCacheKey, body, tc.offset, "v1", nil); !errors.Is(got, err) {
+					t.Errorf("StageAndPromote = %v, want %v", got, err)
+				}
+
+				if got := string(held(t, fsys, pKey)); got != tc.left {
+					t.Errorf("the partial is %q, want %q", got, tc.left)
+				}
+			})
+		}
+	}
+}
+
 // TestAPartialThatIsNotWhatItWasIsNotGoneOnWith: one that ends before the byte
 // the source was asked for, and one that cannot be read.
 func TestAPartialThatIsNotWhatItWasIsNotGoneOnWith(t *testing.T) {
@@ -575,9 +630,9 @@ func TestACheckIsBoundToItsCaller(t *testing.T) {
 	}
 }
 
-// TestAPartialOfAnEarlierAstrogoIsDiscarded: it kept one of any source, under
+// TestAPartialOfAnEarlierAstrogoIsNotGoneOnWith: it kept one of any source, under
 // what [ETag] gives, which for a server is never what [ResumeTag] gives.
-func TestAPartialOfAnEarlierAstrogoIsDiscarded(t *testing.T) {
+func TestAPartialOfAnEarlierAstrogoIsNotGoneOnWith(t *testing.T) {
 	t.Parallel()
 
 	modified := time.Date(2013, 6, 19, 14, 47, 30, 0, time.UTC)
@@ -593,26 +648,18 @@ func TestAPartialOfAnEarlierAstrogoIsDiscarded(t *testing.T) {
 		if n, err := ResumePoint(t.Context(), fsys, partialCacheKey, ResumeTag(info)); n != 0 || err != nil {
 			t.Errorf("ResumePoint with the ETag header %s = %d, %v, want 0", etag, n, err)
 		}
-
-		if left := held(t, fsys, PartialKey(partialCacheKey)); left != nil {
-			t.Errorf("with the ETag header %s, %d bytes of partial are left", etag, len(left))
-		}
 	}
 }
 
-// TestAPartialUnderNoTagIsDiscarded, also for a source that has none either: two
+// TestAPartialUnderNoTagIsNotGoneOnWith, also for a source that has none either: two
 // of them are no more alike than two others.
-func TestAPartialUnderNoTagIsDiscarded(t *testing.T) {
+func TestAPartialUnderNoTagIsNotGoneOnWith(t *testing.T) {
 	t.Parallel()
 
 	fsys := seedFS(t, PartialKey(partialCacheKey), payload(100))
 
 	if n, err := ResumePoint(t.Context(), fsys, partialCacheKey, ""); n != 0 || err != nil {
 		t.Errorf("ResumePoint = %d, %v, want 0", n, err)
-	}
-
-	if left := held(t, fsys, PartialKey(partialCacheKey)); left != nil {
-		t.Errorf("%d bytes of partial are left", len(left))
 	}
 }
 

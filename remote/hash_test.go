@@ -387,7 +387,7 @@ func TestAPartialThatStaysIsNotTheSourcesWrongHash(t *testing.T) {
 	partial := file.PartialKey(prefix + interruptedName)
 
 	for key, content := range map[string]string{
-		partial: "damaged", partial + file.SourceETagSuffix: partialTag(ep, interruptedName, `"v1"`),
+		partial: "damaged", partial + file.SourceETagSuffix: partialTag(ep, interruptedName, sourcesOf(ep, interruptedName)[0], `"v1"`),
 	} {
 		if err := WriteFile(t.Context(), fc, key, strings.NewReader(content)); err != nil {
 			t.Fatal(err)

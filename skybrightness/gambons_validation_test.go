@@ -35,17 +35,18 @@ const (
 	gambonsZenithNoAirglow   = 21.74
 )
 
-// sfdHost serves the Schlegel, Finkbeiner & Davis (1998) 100 µm map the GAMBONS
-// comparisons read dust from. Named so the reachability probes and the NOT
-// VERIFIED record cannot drift apart.
-const sfdHost = "dataverse.harvard.edu:443"
+// openGAMBONSDust opens the Schlegel, Finkbeiner & Davis (1998) 100 µm map the
+// GAMBONS comparisons read dust from, once for the test binary: two hemispheres of
+// 64 MB, downloaded on first use like every other bulk fetch.
+//
+// No test asks first whether a host of the map is reachable. The map is asked for
+// at more than one, and a host that accepts a connection can still refuse it.
+var openGAMBONSDust = sync.OnceValues(func() (*dust.SFD, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
 
-// gambonsSFD is the map, opened once for the test binary.
-var gambonsSFD struct {
-	once sync.Once
-	sfd  *dust.SFD
-	err  error
-}
+	return dust.Open(ctx)
+})
 
 // gambonsDust returns the SFD 100 µm map the comparisons read dust from: the
 // path [dataset.Open] gives a user, two hemispheres fetched once and cached.
@@ -57,21 +58,13 @@ var gambonsSFD struct {
 func gambonsDust(t *testing.T) *dust.SFD {
 	t.Helper()
 
-	gambonsSFD.once.Do(func() {
-		// Two hemispheres of 64 MB, downloaded on first use like every other
-		// bulk fetch.
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-		defer cancel()
-
-		gambonsSFD.sfd, gambonsSFD.err = dust.Open(ctx)
-	})
-
-	if err := gambonsSFD.err; err != nil {
+	sfd, err := openGAMBONSDust()
+	if err != nil {
 		testutil.SkipOnUpstreamFailure(t, err)
 		t.Fatalf("dust.Open: %v", err)
 	}
 
-	return gambonsSFD.sfd
+	return sfd
 }
 
 // gambonsEpoch is 21 August 2026 01:16 GMT+2, which is what the run recorded.
@@ -151,7 +144,6 @@ const solarLikeTemperatureK = 5500
 // already shipped once — a factor, a sign, a unit — which lands whole
 // magnitudes away, not tenths.
 func TestAgainstGAMBONS(t *testing.T) {
-	testutil.RequireReachable(t, sfdHost)
 	testutil.RequireReachable(t, "etimecalret-002.eso.org:443")
 	testutil.RequireReachable(t, "github.com:443")
 

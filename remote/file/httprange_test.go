@@ -56,6 +56,109 @@ func openRanged(ctx context.Context, t *testing.T, h http.HandlerFunc) *httpFile
 	return hf
 }
 
+// stalling serves rangedName over proto, and calls stalled when it is asked with
+// method, which it never answers. The body stops at 400 of its 1,000 bytes. What it
+// returns is bound to ctx.
+func stalling(ctx context.Context, t *testing.T, proto, method string, stalled func()) *httpFS {
+	t.Helper()
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Proto != proto {
+			t.Errorf("asked over %s, want %s", r.Proto, proto)
+		}
+
+		if r.Method == method {
+			stalled()
+			<-r.Context().Done()
+
+			return
+		}
+
+		w.Header().Set("Content-Length", "1000")
+
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(make([]byte, 400))
+			_ = http.NewResponseController(w).Flush()
+
+			<-r.Context().Done()
+		}
+	}))
+	srv.EnableHTTP2 = proto == "HTTP/2.0"
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	fsys, err := OpenFS(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h, ok := WithContext(ctx, fsys).(*httpFS)
+	if !ok {
+		t.Fatalf("OpenFS gave a %T", fsys)
+	}
+
+	h.client = srv.Client()
+
+	return h
+}
+
+// TestAnEndedRequestSaysWhy, over either version of HTTP: whoever ended it for a reason
+// of its own did not cancel it.
+func TestAnEndedRequestSaysWhy(t *testing.T) {
+	t.Parallel()
+
+	why := errors.New("why it was ended") //nolint:err113 // only this test tells it apart
+
+	for _, proto := range []string{"HTTP/1.1", "HTTP/2.0"} {
+		for _, stalls := range []string{http.MethodHead, http.MethodGet, "the body"} {
+			t.Run(proto+", "+stalls, func(t *testing.T) {
+				t.Parallel()
+
+				ctx, end := context.WithCancelCause(t.Context())
+				defer end(nil)
+
+				f, err := stalling(ctx, t, proto, stalls, func() { end(why) }).Open(rangedName)
+				if err == nil {
+					defer func() { _ = f.Close() }()
+
+					if _, err = io.ReadFull(f, make([]byte, 400)); err == nil {
+						end(why)
+
+						_, err = f.Read(make([]byte, 1))
+					}
+				}
+
+				if !errors.Is(err, why) || errors.Is(err, context.Canceled) {
+					t.Errorf("it failed with %v, want %v and not context.Canceled", err, why)
+				}
+			})
+		}
+	}
+}
+
+// TestExistsOfAnEndedCallIsNotNo: what ended it can be that another file is not
+// there, as in a group of calls that the first to fail ends.
+func TestExistsOfAnEndedCallIsNotNo(t *testing.T) {
+	t.Parallel()
+
+	for _, proto := range []string{"HTTP/1.1", "HTTP/2.0"} {
+		t.Run(proto, func(t *testing.T) {
+			t.Parallel()
+
+			ctx, end := context.WithCancelCause(t.Context())
+			defer end(nil)
+
+			fsys := stalling(ctx, t, proto, http.MethodHead, func() {
+				end(fmt.Errorf("another file: %w", fs.ErrNotExist))
+			})
+
+			if there, err := Exists(ctx, fsys, rangedName); there || err == nil {
+				t.Errorf("Exists = %v, %v, want why the call ended", there, err)
+			}
+		})
+	}
+}
+
 // asked reads the Range of r, a request for a part of a file of size bytes. The
 // last byte is the file's own when r names none.
 func asked(t *testing.T, r *http.Request, size int) (first, last int) {
