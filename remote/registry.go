@@ -37,12 +37,13 @@ func (c *Client) Endpoints() []Endpoint {
 	return out
 }
 
-// cloneEndpoint copies ep's Files and Mirrors, each mirror's Serves included,
-// so a caller mutating a returned Endpoint can never corrupt the registry's own
-// copy — every other Endpoint field is a value type and already
+// cloneEndpoint copies ep's Files, SHA256 and Mirrors, each mirror's Serves
+// included, so a caller mutating a returned Endpoint can never corrupt the
+// registry's own copy — every other Endpoint field is a value type and already
 // snapshot-safe via Go's plain struct copy.
 func cloneEndpoint(ep Endpoint) Endpoint {
 	ep.Files = slices.Clone(ep.Files)
+	ep.SHA256 = maps.Clone(ep.SHA256)
 
 	ep.Mirrors = slices.Clone(ep.Mirrors)
 	for i := range ep.Mirrors {
@@ -94,12 +95,14 @@ func (c *Client) setEnabled(enabled bool, ids []EndpointID) {
 
 // SetURL overrides an endpoint's base URL, e.g. to point at a mirror or an
 // internal proxy, and clears its [Endpoint.Mirrors]: the URL the caller chose
-// is the one asked. Returns ErrUnknownEndpoint for an unregistered id.
+// is the one asked. It keeps [Endpoint.SHA256], so a file with a hash on record
+// can come from another place but not be another file. Returns ErrUnknownEndpoint
+// for an unregistered id.
 func SetURL(id EndpointID, url string) error { return Default().SetURL(id, url) }
 
 // SetURL overrides an endpoint's base URL for this client only, and clears
-// its mirrors, as the package-level [SetURL] does. Returns ErrUnknownEndpoint
-// for an unregistered id.
+// its mirrors but not its hashes, as the package-level [SetURL] does. Returns
+// ErrUnknownEndpoint for an unregistered id.
 func (c *Client) SetURL(id EndpointID, url string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()

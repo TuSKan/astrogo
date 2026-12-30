@@ -462,6 +462,7 @@ func TestARejectionStaysWithItsCache(t *testing.T) {
 	cleanRemoteState(t)
 
 	src := serveVersioned(t, NAIFSPK, badCopy, "v1")
+	ep, _ := Lookup(NAIFSPK)
 
 	var r reading
 
@@ -469,15 +470,19 @@ func TestARejectionStaysWithItsCache(t *testing.T) {
 		t.Fatalf("first GetFile: err %v, want the read's own error", err)
 	}
 
+	// Another cache, and the same source.
 	cleanRemoteState(t)
-	serveVersioned(t, NAIFSPK, badCopy, "v1")
+
+	if err := SetURL(NAIFSPK, ep.URL); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, _, err := GetFile(context.Background(), NAIFSPK, readName, WithRead(r.read)); !errors.Is(err, errUnreadable) {
 		t.Fatalf("GetFile into a new cache: err %v, want the read's own error after a fresh download", err)
 	}
 
-	if n := src.downloads(); n != 1 {
-		t.Errorf("the first source served %d downloads, want 1", n)
+	if n := src.downloads(); n != 2 {
+		t.Errorf("the source served %d downloads, want 2", n)
 	}
 }
 

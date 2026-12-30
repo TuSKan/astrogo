@@ -455,6 +455,11 @@ type Endpoint struct {
 	// its content is a known manifest rather than caller-named objects.
 	// Nil where the caller names the object (JPL kernels).
 	Files []string
+	// SHA256 holds the SHA-256 of files this KindFile endpoint serves, in
+	// lowercase hex, by the name a request gives. A download with another hash is
+	// refused, whichever host sent it, one set with [SetURL] included. A copy
+	// that is cached already is not hashed. Never set for a Mutable endpoint.
+	SHA256 map[string]string
 	// ApproxSize is the typical bytes moved per fetch; SizeVaries means it
 	// varies too much to state.
 	ApproxSize int64
@@ -862,6 +867,12 @@ func defaultEndpoints() map[EndpointID]Endpoint {
 			Description: "Schlegel, Finkbeiner & Davis (1998) 100 micron all-sky maps, " +
 				"4096 squared per galactic hemisphere in MJy/sr",
 			Files: []string{"2902710", "2902711"},
+			// Of the files Dataverse served on 2026-08-22. NERSC's copies of
+			// SFD_i100_4096_ngp.fits and _sgp.fits were the same on 2026-12-23.
+			SHA256: map[string]string{
+				"2902710": "e67d37f1f700db87e2f387c9bc086870b7334afc1d7b18b693fc336041426eab",
+				"2902711": "d5e4528ae8c49c1a14e055f902a94b3859269fa167545b18bce1f12ba4123758",
+			},
 			// Each hemisphere is 67,115,520 bytes: a 4096-square float32
 			// image, 64 MiB, and 6,656 bytes of FITS header and padding.
 			// This read 64 << 20, which is under the file, so the size check

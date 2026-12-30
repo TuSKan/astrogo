@@ -59,6 +59,10 @@ func WithCacheName(key string) ReadOption {
 // lasts as long as the client and no longer. A download that went on from what
 // an earlier one had left is first made once more from its start, since what
 // was left may be what f refuses.
+//
+// A download that has the hash on record ([Endpoint.SHA256]) is that file,
+// whatever parts or source it came from: refused, it is neither fetched once more
+// nor asked for again by this client.
 func WithValidate(f func(io.Reader) error) ReadOption {
 	return func(c *readConfig) { c.validate = f }
 }
@@ -97,7 +101,13 @@ func WithValidate(f func(io.Reader) error) ReadOption {
 //
 // A source that reports no validator at all cannot be recognized again, so
 // such a version is fetched again on every call that rejects it. A read that
-// fails because ctx ended says nothing about the copy, which is kept.
+// fails because ctx ended says nothing about the copy, which is kept. One that
+// fails because the cache could not open or read the copy says nothing about the
+// source: the copy is removed, and its version is not recorded.
+//
+// A download that has the hash on record ([Endpoint.SHA256]) is that file,
+// whatever parts or source it came from: refused, it is neither fetched once more
+// nor asked for again by this client.
 func WithRead(read func(fsys FS, key string) error) ReadOption {
 	return func(c *readConfig) { c.read = read }
 }
@@ -161,6 +171,11 @@ func WithProgress(f func(downloaded, total int64)) ReadOption {
 // over, when the source shows the change by its ETag, its Last-Modified or its
 // size. A source that gives none of them, or the same ones for two versions,
 // cannot be held to one: [WithValidate] can check what is in the copy.
+//
+// A download of a file whose hash is on record ([Endpoint.SHA256]) is cached only
+// when it has that hash. Any other fails with [ErrDownloadFailed], and until its
+// source serves another version with [ErrRejectedSource], unless the source gives
+// neither an ETag nor a Last-Modified to know a version by.
 func GetFile(ctx context.Context, id EndpointID, name string, opts ...ReadOption) (fsys FS, key string, err error) {
 	return Default().GetFile(ctx, id, name, opts...)
 }
@@ -185,14 +200,14 @@ func (c *Client) GetFile(ctx context.Context, id EndpointID, name string, opts .
 
 // fetched describes what one getFile call downloaded.
 type fetched struct {
-	// whole is that it downloaded all of the copy it returns. It did not when
-	// the copy was cached, nor when it went on from the partial of a download
-	// that was cut off: either may have been damaged where it sat, so what is
-	// wrong with the copy is not known to be wrong with the source.
+	// whole is that it downloaded all of the copy it returns, or a copy with the
+	// hash on record. It did not when the copy was cached, nor when it went on
+	// from the partial of a download that was cut off: either may have been
+	// damaged where it sat, so what is wrong with the copy is not known to be
+	// wrong with the source.
 	whole bool
-	// sourceETag is the source's version, of a copy at least part of which was
-	// downloaded.
-	sourceETag string
+	// version is the source's, of a copy at least part of which was downloaded.
+	version sourceVersion
 	// stored is that the copy is in the cache, though its version may not be.
 	stored bool
 }
@@ -239,7 +254,7 @@ func (c *Client) readCopy(ctx context.Context, id EndpointID, name string, cfg r
 // downloaded it.
 func (c *Client) discard(ctx context.Context, fsys FS, key string, got fetched, readErr error) error {
 	if got.whole {
-		c.reject(key, got.sourceETag, readErr)
+		c.reject(key, got.version, readErr)
 	}
 
 	if err := file.Remove(ctx, fsys, key); err != nil {
@@ -659,6 +674,14 @@ func (c *Client) fetchInto(caller context.Context, id EndpointID, ep Endpoint, s
 		return fetched{}, fmt.Errorf("%w: %s: %w", ErrDownloadFailed, name, err)
 	}
 
+	// The file on record, which this client has read and refused: no source has
+	// a better one, so none is asked.
+	if sum := ep.SHA256[name]; sum != "" {
+		if err := c.notRejected(name, cacheKey, recordedVersion(sum)); err != nil {
+			return fetched{}, err
+		}
+	}
+
 	var (
 		got   fetched
 		sofar = progressOf{allowed: ep.ApproxSize}
@@ -730,6 +753,10 @@ var errSourceChanged = errors.New("remote: the source changed while it was copie
 // the file is.
 var errWrongLength = errors.New("remote: the download is not as long as the file")
 
+// errWrongHash is a complete download that is not the file on record, whose
+// SHA-256 [Endpoint.SHA256] holds.
+var errWrongHash = errors.New("remote: the download is not the file on record")
+
 // transfer is one attempt of [Client.fetchInto]'s, from src, which is bound to
 // ctx. An error that is the source's is a [sourceError].
 func (c *Client) transfer(ctx context.Context, id EndpointID, ep Endpoint, src, cacheFS FS,
@@ -757,9 +784,9 @@ func (c *Client) transfer(ctx context.Context, id EndpointID, ep Endpoint, src, 
 	}
 
 	// What a copy of this version is on record as, and what a part of it is.
-	sourceETag, tag := file.ETag(info), partialTag(ep, name, file.ResumeTag(info))
+	version, tag := sourceVersion{ep.URL + name, file.ETag(info)}, partialTag(ep, name, file.ResumeTag(info))
 
-	if err := c.notRejected(name, cacheKey, sourceETag); err != nil {
+	if err := c.notRejected(name, cacheKey, version); err != nil {
 		return fetched{}, err
 	}
 
@@ -834,10 +861,10 @@ func (c *Client) transfer(ctx context.Context, id EndpointID, ep Endpoint, src, 
 
 	// A source whose metadata always has another ETag than its file has a Mutable
 	// one fetched by every call: for all it says, the copy is out of date.
-	if now := versionOnRecord(info, served); now != sourceETag {
-		sourceETag = now
+	if now := versionOnRecord(info, served); now != version.etag {
+		version.etag = now
 
-		if err := c.notRejected(name, cacheKey, sourceETag); err != nil {
+		if err := c.notRejected(name, cacheKey, version); err != nil {
 			return fetched{}, err
 		}
 	}
@@ -879,6 +906,10 @@ func (c *Client) transfer(ctx context.Context, id EndpointID, ep Endpoint, src, 
 	// that failed says nothing about what the source serves.
 	var refused error
 
+	// The hash comes before the caller's checks, which are then of the file on
+	// record: one that refuses it would refuse it from anywhere.
+	sum, onRecord := ep.SHA256[name], false
+
 	check := func(fsys fs.FS, key string) error {
 		// The file is open still, and its size may have been said since.
 		now, err := f.Stat()
@@ -892,6 +923,18 @@ func (c *Client) transfer(ctx context.Context, id EndpointID, ep Endpoint, src, 
 
 		if err := asLongAs(fsys, key, now.Size()); err != nil {
 			return err
+		}
+
+		if sum != "" {
+			if err := hasSum(fsys, key, sum); err != nil {
+				if errors.Is(err, errWrongHash) {
+					refused = err
+				}
+
+				return err
+			}
+
+			onRecord = true
 		}
 
 		for _, c := range checks {
@@ -914,20 +957,27 @@ func (c *Client) transfer(ctx context.Context, id EndpointID, ep Endpoint, src, 
 	}
 
 	if err != nil {
-		if offset > 0 {
+		if offset > 0 && !onRecord {
 			if left, leftErr := file.Exists(ctx, cacheFS, file.PartialKey(cacheKey)); leftErr == nil && !left {
 				return fetched{}, fmt.Errorf("%w: %w", errPartialUnusable, err)
 			}
 		}
 
-		// A check that refused the copy is not a failed download: the error is
-		// the check's own.
+		// A caller's check that refused the copy is not a failed download: the
+		// error is the check's own.
 		if refused != nil {
-			if offset == 0 && ctx.Err() == nil {
-				c.reject(cacheKey, sourceETag, refused)
+			switch {
+			case ctx.Err() != nil:
+			case onRecord:
+				c.reject(cacheKey, recordedVersion(sum), refused)
+			case offset == 0:
+				c.reject(cacheKey, version, refused)
 			}
 
 			err = namingFile(name, cfg, err)
+			if errors.Is(refused, errWrongHash) {
+				return fetched{}, fmt.Errorf("%w: %w", ErrDownloadFailed, err)
+			}
 
 			// Unless the time ended while it read the copy.
 			if ended := ctx.Err(); ended != nil && errors.Is(refused, ended) {
@@ -945,11 +995,14 @@ func (c *Client) transfer(ctx context.Context, id EndpointID, ep Endpoint, src, 
 		return fetched{}, late(err)
 	}
 
-	got := fetched{whole: offset == 0, sourceETag: sourceETag, stored: true}
+	got := fetched{whole: offset == 0 || onRecord, version: version, stored: true}
+	if onRecord {
+		got.version = recordedVersion(sum)
+	}
 
 	// A version GetFile could fetch is not one it rejected: rejection stops
-	// the fetch above. Whatever was rejected under this key is gone upstream.
-	c.forgetRejection(cacheKey)
+	// the fetch above. Whatever this file was there that was rejected is gone.
+	c.forgetRejection(cacheKey, version.url)
 
 	// Only a Mutable endpoint keeps its ETag. unchanged() is the sole reader of
 	// one, and it runs only for those — so an immutable kernel, which is the
@@ -959,7 +1012,7 @@ func (c *Client) transfer(ctx context.Context, id EndpointID, ep Endpoint, src, 
 		return got, nil
 	}
 
-	if err := file.WriteETag(ctx, cacheFS, cacheKey, sourceETag); err != nil {
+	if err := file.WriteETag(ctx, cacheFS, cacheKey, version.etag); err != nil {
 		return got, fmt.Errorf("%w: %w", ErrDownloadFailed, namingFile(name, cfg, err))
 	}
 
@@ -998,16 +1051,15 @@ type untagged struct{ fs.FileInfo }
 
 func (untagged) Sys() any { return nil }
 
-// notRejected refuses the source version sourceETag of name when this client
-// has refused it before: the same bytes would fail the same way, so they are
-// not fetched.
-func (c *Client) notRejected(name, cacheKey, sourceETag string) error {
-	r, rejected := c.rejection(cacheKey, sourceETag)
+// notRejected refuses version v of name when this client has refused it before:
+// the same bytes would fail the same way, so they are not fetched.
+func (c *Client) notRejected(name, cacheKey string, v sourceVersion) error {
+	r, rejected := c.rejection(cacheKey, v)
 	if !rejected {
 		return nil
 	}
 
-	return fmt.Errorf("%w: %s, at source version %s, failed: %s", ErrRejectedSource, name, sourceETag, r.cause)
+	return fmt.Errorf("%w: %s, at source version %s, failed: %s", ErrRejectedSource, name, v.etag, r.cause)
 }
 
 // begin reads the first bytes of r, which is when a source is asked for them,
@@ -1053,6 +1105,27 @@ func asLongAs(fsys fs.FS, key string, size int64) error {
 
 	if info.Size() != size {
 		return fmt.Errorf("%w: %d bytes of %d", errWrongLength, info.Size(), size)
+	}
+
+	return nil
+}
+
+// hasSum refuses the object at key unless sum is its SHA-256, in lowercase hex.
+func hasSum(fsys fs.FS, key, sum string) error {
+	f, err := fsys.Open(key)
+	if err != nil {
+		return fmt.Errorf("open staging %s: %w", key, err)
+	}
+
+	defer func() { _ = f.Close() }()
+
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return fmt.Errorf("read staging %s: %w", key, err)
+	}
+
+	if got := hex.EncodeToString(h.Sum(nil)); got != sum {
+		return fmt.Errorf("%w: its SHA-256 is %s, not %s", errWrongHash, got, sum)
 	}
 
 	return nil

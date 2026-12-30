@@ -87,13 +87,13 @@ type Client struct {
 
 	mu sync.RWMutex
 
-	// rejected holds, per cached object, the source version whose copy a
-	// [WithRead] read or a [WithValidate] check refused, so the same bytes are
-	// not downloaded again to fail the same way. Only in memory, and never
-	// copied by Clone: see [WithRead] for why.
+	// rejected holds, per cached object and source, the version that a [WithRead]
+	// read, a [WithValidate] check or the hash on record refused, so the same
+	// bytes are not downloaded again to fail the same way. Only in memory, and
+	// never copied by Clone: see [WithRead] for why.
 	//
 	// It has its own lock because its key needs DataDirURL, which takes mu.
-	rejected   map[string]rejection
+	rejected   map[rejectedFile]rejection
 	rejectedMu sync.Mutex
 
 	// noAnswer holds, per host, the last request that got no answer, so a

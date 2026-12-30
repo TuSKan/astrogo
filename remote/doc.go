@@ -142,7 +142,8 @@
 // file that changes while it is downloaded fails the call, or has it start over,
 // when the source shows the change by its ETag, its Last-Modified or its size. Of
 // a source that shows it by none of them a copy can hold two versions, which only
-// [WithValidate] or [WithRead] can find.
+// [WithValidate] or [WithRead] can find. A file whose hash is on record
+// ([Endpoint.SHA256]) is that file, whichever host sent it, or is not cached.
 //
 // The policy is asked before any request. A caller whose policy refuses is
 // served what is cached, mutable or not, as offline mode serves it, and

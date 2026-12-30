@@ -13,15 +13,14 @@ import (
 	"testing"
 
 	"github.com/TuSKan/astrogo/fits"
-	"github.com/TuSKan/astrogo/internal/testutil"
-	"github.com/TuSKan/astrogo/remote"
 )
 
 // The real hemispheres are 64 MB each and live behind a Dataverse download, so
 // nothing offline can exercise Open against them. What can be exercised is
 // every reason Open refuses a file — and those are the failure modes that
 // actually happen: a deposit reorganized, an identifier repointed at the
-// reddening map, a header keyword dropped.
+// reddening map, a header keyword dropped. A download of such a file is refused
+// for its hash, so these tests are of a cached copy, which is not hashed.
 //
 // The fixtures below are 2x2 SFD-shaped images built here rather than checked
 // in, so what each test is varying is visible in the test itself.
@@ -119,38 +118,20 @@ func hemisphereFITS(t *testing.T, nsgp string, px [4]float64) []byte {
 	return buildFITS(t, -32, []int{2, 2}, sfdHeader(nsgp), keyOrder, px[:])
 }
 
-// serveSFD points remote.SFDDustMap at a bucket holding the two hemisphere
-// files.
-func serveSFD(t *testing.T, north, south []byte) {
+// cacheSFD has the two hemisphere files in the cache, and nothing at the source:
+// a download of either would be refused for not having the hash on record.
+func cacheSFD(t *testing.T, north, south []byte) {
 	t.Helper()
 
-	t.Cleanup(remote.Capture().Restore)
-
-	ctx := context.Background()
-	src := testutil.FileURL(t, t.TempDir())
-
-	if err := remote.SetURL(remote.SFDDustMap, src); err != nil {
-		t.Fatalf("SetURL: %v", err)
-	}
-
-	bucket, err := remote.OpenFS(ctx, src)
-	if err != nil {
-		t.Fatalf("open source bucket: %v", err)
-	}
-
-	for name, body := range map[string][]byte{northFile: north, southFile: south} {
-		if err := remote.WriteFile(ctx, bucket, name, bytes.NewReader(body)); err != nil {
-			t.Fatalf("seed %s: %v", name, err)
-		}
-	}
-
-	remote.SetDataDir(testutil.FileURL(t, t.TempDir()))
+	cache, prefix, _ := sfdCacheAndSource(t)
+	put(t, cache, prefix+northFile, north)
+	put(t, cache, prefix+southFile, south)
 }
 
 // TestSFDOpenReadsBothHemispheres is the happy path Open never had:
 // two well-formed files, decoded, checked against each other and queried.
 func TestSFDOpenReadsBothHemispheres(t *testing.T) {
-	serveSFD(t,
+	cacheSFD(t,
 		hemisphereFITS(t, "1", [4]float64{1, 2, 3, 4}),
 		hemisphereFITS(t, "-1", [4]float64{5, 6, 7, 8}),
 	)
@@ -189,7 +170,7 @@ func TestSFDOpenReadsBothHemispheres(t *testing.T) {
 func TestSFDOpenRefusesTwoOfTheSameHemisphere(t *testing.T) {
 	north := hemisphereFITS(t, "1", [4]float64{1, 2, 3, 4})
 
-	serveSFD(t, north, north)
+	cacheSFD(t, north, north)
 
 	_, err := Open(context.Background())
 	if !errors.Is(err, ErrSFD) {
@@ -259,7 +240,7 @@ func TestSFDOpenRefusesAMisdescribedFile(t *testing.T) {
 
 			north := buildFITS(t, -32, axes, keys, keyOrder, make([]float64, n))
 
-			serveSFD(t, north, hemisphereFITS(t, "-1", [4]float64{5, 6, 7, 8}))
+			cacheSFD(t, north, hemisphereFITS(t, "-1", [4]float64{5, 6, 7, 8}))
 
 			_, err := Open(context.Background())
 			if !errors.Is(err, ErrSFD) {
@@ -277,15 +258,9 @@ func TestSFDOpenRefusesAMisdescribedFile(t *testing.T) {
 // nothing can be fetched, and Open has to say so rather than come back with an empty map that
 // answers every direction with zero dust.
 func TestSFDOpenReportsAMissingFile(t *testing.T) {
-	t.Cleanup(remote.Capture().Restore)
-
-	if err := remote.SetURL(remote.SFDDustMap, testutil.FileURL(t, t.TempDir())); err != nil {
-		t.Fatalf("SetURL: %v", err)
-	}
-
-	remote.SetDataDir(testutil.FileURL(t, t.TempDir()))
-
 	// The source holds neither hemisphere file.
+	sfdCacheAndSource(t)
+
 	if _, err := Open(context.Background()); !errors.Is(err, ErrSFD) {
 		t.Errorf("err = %v, want ErrSFD", err)
 	}
@@ -297,7 +272,7 @@ func TestSFDOpenReportsAMissingFile(t *testing.T) {
 func TestSFDOpenReadsAFloat64Image(t *testing.T) {
 	north := buildFITS(t, -64, []int{2, 2}, sfdHeader("1"), keyOrder, []float64{1, 2, 3, 4})
 
-	serveSFD(t, north, hemisphereFITS(t, "-1", [4]float64{5, 6, 7, 8}))
+	cacheSFD(t, north, hemisphereFITS(t, "-1", [4]float64{5, 6, 7, 8}))
 
 	sfd, err := Open(context.Background())
 	if err != nil {
@@ -321,7 +296,7 @@ func TestSFDOpenCalibratesAnIntegerImage(t *testing.T) {
 	north := buildFITS(t, 16, []int{2, 2}, keys, append(slices.Clone(keyOrder), "BSCALE", "BZERO", "BLANK"),
 		[]float64{1, 2, 3, -7})
 
-	serveSFD(t, north, hemisphereFITS(t, "-1", [4]float64{5, 6, 7, 8}))
+	cacheSFD(t, north, hemisphereFITS(t, "-1", [4]float64{5, 6, 7, 8}))
 
 	sfd, err := Open(context.Background())
 	if err != nil {
@@ -344,7 +319,7 @@ func TestSFDOpenCalibratesAnIntegerImage(t *testing.T) {
 func TestSFDOpenRefusesAnImageWithNoPixels(t *testing.T) {
 	north := buildFITS(t, -32, []int{2, 0}, sfdHeader("1"), keyOrder, nil)
 
-	serveSFD(t, north, hemisphereFITS(t, "-1", [4]float64{5, 6, 7, 8}))
+	cacheSFD(t, north, hemisphereFITS(t, "-1", [4]float64{5, 6, 7, 8}))
 
 	if _, err := Open(context.Background()); !errors.Is(err, ErrSFD) || !errors.Is(err, fits.ErrInvalidSection) {
 		t.Errorf("err = %v, want ErrSFD wrapping fits.ErrInvalidSection", err)
@@ -354,7 +329,7 @@ func TestSFDOpenRefusesAnImageWithNoPixels(t *testing.T) {
 // TestSFDOpenRefusesSomethingThatIsNotAnImage: the identifier addresses a
 // deposited file, so what comes back need not be an image at all.
 func TestSFDOpenRefusesSomethingThatIsNotAnImage(t *testing.T) {
-	serveSFD(t,
+	cacheSFD(t,
 		[]byte(strings.Repeat("not a FITS file ", fitsBlock/16)),
 		hemisphereFITS(t, "-1", [4]float64{5, 6, 7, 8}),
 	)
